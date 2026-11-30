@@ -205,7 +205,9 @@ export function AdvanceConfirm({
             variant={primary.variant}
             size="md"
             loading={submitting}
-            disabled={submitting || unset || gate === 'settle_required' || gate === 'stage_has_open_cards' || gate === 'stage_not_open'}
+            // 只有「提交中」禁用它：其余状态下这颗键就是出口（去结算 / 去处理任务 / 刷新阶段 /
+            // 重试 / 去设定身份），禁用等于把态做成死路（收口返工 R1）。
+            disabled={submitting}
             onClick={primary.onClick}
           >
             {primary.label}

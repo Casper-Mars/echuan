@@ -32,6 +32,11 @@ export interface ConfirmModalProps {
   footer?: ReactNode
   /** 弹层宽度档位：sm = 480（推进确认）/ md = 默认（回退弹层 560 走 md 的 max-width） */
   size?: 'sm' | 'md'
+  /**
+   * 层级，默认 z.dialog。只有「浮层里再开一个浮层」时才需要抬高：
+   * 身份入口从推进确认里点开（R1），两个 Modal 同层级会按 DOM 顺序叠，后者可能被盖住。
+   */
+  zIndex?: number
   onConfirm: () => void
   onCancel: () => void
   className?: string
@@ -48,6 +53,7 @@ export function ConfirmModal({
   loading = false,
   footer,
   size = 'sm',
+  zIndex: layer = zIndex.dialog,
   onConfirm,
   onCancel,
   className,
@@ -66,7 +72,7 @@ export function ConfirmModal({
       withCloseButton={!loading}
       closeButtonProps={{ 'aria-label': cancelLabel }}
       overlayProps={{ backgroundOpacity: 0.6, blur: 2 }}
-      zIndex={zIndex.dialog}
+      zIndex={layer}
       // 移动端底部 sheet 的抓手：inner/content 各给一个稳定类名（不依赖 Mantine 内部类名，
       // 库升级改了 mantine-Modal-* 也不会把这个布局带塌）。桌面形态完全不变。
       classNames={{ inner: 'ui-confirm-modal__inner', content: 'ui-confirm-modal__content' }}

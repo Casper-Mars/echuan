@@ -96,10 +96,12 @@ export function StageDetailPanel({
   const title = (
     <span className="ui-stage-panel__head">
       {stage ? <span className="ui-stage-panel__ordinal">{stageOrdinal(stage)}</span> : null}
-      <span className="ui-stage-panel__label">{stage ? stage.label : '阶段'}</span>
+      {/* 首帧还没有阶段名：不要先写一个「阶段」占位再被替换（那会读成「阶段 阶段加载中…」） */}
+      <span className="ui-stage-panel__label">{stage ? stage.label : ''}</span>
       {stage ? <StageStatusPill stage={stage} /> : null}
-      <span className="ui-stage-panel__note">
-        {'第 ' + ordinal + ' / ' + totalStages + ' 段 · ' + projectId}
+      {/* 首帧阶段还没到手：「第 0 / 0 段」是假信息，与阶段条同口径给「阶段加载中…」（收口返工 R2） */}
+      <span className="ui-stage-panel__note" data-ui="stage-panel-note">
+        {stage && totalStages > 0 ? '第 ' + ordinal + ' / ' + totalStages + ' 段 · ' + projectId : '阶段加载中…'}
       </span>
     </span>
   )

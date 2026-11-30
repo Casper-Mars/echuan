@@ -6,6 +6,7 @@
 import { useEffect, useState } from 'react'
 import { Button, ConfirmModal, TextField } from '../../ui'
 import { saveIdentity } from '../../lib/identity'
+import { zIndex } from '../../theme/tokens'
 
 export interface IdentityDialogProps {
   opened: boolean
@@ -38,6 +39,8 @@ export function IdentityDialog({ opened, identity, onClose }: IdentityDialogProp
   return (
     <ConfirmModal
       opened={opened}
+      // 从推进确认里点「去设定身份」时它要盖在那个浮层之上（同层级会被 DOM 顺序压住）
+      zIndex={zIndex.dialog + 10}
       title="设定身份"
       confirmLabel="保存"
       cancelLabel="取消"
