@@ -29,8 +29,10 @@
 #      force 关闭当场取消持卡卡并归还指针；无卡 worker 在册；保留期前不删、超过
 #      worker_retention 且一轮 sweep 后两行都从注册表消失
 #
-# 六段（两 worker / 编排任务 / 结算 / 推进 / 回退 / 既有断言）各有一条以段名为前缀
-# 的 PASS 行；脚本结尾自查六段都有断言行，缺一段即非 0 退出。
+# 每步恰好一条断言行，打印成 "PASS  【<步骤号> <段名>】…"（例如 "【8/9 既有断言】"），
+# 六段（两 worker / 编排任务 / 结算 / 推进 / 回退 / 既有断言）各有一到两条 —— 「既有
+# 断言」跨 8/9 与 9/9 两步，靠步骤号区分。结尾按「九步 × 恰好一条」逐条核对（缺一条、
+# 多一条都非 0 退出），并核对 PASS 行数 == 步数，结束语只报实际条数。
 #
 # 未覆盖（不属于本脚本，留给对应层的用例）：
 #   - 列表 presence 推导与 GET /v1/workers?id= 的 404 语义（issue #165 遗留 TODO）；
@@ -73,20 +75,31 @@ SWEEP_INTERVAL_SECONDS=30
 # 保留期到点后最多再等两轮 sweep，留 30s 余量让失败信息停在超时而不是竞态上。
 PRUNE_TIMEOUT_SECONDS=$((WORKER_RETENTION_SECONDS + 2 * SWEEP_INTERVAL_SECONDS + 30))
 
-# 六段的段名簿：seg 打的 PASS 行带【段名】前缀，结尾按这份清单自查。
-SEG_SEEN=""
+# 每步恰好一条「本步断言行」，登记键 = 步骤号 + 标签（例如 "3/9 两 worker"）。
+# 键里带步骤号是必需的：「既有断言」跨 8/9 与 9/9 两步，只按段名查会让其中一步
+# 静默丢失（Tester 注入验证抓到的口子）。结尾按 EXPECTED_PASS 逐条核对「恰好
+# 一次」，并核对 PASS 行数等于步数。
+PASS_LOG=""
+PASS_COUNT=0
+STEP_NUM=""
 
 say()  { printf '%s\n' "$*"; }
-pass() { printf 'PASS  %s\n' "$*"; }
-step() { STEP="$1"; say ""; say "== $1 =="; }
+# step 记下步骤标题，并把步骤号（"3/9 两 worker" → "3/9"）留给 assert_pass 登记键用。
+step() {
+  STEP="$1"
+  STEP_NUM="$(printf '%s\n' "$1" | cut -d' ' -f 1)"
+  say ""
+  say "== $1 =="
+}
 
-# seg 记一条带段名的断言行（同时累进 SEG_SEEN，供结尾六段自查）。
-seg() {
-  local tag="$1"
+# assert_pass 打一条本步的断言行：$1 = 标签（段名或步骤名），其余 = 断言正文。
+assert_pass() {
+  local label="$1"
   shift
-  local line="PASS  【${tag}】$*"
-  SEG_SEEN="${SEG_SEEN}${line}"$'\n'
-  printf '%s\n' "${line}"
+  local key="$STEP_NUM $label"
+  PASS_COUNT=$((PASS_COUNT + 1))
+  PASS_LOG="$PASS_LOG"$'\n'"$key"
+  printf 'PASS  【%s】%s\n' "$key" "$*"
 }
 
 fail() {
@@ -435,7 +448,7 @@ require_jq '[.kinds[]|select(.platform|not)|.name]|join(",")' 'requirement,desig
 require_jq '[.stages[].name]|join(",")' 'intake,solution,delivery' "flow 的阶段序列（数组顺序 = 执行顺序）"
 require_jq '[.stages[].kinds|join("+")]|join(",")' 'requirement,design+breakdown,dev' "flow 的阶段白名单"
 require_jq '[.stages[]|select(.closing)|.name]|join(",")' 'delivery' "closing 只落在最后一个阶段"
-pass "1/9 空数据目录一键启动成功（state.db 自动创建、/readyz 正常）；/v1/flow 按 scheme 3 给出 4 个业务类型 + 2 个平台类型与 3 个阶段"
+assert_pass "临时环境" "空数据目录一键启动成功（state.db 自动创建、/readyz 正常）；/v1/flow 按 scheme 3 给出 4 个业务类型 + 2 个平台类型与 3 个阶段"
 
 # --- 2. 产品 / 项目容器与阶段行 ----------------------------------------------
 
@@ -502,7 +515,7 @@ require_body "not_found" "未注册的 /v1 路径应返回 not_found"
 http_post "/v1/projects" '{"name":"缺少 product_id"}'
 require_code 400 "缺少 product_id 的建项"
 require_body "invalid_argument" "建项参数错误应返回 invalid_argument"
-pass "2/9 建产品 / 项目成功；建项物化阶段行（open/pending/pending）且只建一张编排卡、不建业务卡；未注册 /v1 路径 404；参数错误 400"
+assert_pass "建项与阶段行" "建产品 / 项目成功；建项物化阶段行（open/pending/pending）且只建一张编排卡、不建业务卡；未注册 /v1 路径 404；参数错误 400"
 
 # --- 3. 两 worker -----------------------------------------------------------
 
@@ -555,7 +568,7 @@ require_empty "业务 worker claim orchestrate"
 http_post "/v1/tasks/claim" "$(jq -nc --arg w "$W_ORCH" '{worker_id:$w,kind:"requirement"}')"
 require_code 204 "编排 worker claim requirement"
 require_empty "编排 worker claim requirement"
-seg "两 worker" "业务 worker（4 个业务 kind）与编排 worker（orchestrate/settle）各自注册成功；未注册 claim 409；未声明类型的 claim 一律 204（编排卡仍在队列里）"
+assert_pass "两 worker" "业务 worker（4 个业务 kind）与编排 worker（orchestrate/settle）各自注册成功；未注册 claim 409；未声明类型的 claim 一律 204（编排卡仍在队列里）"
 
 # --- 4. 编排任务 ------------------------------------------------------------
 
@@ -612,7 +625,7 @@ report_card "$ORCH1" "$ORCH1_LEASE" "$ORCH1_MATERIAL" "提交编排说明"
 require_jq '.status' 'in_review' "编排卡报告后状态"
 approve_card "$ORCH1" "$ORCH1_MATERIAL" "验收编排任务"
 say "编排卡 $ORCH1：claim → 交说明 → 人验收（done）"
-seg "编排任务" "建项生成的编排卡 claim 隔离成立（业务 worker 204、编排 worker 领到）；平台类型不可手工建（400 platform_kind）；编排卡交说明后由人 decide 收口"
+assert_pass "编排任务" "建项生成的编排卡 claim 隔离成立（业务 worker 204、编排 worker 领到）；平台类型不可手工建（400 platform_kind）；编排卡交说明后由人 decide 收口"
 
 # --- 5. 结算 ----------------------------------------------------------------
 
@@ -627,6 +640,10 @@ require_jq '.attempt' '0' "新卡 attempt"
 require_jq '.project_stage_id' "$S1" "需求卡所属阶段"
 require_jq '.stage_key' 'intake' "需求卡 stage_key"
 require_jq '.material_kind' 'requirement' "需求卡的 material_kind"
+require_jq '.priority' '10' "需求卡回显请求里的 priority"
+get_task "$R1"
+require_code 200 "读取新建的需求卡"
+require_jq '.parent_task_id // "null"' 'null' "手工建的首张卡没有上游卡"
 
 # 白名单（§7.2 step 3）：首个阶段只收 requirement，别的类型 409 并列出可用类型。
 http_post "/v1/tasks" "$(jq -nc --arg pid "$PROJECT_ID" \
@@ -642,6 +659,10 @@ require_jq '.task.attempt' '1' "首次 claim 后 attempt"
 require_jq '.task.worker_id' "$W_BIZ" "需求卡 claim 后 worker_id"
 require_jq '.inputs|length' '0' "首张业务卡不应有输入物料"
 require_jq '.upstream|length' '0' "首张业务卡不应有上游卡"
+http_get "/v1/workers"
+require_code 200 "业务 worker 持卡后读取注册表"
+require_worker_field "$W_BIZ" state 'busy' "业务 worker 持卡后状态"
+require_worker_field "$W_BIZ" current_work_item_id "$R1" "业务 worker 持卡后指针"
 
 # 有未完成的业务卡 → 结算 409，并把挡路的卡号写进 message（§7.4 step 5）。
 http_post "/v1/stages/settle" "$(jq -nc --arg s "$S1" --arg a "$ACTOR" '{stage_id:$s,actor:$a}')"
@@ -773,13 +794,17 @@ http_get "/v1/decisions?task_id=$C1S"
 require_code 200 "读取结算卡的评审决策"
 require_jq '.items|length' '0' "结算不应写评审决策"
 
-# 结算交付物进得了项目材料视图（附件只追加，驳回前的旧版本也还在）。
+# 项目材料视图是确定条数：编排卡 O1 的说明 + 需求卡驳回前的 v1 与验收的 v2 + 结算交付物。
+# （附件只追加：被驳回那一版也留在视图里；非法交付不产生附件。）
 http_get "/v1/projects/materials?id=$PROJECT_ID"
 require_code 200 "读取项目材料视图"
+require_jq '.items|length' '4' "项目材料视图条数（O1 + 需求 v1/v2 + 结算）"
 [[ "$(jqr --arg t "$C1S" '[.items[]|select(.task_id==$t)]|length')" == "1" ]] \
   || fail "项目材料视图应带上结算卡的交付物"
+[[ "$(jqr --arg t "$ORCH1" '[.items[]|select(.task_id==$t)]|length')" == "1" ]] \
+  || fail "项目材料视图应带上编排卡的说明"
 say "阶段一结算：$C1S 交付合法 JSON 后阶段行写入交接事项与 2 条问题清单，卡直接 done（不进评审）"
-seg "结算" "有未完成业务卡 409 stage_has_open_cards；派/重派 201/200 复用；三种非法交付 409 settle_invalid 后卡仍 in_progress 且可重交；合法 JSON 落阶段行（handoff_md + 问题清单 + settled_at）；结算不写评审决策"
+assert_pass "结算" "有未完成业务卡 409 stage_has_open_cards；派/重派 201/200 复用；三种非法交付 409 settle_invalid 后卡仍 in_progress 且可重交；合法 JSON 落阶段行（handoff_md + 问题清单 + settled_at）；结算不写评审决策"
 
 # --- 6. 推进 ----------------------------------------------------------------
 
@@ -826,10 +851,16 @@ ORCH2_MATERIAL="$MATERIAL_ID"
 report_card "$ORCH2" "$ORCH2_LEASE" "$ORCH2_MATERIAL" "提交第二阶段编排说明"
 approve_card "$ORCH2" "$ORCH2_MATERIAL" "验收第二阶段编排任务"
 
-http_post "/v1/tasks" "$(jq -nc --arg pid "$PROJECT_ID" \
-  '{project_id:$pid,kind:"design",title:"方案：阶段闸门",description_md:"# 方案\n",priority:5}')"
+http_post "/v1/tasks" "$(jq -nc --arg pid "$PROJECT_ID" --arg parent "$ORCH2" \
+  '{project_id:$pid,kind:"design",title:"方案：阶段闸门",description_md:"# 方案\n",priority:5,parent_task_id:$parent}')"
 require_code 201 "建方案卡"
 require_jq '.stage_key' 'solution' "方案卡 stage_key"
+require_jq '.priority' '5' "方案卡回显请求里的 priority"
+# parent_task_id 在详情里读：建卡响应只回行内字段，业务 id 由 GET 的 parent_code 子查询给出。
+NEW_CARD="$(jqr '.task_id')"
+get_task "$NEW_CARD"
+require_code 200 "读取方案卡"
+require_jq '.parent_task_id' "$ORCH2" "方案卡 parent_task_id 指向建它的编排卡"
 finish_business_card "$W_BIZ" design "方案正文" "# 方案
 
 阶段闸门实现。" "方案卡"
@@ -919,7 +950,7 @@ http_post "/v1/tasks" "$(jq -nc --arg pid "$PROJECT_ID" \
   '{project_id:$pid,kind:"dev",title:"收尾后的新任务"}')"
 require_code 409 "无 open 阶段时建任务"
 require_body "no_open_stage" "无 open 阶段建任务应返回 no_open_stage"
-seg "推进" "未结算 409 settle_required；推进后本阶段 done、下一阶段 open 并新建编排任务（正文带上游交代与本节白名单）；重复推进 409 stage_not_open；末阶段 next_stage=null 且无 open 阶段建卡 409 no_open_stage"
+assert_pass "推进" "未结算 409 settle_required；推进后本阶段 done、下一阶段 open 并新建编排任务（正文带上游交代与本节白名单）；重复推进 409 stage_not_open；末阶段 next_stage=null 且无 open 阶段建卡 409 no_open_stage"
 
 # --- 7. 回退 ----------------------------------------------------------------
 
@@ -963,7 +994,7 @@ http_post "/v1/stages/rollback" "$(jq -nc --arg s "$S2" --arg a "$ACTOR" \
 require_code 409 "回退到 pending 阶段"
 require_body "stage_not_done" "回退到非 done 阶段应返回 stage_not_done"
 say "回退：$S1 重新 open，下游 $S2/$S3 → pending，回退卡 $ROLLBACK_ORCH 正文带理由与问题清单"
-seg "回退" "目标 done → open、下游到过的阶段一律 → pending、建回退编排任务（正文含理由与目标阶段问题清单）、历史卡原样不动；重复回退与非 done 目标 409 stage_not_done"
+assert_pass "回退" "目标 done → open、下游到过的阶段一律 → pending、建回退编排任务（正文含理由与目标阶段问题清单）、历史卡原样不动；重复回退与非 done 目标 409 stage_not_done"
 
 # --- 8. 既有断言 · 租约与派单 ------------------------------------------------
 
@@ -1067,7 +1098,7 @@ approve_card "$R2" "$R2_MATERIAL" "验收回退后需求卡"
 claim_card "$W_IDLE" requirement "依赖满足后 claim"
 require_jq '.task.task_id' "$R4" "依赖满足后领到的卡"
 R4_LEASE="$CLAIMED_LEASE"
-seg "既有断言" "租约续期 lease_until 递增且 lease_id 不变、错误 lease 409 lease lost、持卡心跳不归还占用、详情 lease_ttl_seconds 与配置同源；未注册 409；持卡再 claim 409 已持卡且排队卡未改动；依赖未满足领不到、上游验收后领到"
+assert_pass "既有断言" "租约续期 lease_until 递增且 lease_id 不变、错误 lease 409 lease lost、持卡心跳不归还占用、详情 lease_ttl_seconds 与配置同源；未注册 409；持卡再 claim 409 已持卡且排队卡未改动；依赖未满足领不到、上游验收后领到"
 
 # --- 9. 既有断言 · 重启、关闭与保留期 ---------------------------------------
 
@@ -1178,23 +1209,56 @@ if ! grep -q 'pruned stale workers' "$LOG"; then
   fail "服务日志里没有 pruned stale workers，清理来源存疑"
 fi
 say "服务日志: $(grep 'pruned stale workers' "$LOG" | tail -1)"
-seg "既有断言" "重启后注册表 / 任务 / 阶段行仍在；未结清项目 409 unfinished、force 关闭当场取消持卡卡并归还指针；无卡 worker 在册；保留期前不删、超过 worker_retention 且一轮 sweep 后两行都从注册表消失（日志 pruned stale workers）"
+assert_pass "既有断言" "重启后注册表 / 任务 / 阶段行仍在；未结清项目 409 unfinished、force 关闭当场取消持卡卡并归还指针；无卡 worker 在册；保留期前不删、超过 worker_retention 且一轮 sweep 后两行都从注册表消失（日志 pruned stale workers）"
 
-# --- 六段覆盖自查 ------------------------------------------------------------
+# --- 断言行自查 --------------------------------------------------------------
+
+# 期望清单：九步、每步一条断言行。键 = 步骤号 + 标签，逐条要求「恰好出现一次」，
+# 一个不少、一个不多 —— 「既有断言」在 8/9 与 9/9 各一条，靠步骤号区分开。
+EXPECTED_PASS="1/9 临时环境
+2/9 建项与阶段行
+3/9 两 worker
+4/9 编排任务
+5/9 结算
+6/9 推进
+7/9 回退
+8/9 既有断言
+9/9 既有断言"
 
 say ""
-say "== 六段覆盖自查（每段必须有一条可定位的断言行）=="
-SEG_MISSING=0
+say "== 断言行自查（九步每步恰好一条 + 六段全覆盖）=="
+CHECK_FAILED=0
+while IFS= read -r key; do
+  [[ -n "$key" ]] || continue
+  seen="$(printf '%s\n' "$PASS_LOG" | grep -cxF "$key" || true)"
+  seen="$((seen + 0))"
+  case "$seen" in
+    1) say "  【$key】断言行已登记" ;;
+    0)
+      printf 'FAIL  [自查] 缺少【%s】的断言行（这一步没有打 PASS 行）\n' "$key" >&2
+      CHECK_FAILED=1
+      ;;
+    *)
+      printf 'FAIL  [自查] 【%s】的断言行出现了 %s 次，应恰好 1 次\n' "$key" "$seen" >&2
+      CHECK_FAILED=1
+      ;;
+  esac
+done <<< "$EXPECTED_PASS"
+
+# 六段各自要有断言行（「既有断言」跨两步，两条都算）。
 for seg_tag in "两 worker" "编排任务" "结算" "推进" "回退" "既有断言"; do
-  seg_line="$(printf '%s' "$SEG_SEEN" | grep -F "【${seg_tag}】" | head -1 || true)"
-  if [[ -z "$seg_line" ]]; then
-    printf 'FAIL  [自查] 缺少「%s」段的断言行\n' "${seg_tag}" >&2
-    SEG_MISSING=1
-    continue
+  if ! printf '%s\n' "$PASS_LOG" | grep -qF " $seg_tag"; then
+    printf 'FAIL  [自查] 六段缺少「%s」的断言行\n' "$seg_tag" >&2
+    CHECK_FAILED=1
   fi
-  say "  $seg_line"
 done
-[[ "$SEG_MISSING" == "0" ]] || exit 1
+[[ "$CHECK_FAILED" == "0" ]] || exit 1
+
+# PASS 行数硬门槛：九步就是九条断言行。少一条也不许在结束语里说「全部通过」。
+if [[ "$PASS_COUNT" != "9" ]]; then
+  printf 'FAIL  [自查] PASS 行数 = %s，期望 9（每步一条断言行）\n' "$PASS_COUNT" >&2
+  exit 1
+fi
 
 say ""
-say "全部 9 步通过。"
+say "全部 9 步通过（PASS 行数 $PASS_COUNT = 9 步，六段自查见上）。"
