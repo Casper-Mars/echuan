@@ -112,31 +112,41 @@ type v3TaskResponse struct {
 	Reason        *string         `json:"reason,omitempty"`
 	CreateTime    string          `json:"create_time"`
 	UpdateTime    string          `json:"update_time"`
+	// ProjectStageID / StageKey / StageLabel are the stage a card belongs to
+	// (§6.3). project_stage_id is the stage's business id (`ps_...`), i.e. the
+	// value `GET /v1/stages?id=` takes. A card without a stage (written before the
+	// stage layer, §4.5) answers null / empty instead of being hidden.
+	ProjectStageID *string `json:"project_stage_id"`
+	StageKey       *string `json:"stage_key"`
+	StageLabel     *string `json:"stage_label"`
 }
 
 func (h *v3Handler) taskDTO(t storev3.Task) v3TaskResponse {
 	name, label, material := h.stageNames(t.Kind)
 	return v3TaskResponse{
-		TaskID:        t.TaskID,
-		ProjectID:     t.ProjectCode,
-		ParentTaskID:  t.ParentCode,
-		Kind:          name,
-		KindID:        int(t.Kind),
-		KindLabel:     label,
-		MaterialKind:  material,
-		Title:         t.Title,
-		DescriptionMD: t.DescriptionMD,
-		ContextMD:     t.ContextMD,
-		Priority:      t.Priority,
-		Status:        t.Status,
-		Attempt:       t.Attempt,
-		MaxAttempts:   t.MaxAttempts,
-		LeaseID:       t.LeaseID,
-		LeaseUntil:    t.LeaseUntil,
-		WorkerID:      t.WorkerID,
-		Reason:        t.Reason,
-		CreateTime:    t.CreateTime,
-		UpdateTime:    t.UpdateTime,
+		TaskID:         t.TaskID,
+		ProjectID:      t.ProjectCode,
+		ParentTaskID:   t.ParentCode,
+		Kind:           name,
+		KindID:         int(t.Kind),
+		KindLabel:      label,
+		MaterialKind:   material,
+		Title:          t.Title,
+		DescriptionMD:  t.DescriptionMD,
+		ContextMD:      t.ContextMD,
+		Priority:       t.Priority,
+		Status:         t.Status,
+		Attempt:        t.Attempt,
+		MaxAttempts:    t.MaxAttempts,
+		LeaseID:        t.LeaseID,
+		LeaseUntil:     t.LeaseUntil,
+		WorkerID:       t.WorkerID,
+		Reason:         t.Reason,
+		CreateTime:     t.CreateTime,
+		UpdateTime:     t.UpdateTime,
+		ProjectStageID: t.ProjectStage,
+		StageKey:       t.StageKey,
+		StageLabel:     t.StageLabel,
 	}
 }
 
@@ -219,14 +229,22 @@ func (h *v3Handler) fail(w http.ResponseWriter, r *http.Request, err error) {
 		return
 	}
 	status := appv3.StatusOf(err)
-	code := "internal"
-	switch status {
-	case http.StatusBadRequest:
-		code = "invalid_argument"
-	case http.StatusNotFound:
-		code = "not_found"
-	case http.StatusConflict:
-		code = "conflict"
+	// The application error carries the documented code (§6.6): the stage gate
+	// answers stage_not_open, settle_required, settle_invalid and friends, and a
+	// client branches on that code instead of on the message. The status-derived
+	// fallback keeps the pre-gate answers unchanged.
+	code := appv3.CodeOf(err)
+	if code == "" {
+		switch status {
+		case http.StatusBadRequest:
+			code = "invalid_argument"
+		case http.StatusNotFound:
+			code = "not_found"
+		case http.StatusConflict:
+			code = "conflict"
+		default:
+			code = "internal"
+		}
 	}
 	if status == http.StatusInternalServerError && h.logger != nil {
 		h.logger.Error("v3 request failed",
@@ -454,7 +472,10 @@ func (h *v3Handler) listOrGetTask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	filter := storev3.TaskFilter{ProjectID: strings.TrimSpace(r.URL.Query().Get("project_id"))}
+	filter := storev3.TaskFilter{
+		ProjectID: strings.TrimSpace(r.URL.Query().Get("project_id")),
+		StageID:   strings.TrimSpace(r.URL.Query().Get("stage_id")),
+	}
 	if raw := strings.TrimSpace(r.URL.Query().Get("kind")); raw != "" {
 		kind, ok := h.resolveKind(w, r, "kind", raw)
 		if !ok {

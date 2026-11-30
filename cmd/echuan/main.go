@@ -91,11 +91,16 @@ func run() error {
 	// V3 services. The task service is built by newTaskService so the
 	// config → service wiring stays a single testable seam (see
 	// cmd/echuan/maxattempts_test.go).
-	projectService := appv3.NewProjectService(st)
+	// The project service owns the stage sequence a new project materialises, so
+	// it reads the same flow snapshot the task service derives cards from.
+	projectService := appv3.NewProjectService(st).WithFlow(cfg.Flow).WithMaxAttempts(cfg.MaxAttempts)
 	// The logger is chained here rather than inside newTaskService so the
 	// derivation warnings ("flow derivation skipped(...)") and the post-commit
 	// derivation line land in the process log, naming stages instead of ids.
-	taskService := newTaskService(st, cfg).WithLogger(logger)
+	// The settlement half of the report path parses the delivered material body as
+	// JSON (§7.4), so the task service reads materials through the same service the
+	// download endpoint uses.
+	taskService := newTaskService(st, cfg).WithLogger(logger).WithMaterialBody(api.MaterialBodyReader(materialService))
 	// The worker service derives presence from worker_ttl and publishes the
 	// heartbeat/lease rhythm on the detail endpoint, so it must share the same
 	// configuration the rest of the server validates (issue #165 §2).
@@ -209,15 +214,14 @@ func run() error {
 // newTaskService builds the V3 task service the HTTP layer uses. It is the one
 // seam where platform.Config meets the task service: the configured flow,
 // max_attempts and lease_ttl are passed explicitly so every task created at
-// runtime (explicit, flow-derived or list-derived) is stamped with them at
-// insert time. A list derivation needs the plan reader as well, so the artifact
-// can be materialised inside the approval transaction.
+// runtime is stamped with them at insert time.
 //
 // The wiring is load-bearing: dropping WithFlow leaves the built-in default flow
-// and silently ignores the configuration's stage table (GET /v1/flow would show
-// the wrong stages and approvals would derive the wrong kind). Dropping
-// WithMaxAttempts makes the service fall back to the built-in default of 3,
-// which is exactly what TestConfigMaxAttemptsReachesCreatedTask fails on.
+// and silently ignores the configuration's kind table and stage sequence (GET
+// /v1/flow would show the wrong two segments, and a new project would materialise
+// the wrong stage rows). Dropping WithMaxAttempts makes the service fall back to
+// the built-in default of 3, which is exactly what
+// TestConfigMaxAttemptsReachesCreatedTask fails on.
 // WithLeaseTTL is wired for the same reason: without it claim and renew keep the
 // built-in 60s while the detail endpoint publishes the configured lease_ttl,
 // i.e. two different lease durations in one process (issue #165 D-2).
@@ -225,8 +229,7 @@ func newTaskService(st *store.Store, cfg platform.Config) *appv3.Service {
 	return appv3.New(st).
 		WithFlow(cfg.Flow).
 		WithMaxAttempts(cfg.MaxAttempts).
-		WithLeaseTTL(cfg.LeaseTTL).
-		WithMaterialReader(planReader{st: st, dataDir: cfg.DataDir})
+		WithLeaseTTL(cfg.LeaseTTL)
 }
 
 // newWorkerService builds the worker registry service. It publishes the same
@@ -295,20 +298,6 @@ func sweepOnce(ctx context.Context, tasks *appv3.Service, workers *appv3.WorkerS
 	}
 }
 
-// planReader reads a material body from data_dir for the breakdown flow rule.
-type planReader struct {
-	st      *store.Store
-	dataDir string
-}
-
-func (p planReader) Read(ctx context.Context, materialID string) ([]byte, error) {
-	m, err := storev3.GetMaterial(ctx, p.st.Read(), materialID)
-	if err != nil {
-		return nil, err
-	}
-	return os.ReadFile(filepath.Join(p.dataDir, filepath.FromSlash(m.Path)))
-}
-
 // docMaterialReader reads a material body from data_dir for the doc importer,
 // which needs the stored title as the document name.
 type docMaterialReader struct {
@@ -369,27 +358,29 @@ func schemaVersion(st *store.Store) int {
 }
 
 // logFlow writes the effective flow at startup (§8.1 step 6): which
-// configuration it came from, the fingerprint that derivation events carry, the
-// scheme that fingerprint was computed with and one line per stage — each
-// deriving stage printing its own switch — so the operator can compare the
-// loaded chain with the file without querying anything.
+// configuration it came from, the fingerprint of the scheme-3 contract, the
+// scheme it was computed with, the business kinds and one line per stage with its
+// whitelist — so the operator can compare the loaded flow with the file without
+// querying anything.
 //
-// A stage with the switch on but nothing to derive is the one half-migrated
-// state a hard cut can produce (§10.2 W1); it is a warning, not a startup error,
-// so the process keeps serving while the log names the stage to fix.
+// R16 collisions (a stage and a kind sharing a name or a label) are a warning, not
+// a startup error: the two namespaces are separate, so a process with a collision
+// is well defined, only confusing to read. The warning names both sides.
 func logFlow(banner *slog.Logger, flow platform.FlowConfig) {
 	banner.Info("flow chain loaded",
 		"source", flow.Source,
 		"default", flow.Source == platform.BuiltinFlowSource,
 		"fingerprint", flow.Fingerprint(),
 		"fingerprint_scheme", platform.FingerprintScheme,
-		"stages", flow.ChainSummary(),
+		"kinds", flow.KindNames(),
+		"stages", flow.StageSummary(),
 	)
-	for _, warning := range flow.SwitchWarnings() {
-		banner.Warn("flow derive switch on without target",
-			"stage", warning.Stage,
-			"derive_mode", string(warning.Mode),
-			"detail", "derive.auto: true but derive.mode is none; nothing will be derived",
+	for _, collision := range flow.Collisions() {
+		banner.Warn("flow stage and kind share a name",
+			"kind", collision.Kind,
+			"stage", collision.Stage,
+			"field", collision.Field,
+			"detail", "stages and task kinds are separate namespaces; startup continues (R16)",
 		)
 	}
 }

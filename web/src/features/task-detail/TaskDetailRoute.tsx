@@ -12,10 +12,13 @@
 //
 // 分层：只 import ui / api / lib / features/shell；不 import Mantine（design/components.md 红线）。
 // 路由（App.tsx）由 T4 接好，本卡不改；T5 的 features/board 只作为抽屉背后的上下文，本卡不碰。
-import { useLayoutEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
-import type { AttachmentRef } from '../../api/types'
-import { Alert, Button, ConfirmModal, DetailSheet } from '../../ui'
+import { api } from '../../api/client'
+import type { AttachmentRef, Stage } from '../../api/types'
+import { isPlatformKind } from '../../lib/stage'
+import { Alert, Button, ConfirmModal, DetailSheet, PlatformTaskBadge, Segmented } from '../../ui'
+import { StageRecordTab } from './StageRecordTab'
 import { ErrorBar } from '../shell/ErrorBar'
 import { ReviewPanel } from './ReviewPanel'
 import {
@@ -32,6 +35,12 @@ import { isRejected, useTaskDetail } from './use-task-detail'
 import { AttachmentPreviewSurface, usePreviewSheet, usePreviewTrigger } from './attachment-preview'
 import type { ReviewDecision } from './use-task-detail'
 import './task-detail.css'
+
+/** 详情页的两个页签（顺序即 ref：详情 → 阶段记录） */
+const TAB_OPTIONS = [
+  { value: 'detail', label: '详情' },
+  { value: 'stage-record', label: '阶段记录' },
+]
 
 export default function TaskDetailRoute() {
   const { projectId = '', taskId = '' } = useParams()
@@ -116,6 +125,58 @@ export default function TaskDetailRoute() {
     setPreview(null)
   }
 
+  /**
+   * 阶段交互（design/stage-ui-195/screens/task-detail.md）：
+   *   * 页签：`详情` / `阶段记录`——后者只在任务的 `stage_key` 非空时出现（缺阶段就整块隐藏）；
+   *   * 平台任务的分支只认 **kind**（`orchestrate` / `settle`），不靠标题反查。
+   */
+  const platform = task !== null && isPlatformKind(task.kind)
+  const settleTask = task !== null && task.kind === 'settle'
+  const projectStageId = task?.project_stage_id ?? ''
+  // 页签只在有阶段时出现（`stage_key` 非空 ⇔ 这条任务挂在某一段上）
+  const hasStage = (task?.stage_key ?? '') !== '' && projectStageId !== ''
+  const [tab, setTab] = useState<'detail' | 'stage-record'>('detail')
+  // 元信息里的「阶段」要状态徽标：单独取一条阶段（失败不影响详情正文，徽标退化成只有名字）
+  const [stage, setStage] = useState<Stage | null>(null)
+  // 结算任务被误发 decide（旧前端缓存）时后端 409 settle_no_review：落成行内错误条，不弹 toast。
+  // 派生自评审提交错误：本界面不会给结算任务渲染评审区，所以只有「别处发过 decide」才会走到这里。
+  const settleNoReview = settleTask && detail.submitError !== null
+
+  useEffect(() => {
+    setTab('detail')
+  }, [taskId])
+
+  useEffect(() => {
+    if (projectStageId === '') {
+      setStage(null)
+      return
+    }
+    let alive = true
+    api
+      .getStage(projectStageId)
+      .then((value) => {
+        if (alive) setStage(value)
+      })
+      .catch(() => {
+        if (alive) setStage(null)
+      })
+    return () => {
+      alive = false
+    }
+  }, [projectStageId])
+
+  const stageName = useMemo(() => {
+    const label = (task?.stage_label ?? '').trim()
+    if (label !== '') return label
+    return stage?.label ?? ''
+  }, [stage, task?.stage_label])
+
+  /** 打开阶段面板：关掉任务详情（去掉 :taskId 段）、换成 `?stage=`（design 交互 1） */
+  const openStagePanel = () => {
+    if (projectStageId === '') return
+    navigate(`/projects/${projectId}/tasks?stage=${projectStageId}`)
+  }
+
   const showRejectBanner = task !== null && isRejected(task)
   const footer = buildFooter()
   const detailTitle = task?.title ?? (detail.state === 'loading' ? '加载任务…' : `任务 ${taskId}`)
@@ -161,6 +222,46 @@ export default function TaskDetailRoute() {
             >
               重置为待处理
             </Button>
+          </div>
+        </div>
+      )
+    }
+
+    // 阶段记录页签：只读 + 唯一的出口「打开阶段」（本页签没有任何写操作）
+    if (tab === 'stage-record') {
+      return (
+        <div className="fx-detail__actions" data-ui="detail-actions">
+          <div className="fx-detail__actions-start" data-ui="detail-close">
+            <Button variant="default" size="md" onClick={close}>
+              关闭
+            </Button>
+          </div>
+          <div className="fx-detail__actions-end">
+            <Button size="md" onClick={openStagePanel}>
+              打开阶段
+            </Button>
+          </div>
+        </div>
+      )
+    }
+
+    // 平台任务（编排 / 结算）：底部只有「关闭 + 打开阶段记录」。
+    // **结算任务永远不进评审分支**（交付即 done，decide 会被 409 settle_no_review 挡）；
+    // 编排任务若在 in_review 仍照常评审（下面那条分支），因为它的终态就是人 decide。
+    if (platform && !(detail.reviewing && !settleTask)) {
+      return (
+        <div className="fx-detail__actions" data-ui="detail-actions">
+          <div className="fx-detail__actions-start" data-ui="detail-close">
+            <Button variant="default" size="md" onClick={close}>
+              关闭
+            </Button>
+          </div>
+          <div className="fx-detail__actions-end">
+            {projectStageId === '' ? null : (
+              <Button variant="default" size="md" onClick={() => setTab('stage-record')}>
+                打开阶段记录
+              </Button>
+            )}
           </div>
         </div>
       )
@@ -225,7 +326,16 @@ export default function TaskDetailRoute() {
     >
       <DetailSheet
         opened
-        title={previewSheet.title}
+        title={
+          preview === null && platform && task !== null ? (
+            <span className="fx-detail__title">
+              <span className="fx-detail__titleText">{task.title}</span>
+              <PlatformTaskBadge kind={task.kind} />
+            </span>
+          ) : (
+            previewSheet.title
+          )
+        }
         onClose={onSheetClose}
         closeLabel={previewSheet.closeLabel}
         concealed={previewSheet.concealed}
@@ -283,35 +393,89 @@ export default function TaskDetailRoute() {
 
               {task === null ? null : (
                 <>
-                  <MetaGrid task={task} />
-                  <LeaseBar task={task} />
-                  {showRejectBanner ? <RejectBanner task={task} /> : null}
-                  {detail.reviewing ? (
-                    <ReviewPanel
-                      reason={detail.reason}
-                      onReasonChange={detail.setReason}
-                      reasonError={detail.reasonError}
-                      submitting={detail.submitting}
-                      attachmentsLoaded={detail.attachmentsLoaded}
-                      attachmentsFailed={detail.attachmentsFailed}
-                      hasReviewTarget={detail.reviewTargetId !== null}
-                    />
+                  {/* 页签（ui/Segmented）：`详情` / `阶段记录`。缺阶段（stage_key 为空）时整块不渲染——
+                      没有阶段可记录，给一个空页签只会让人点进去看空态。 */}
+                  {hasStage ? (
+                    <div className="fx-detail__tabs" data-ui="detail-tabs">
+                      <Segmented
+                        ariaLabel="任务详情页签：详情 / 阶段记录"
+                        options={TAB_OPTIONS}
+                        value={tab}
+                        onChange={(value) => setTab(value === 'stage-record' ? 'stage-record' : 'detail')}
+                      />
+                    </div>
                   ) : null}
-                  <AttachmentSection attachments={detail.attachments} onOpen={openAttachment} />
-                  <MarkdownSection
-                    ui="detail-description"
-                    title="任务描述"
-                    source={task.description_md}
-                    emptyLabel="暂无任务描述"
-                  />
-                  <MarkdownSection
-                    ui="detail-context"
-                    title="任务上下文"
-                    source={task.context_md}
-                    emptyLabel="暂无任务上下文"
-                  />
-                  <DependencySection dependencies={detail.dependencies} />
-                  <ReasonSection task={task} />
+
+                  {/* 结算任务被误发 decide（旧前端缓存）：后端 409 settle_no_review → 行内错误条 + 隐藏评审区 */}
+                  {settleNoReview ? (
+                    <div data-ui="settle-no-review">
+                      <Alert tone="danger" title="结算任务不走评审">
+                        {'结算任务交付即完成：结果已经记在阶段上，要改结果去阶段面板点「重新结算」。（409 settle_no_review）'}
+                      </Alert>
+                    </div>
+                  ) : null}
+
+                  {tab === 'stage-record' && hasStage ? (
+                    <StageRecordTab
+                      projectId={projectId}
+                      projectStageId={projectStageId}
+                      onOpenTask={(nextTaskId) => navigate(`/projects/${projectId}/tasks/${nextTaskId}`)}
+                    />
+                  ) : (
+                    <>
+                      <MetaGrid
+                        task={task}
+                        stage={stage}
+                        stageName={stageName}
+                        stageLinkable={projectStageId !== ''}
+                        onOpenStage={openStagePanel}
+                      />
+                      <LeaseBar task={task} />
+                      {showRejectBanner ? <RejectBanner task={task} /> : null}
+                      {/* 平台任务的说明条：编排任务照常评审（终态 = 人 decide）；结算任务交付即完成，
+                          评审区**整块不渲染**（不是禁用）——界面上不能出现「通过结算」这类按钮。 */}
+                      {task.kind === 'orchestrate' ? (
+                        <div data-ui="platform-note-orchestrate">
+                          <Alert tone="info" title="这是平台任务（编排）">
+                            {'这是平台在进入「' + (stageName || '本') + '」时创建的编排任务：编排 agent 用它安排本阶段的业务任务。评审通过 = 安排没问题；驳回 = 让它重排。'}
+                          </Alert>
+                        </div>
+                      ) : null}
+                      {settleTask ? (
+                        <div data-ui="platform-note-settle">
+                          <Alert tone="info" title="这是平台任务（结算）">
+                            {'结算任务交付即完成，结果已经写进阶段记录，这里不需要审批。要改结果，去阶段面板点「重新结算」。'}
+                          </Alert>
+                        </div>
+                      ) : null}
+                      {detail.reviewing && !settleTask ? (
+                        <ReviewPanel
+                          reason={detail.reason}
+                          onReasonChange={detail.setReason}
+                          reasonError={detail.reasonError}
+                          submitting={detail.submitting}
+                          attachmentsLoaded={detail.attachmentsLoaded}
+                          attachmentsFailed={detail.attachmentsFailed}
+                          hasReviewTarget={detail.reviewTargetId !== null}
+                        />
+                      ) : null}
+                      <AttachmentSection attachments={detail.attachments} onOpen={openAttachment} />
+                      <MarkdownSection
+                        ui="detail-description"
+                        title="任务描述"
+                        source={task.description_md}
+                        emptyLabel="暂无任务描述"
+                      />
+                      <MarkdownSection
+                        ui="detail-context"
+                        title="任务上下文"
+                        source={task.context_md}
+                        emptyLabel="暂无任务上下文"
+                      />
+                      <DependencySection dependencies={detail.dependencies} />
+                      <ReasonSection task={task} />
+                    </>
+                  )}
                 </>
               )}
             </>

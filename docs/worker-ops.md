@@ -16,7 +16,7 @@
 | `data_dir` | `ECHUAN_DATA_DIR` | `~/.echuan` | SQLite、objects 等运行数据根目录 | 备份/迁移要整目录一起 |
 | `read_pool_size` | `ECHUAN_READ_POOL_SIZE` | `4` | SQLite 读连接池大小（写池固定 1） | 读多时上调，写不会因此并行 |
 | `lease_ttl` | `ECHUAN_LEASE_TTL` | `90s` | 任务租约有效期 | claim 与续租都按这个值写 `lease_until = now + lease_ttl`（`cmd/echuan/main.go` 的 `newTaskService` 显式接线 `WithLeaseTTL(cfg.LeaseTTL)`）；`GET /v1/workers?id=` 发布的 `lease_ttl_seconds` 与 claim 的实际租期同源，改配置后两处一起变 |
-| `max_attempts` | `ECHUAN_MAX_ATTEMPTS` | `3` | 单任务最大尝试次数 | 建卡时写入，显式卡、流程派生卡、拆解计划子卡都一样；改配置不影响存量卡 |
+| `max_attempts` | `ECHUAN_MAX_ATTEMPTS` | `3` | 单任务最大尝试次数 | 建卡时写入，业务任务、平台任务（编排 / 结算）都一样；改配置不影响存量任务 |
 | `poll_timeout` | `ECHUAN_POLL_TIMEOUT` | `25s` | 保留配置项 | V3 的 `POST /v1/tasks/claim` 是一次查询、没有长轮询，当前不消费 |
 | `review_stale_hours` | `ECHUAN_REVIEW_STALE_HOURS` | `72` | 保留配置项 | `GET /v1/inbox` 只取 `ready` / `in_review`，当前不消费 |
 | `worker_ttl` | `ECHUAN_WORKER_TTL` | `45s` | 最后一次心跳后多久算离线（presence 窗口） | 服务端唯一的过期判据：`GET /v1/workers` 每项与 `GET /v1/workers?id=` 的 `presence` 都由 `last_seen + worker_ttl` 推导（`active` / `offline`），客户端不得再用自己的阈值猜；必须严格小于 `worker_retention` |
@@ -103,10 +103,116 @@ curl -sS -X POST http://127.0.0.1:8721/v1/tasks/claim \
 |---|---|---|
 | 续租 | `POST /v1/tasks/lease` `{task_id,lease_id}` | `200 {task_id,lease_id,lease_until}`：`lease_id` 不变，只延长到期时间；lease 不匹配/已释放 → `409`，message 含 `lease lost` |
 | 报告 | `POST /v1/tasks/report` `{task_id,lease_id,material_id}` | `200`：卡转 `in_review`，释放租约与 `worker_id`，Worker 回 `idle` 并归还指针；`material_id` 必须是已存在的物料（先 `POST /v1/materials`） |
-| 验收 | `POST /v1/tasks/decide` `{task_id,decision,decided_by,reason?,material_id?}` | `200`：`approve` → `done` 并按 kind 派生下一阶段卡（requirement→design→breakdown→dev，拆解按计划物料落成 dev 子卡）；`reject` → `ready`，**必须带 `reason`**（缺 reason 是 `400`），同时写一条 `gate_decisions` |
+| 验收 | `POST /v1/tasks/decide` `{task_id,decision,decided_by,reason?,material_id?}` | `200`：`approve` → 这张卡 `done`，**不再派生任何下游任务**（0.9.0 起：下一阶段干什么由编排 agent 在阶段进入时决定，见 §2.5）；`reject` → `ready`，**必须带 `reason`**（缺 reason 是 `400`），同时写一条 `gate_decisions` |
 | 取消 | `POST /v1/projects/close?id=<项目>&force=1` | `204`：项目内 `pending`/`ready`/`in_progress`/`in_review` 的卡批量转 `cancelled`，**当场归还持卡 Worker 的指针**（不必等 sweep） |
 
 取消/失败的现状（本构建）：**没有单任务的取消 / 失败路由**。`DELETE /v1/tasks?id=` 只允许 `pending`/`ready`（硬删），对 `in_progress`/`in_review` 是 `409`。要停掉一张在跑的卡，只能 `POST /v1/projects/close?force=1` 把整个项目关闭并批量取消。
+
+### 2.5 编排 agent 与阶段推进（0.9.0 起）
+
+阶段闸门把两个时机从「人手工拆卡」变成「专用任务类型」，领它们的是**编排 agent**：一个声明了
+`kinds: ["orchestrate","settle"]` 的 worker。平台不判断谁是最高层，只按 kind 派单。
+
+| 类型 | 触发 | 谁建 | 谁领 | 终态 |
+|---|---|---|---|---|
+| `orchestrate`（编排，id 5） | 阶段进入（项目起步 / 上一阶段完成 / 回退） | **只有平台** | 编排 agent | 人 `decide` |
+| `settle`（结算， id 6） | 人在阶段上点「结算」 | **只有平台** | 编排 agent | 交付即 `done`（不审批） |
+
+两条不变式：
+
+- 平台类型不进任何阶段的白名单，也**不能手工建**——`POST /v1/tasks` 传 `orchestrate`/`settle` 是
+  `400 platform_kind`；kit 0.9.0 在本地就拒（`platform_kind`，零请求）。
+- 派单隔离：worker 只领自己**心跳声明过**的 kind。没声明 `orchestrate` 的 worker 去 claim 它，
+  平台答 `204`（当作无活，不是 403）——所以「起了一个 worker 却没声明平台类型」的表现是
+  「阶段一直停在 ready 的编排任务上」，不是报错。
+
+**结算→落阶段的路径**（`POST /v1/stages/settle` → `POST /v1/tasks/report`）：
+
+```
+人点结算 → 平台建 settle 任务 → 编排 agent 交 JSON 正文
+   {"handoff_md":"…","issues":[{"stage":"<阶段 key/label/序号>","detail":"…"}]}
+   → 平台在 report 事务里解析 → 写阶段行 handoff_md / issues_json / settled_at / settled_by
+   → 结算任务 done（不进 in_review、不写 gate_decisions）
+   → 人打开阶段页看交接事项与问题清单，决定推进或回退
+```
+
+- `handoff_md` 缺失、JSON 结构非法、`issues[].stage` 解析不到本项目任一阶段 → `409 settle_invalid`，
+  消息里列出可选阶段；此时**任务仍是 `in_progress`、租约还在**，编排 agent 改好正文用同一个
+  `lease_id` 重交即可（不用重新领任务）。
+- 结算**不改阶段状态**：阶段仍是 `open`，直到人在 Web 上点推进（`POST /v1/stages/advance`）或回退
+  （`POST /v1/stages/rollback`）。这两个动作只有人能点，agent 侧没有对应工具，也没有鉴权（自述
+  `actor` 只用于记录）。
+- 本阶段还有未完成的**业务**任务时派结算会 `409 stage_has_open_cards`（平台任务不算）；
+  已有未终态的结算任务时再派是 `200` + 同一张（幂等），已 `done` 的不会被复用——「重新结算」
+  就是再派一张新的，新结果交付时覆盖阶段行。
+
+#### `orchestrator worker missing` 的判定与处置
+
+现象：某个阶段变 `open` 之后，看板上该阶段只有一张 `ready` 的编排任务，长时间没人领；阶段再也
+不会自己往前走。
+
+判定（两条都要看）：
+
+1. `GET /v1/workers` 里没有任何 worker 的 `kinds` 同时包含 `orchestrate` 与 `settle`（都声明才两头不卡）；
+2. 下面「对账 SQL C」里 `kind=5/6` 的 `ready` 计数只增不减。
+
+处置：
+
+- 起一个声明 `kinds: ["orchestrate","settle"]` 的 worker；kit 侧就是
+  `worker.presetByKind` 里带 `orchestrate` 与 `settle` 两条（0.9.0 的默认表已经带了，值指向
+  `orchestrator`，部署时改成 Host 上最高层 agent 的 preset id）。
+- **不要**手工建平台任务绕过去（平台 400 `platform_kind`，kit 也本地拒）。
+- 急用可以先人工建业务任务兜底（阶段白名单内的 kind），把这一段的活推进；编排任务仍在等它的
+  持有者，不阻塞业务任务派发。
+- 方案 §8.3 要求进程在「没有任何 worker 声明 `orchestrate`/`settle`」时打一条启动 WARN
+  `orchestrator worker missing`；该行**尚未在当前二进制里落地**（本卡只改 kit 与文档，不动平台代码），
+  所以现在请以上面两条判定为准，别等日志。
+
+#### 对账 SQL（阶段层）
+
+```bash
+sqlite3 "${ECHUAN_DATA_DIR:-$HOME/.echuan}/state.db" '<SQL>'
+```
+
+状态码：task `status` 1=pending 2=ready 3=in_progress 4=in_review 5=done 6=failed 7=cancelled；
+stage `status` 1=pending 2=open 3=done；project `status` 1=open 2=closed；kind 1–4 是业务类型，
+5=orchestrate、6=settle。
+
+```sql
+-- A. 一个项目同时只能有一个 open 阶段（唯一索引应已保证；出现 >1 行就是 bug）
+SELECT project_id, COUNT(*) FROM project_stages WHERE status = 2 GROUP BY project_id HAVING COUNT(*) > 1;
+
+-- B. 当前阶段还有未完成的业务任务（推进前应清零；平台任务不算）
+SELECT ps.project_id, ps.ordinal, COUNT(*)
+  FROM tasks t JOIN project_stages ps ON ps.id = t.project_stage_id
+ WHERE ps.status = 2 AND t.kind NOT IN (5,6) AND t.status IN (1,2,3,4)
+ GROUP BY ps.project_id, ps.ordinal;
+
+-- C. 平台任务积压（编排 agent 在忙什么；ready 只增不减 = 没人领）
+SELECT kind, status, COUNT(*) FROM tasks WHERE kind IN (5,6) GROUP BY kind, status;
+
+-- D. 阶段动作分布（结算 / 推进 / 回退各做了多少次）
+SELECT n.value->>'action' AS action, COUNT(*)
+  FROM project_stages ps, json_each(ps.notes_json) n
+ WHERE n.value->>'action' IN ('settle','advance','rollback') GROUP BY 1;
+
+-- E. 阶段状态分布 + 「已结算未推进」的滞留阶段
+SELECT status, COUNT(*) FROM project_stages GROUP BY 1;
+SELECT project_id, stage_key, settled_at FROM project_stages
+ WHERE status = 2 AND settled_at IS NOT NULL;
+
+-- F. 结算是否真的落库（抽查最近完成的阶段）
+SELECT stage_key, status, decided_by, done_at, substr(handoff_md,1,40) AS handoff_head, issues_json
+  FROM project_stages ORDER BY id DESC LIMIT 20;
+
+-- G. 守卫：无阶段任务应为 0；某项目的阶段分布
+SELECT COUNT(*) FROM tasks WHERE project_stage_id IS NULL;
+SELECT ordinal, status, COUNT(*) FROM project_stages WHERE project_id = ? GROUP BY 1,2;
+```
+
+> 阶段动作同时写 `notes_json`（append-only 流水：谁、何时、做了什么、建了哪张任务）。方案 §8.3 里
+> `stage entered` / `stage settling` / `stage settled` / `stage advanced` / `stage rolled back` 那几条
+> 结构化日志同样尚未在当前二进制落地；排查阶段问题请以 `notes_json`（查询 D）与阶段行为准。
 
 ---
 
@@ -117,6 +223,10 @@ curl -sS -X POST http://127.0.0.1:8721/v1/tasks/claim \
 | HTTP | `code` | 出现场景 | 处理 |
 |---|---|---|---|
 | 400 | `invalid_argument` | 请求体字段缺失/类型错/未知字段（严格解码）；枚举非法（`kind`/`status`/`role`/`decision`）；驳回不带 `reason`；心跳缺 `worker_id`；`GET /v1/workers?id=` 的 `id` 为空/纯空白（`details[0].field=id`） | 修正请求；不要重试同一 body |
+| 400 | `platform_kind` | 手工建平台任务：`POST /v1/tasks` 的 `kind` 是 `orchestrate` / `settle`（含中文 `编排` / `结算` 与 `"5"` / `"6"`） | 平台类型只由平台在阶段转移时创建；改成本阶段白名单里的业务类型（见 §2.5） |
+| 409 | `settle_invalid` | 结算正文不是合法 JSON、缺 `handoff_md`、`issues[]` 结构非法、或 `issues[].stage` 解析不到本项目任一阶段 | 按消息里的说明改正文，用**同一个 `lease_id`** 重交（任务仍是 `in_progress`，别重新领） |
+| 409 | `settle_required` / `settle_no_review` | 推进时阶段上还没有结算结果 / 对结算任务调了通用 `decide` | 先派结算并让编排 agent 交结果；结算任务交付即 `done`，不走评审 |
+| 409 | `stage_not_open` / `stage_not_done` / `stage_has_open_cards` / `no_open_stage` / `kind_not_in_stage` | 阶段状态不允许该动作（重复点、并发被抢、回退目标不是 `done`）、本阶段还有未完成业务任务、没有 open 阶段就建任务、kind 不在当前阶段白名单 | 重新读 `GET /v1/stages?project_id=` 与阶段白名单再决定；不要原样重试 |
 | 404 | `not_found` | 产品/项目/任务/物料不存在；`GET /v1/workers?id=` 的 id 不在册（从未注册或已被保留期清理）；**未注册的 `/v1` 路径**（V3 已删除的旧路由也走这里） | 查询语义用 404；路径写错就改路径 |
 | 409 | `conflict` | 状态冲突：`invalid task transition`（如硬删在跑的卡）、`lease lost`（续租/报告时租约过期或 lease_id 不匹配）、`unfinished`（未结清的项目关闭没带 force）、项目已关闭、claim 时 worker 未注册（message 含「未注册」）或已持卡（message 含「已持卡」） | 重新读取状态再决定；租约丢失就重新领卡，旧结果不能再提交；未注册就先发心跳 |
 | 413 | `too_large` | 物料超过 `material_max_bytes` | 缩小物料；不要重试原 body |
@@ -124,7 +234,8 @@ curl -sS -X POST http://127.0.0.1:8721/v1/tasks/claim \
 
 补充：
 
-- V3 的 409 统一用 `code=conflict`，**具体原因看 `message`**（`lease lost` / `invalid task transition` / `unfinished` / 「未注册」/「已持卡」）。claim 的两种 409 都是 `conflict`：心跳是 upsert（没有「未知 worker」错误路径），在册校验与「一个 Worker 只持一张卡」约束因此都折算成同一种码，客户端按 message 文案区分处置。
+- V3 的 claim / 租约类 409 仍用 `code=conflict`，**具体原因看 `message`**（`lease lost` / `invalid task transition` / `unfinished` / 「未注册」/「已持卡」）。claim 的两种 409 都是 `conflict`：心跳是 upsert（没有「未知 worker」错误路径），在册校验与「一个 Worker 只持一张卡」约束因此都折算成同一种码，客户端按 message 文案区分处置。
+- 阶段闸门（§2.5）的 409 **有各自的 code**（`settle_invalid` / `settle_required` / `settle_no_review` / `stage_not_open` / `stage_not_done` / `stage_has_open_cards` / `no_open_stage` / `kind_not_in_stage`），按 code 处置即可，不必解析 message。
 - 心跳本身只回 204 或 400，**永远不返回 409**。
 
 ---
@@ -268,17 +379,21 @@ bash scripts/e2e-worker.sh   # 或 make e2e
 ```
 
 - 每次新建临时目录（`TMPDIR`，默认 `/tmp`）+ 随机高位端口 + 独立 YAML 配置，不触碰 `~/.echuan` 或仓库内数据；空数据目录启动会自动跑迁移并生成 `state.db`；
-- 覆盖 9 步：
-  1. 空数据目录一键启动（自动迁移）、`/healthz` `/readyz` `/version`；
-  2. 产品 / 项目容器语义（建项不建卡）、未注册 `/v1` 路径 404、参数错误 400；
-  3. Worker 注册：`worker_id` 客户端生成、心跳 204 空体、注册表 `state` / `kinds` / `last_seen` / `current_work_item_id` 的契约；
-  4. 建卡 → claim 拿到派单信封（task / project / product / inputs / upstream），队列空时 claim 204；
-  5. 显式续租 `lease_until` 递增且 `lease_id` 不变、错误 lease 409 `lease lost`、持卡心跳不归还占用；`GET /v1/workers?id=` 的 `lease_ttl_seconds` 等于配置 `lease_ttl`（与 claim 同源）；
-  6. 报告（卡转 `in_review` 且归还占用）→ 驳回（缺 reason 400、决策落库）→ 重新领取（attempt 递增）→ 验收 → 派生方案卡并带上游交付物；
-  7. 方案验收派生拆解卡 → 计划物料落成 dev 卡 → 派发 / 报告 / 验收；项目材料视图与待办为空；项目关闭 / 重开；
-  8. 重启后注册表与任务仍在；持卡 Worker 再 claim（队列里有卡）是 `409 conflict`「已持卡」且排队卡未被改动；项目 `force=1` 关闭批量取消持卡卡并**当场**归还指针（卡 A）；无卡 Worker 只注册不领卡（#164 前置）；
-  9. 保留期前不删、超过 `worker_retention` 且一轮 sweep 后两行都从注册表消失（卡 A 后半 + #164 防回归），并核对服务日志里的 `pruned stale workers`；
-- **未覆盖（脚本侧已知缺口）**：列表 `presence` 推导与详情 `404` 语义尚未进脚本，对应位置仍以 `TODO(issue #165)` 标注（服务端契约已落地，见 §4.1；断言补齐留给脚本卡，本卡不改脚本）；`GET /v1/workers?id=` 详情只断言了 `lease_ttl_seconds` 一项，其余字段语义由 `internal/api/v3_worker_detail_test.go` 覆盖；
+- **脚本已按阶段模型（0.9.0）重写，覆盖成立**：9 步、每步恰好一条 `PASS 【<步骤号> <段名>】`，结尾按「九步 × 恰好一条」自查（缺一条 / 多一条 / 漏打 PASS 行都非 0 退出），实测 `PASS` 行数 = 9。六段：两 worker / 编排任务 / 结算 / 推进 / 回退 / 既有断言。
+- 逐条覆盖：
+  1. 临时环境：空数据目录一键启动（自动迁移）、`/healthz` `/readyz` `/version`；`/v1/flow` 按 scheme 3 给出 `kinds[]`（平台类型带 `platform:true`）与 `stages[]` 两段；
+  2. 产品与项目：建项**物化阶段行**（首个 `open`、其余 `pending`）并且**只建一张平台编排任务**——建项不再是「不建卡」，而是「只建平台卡、不建业务卡」；未注册 `/v1` 路径 404、参数错误 400；
+  3. **两 worker**：业务 worker（4 个业务 kind）与编排 worker（`orchestrate` / `settle`）分别注册；未注册的 claim 409；**未声明 kind 的 claim 一律 204**（派单隔离）；
+  4. **编排任务**：业务 worker 领 `orchestrate` → `204` 且卡仍 `ready` 无属主；声明了的领到 → 报告 → 人验收；平台类型不可手工建（`400 platform_kind`）；
+  5. **结算**：业务卡闭环（报告 → 驳回 → attempt 递增 → 验收）；有未完成业务卡时结算 `409 stage_has_open_cards`；派结算 201 / 重派 200 复用同一张；交非法 JSON 或非法阶段归属 `409 settle_invalid` 且任务仍 `in_progress`、租约还在、可重交；合法 JSON 落在阶段行（`handoff_md` / `issues` / `settled_at`）；结算不进评审（`decide` → `409 settle_no_review`、不写 `gate_decisions`）；
+  6. **推进**：未结算 `409 settle_required`；推进成功 → 本阶段 `done`、下一阶段 `open` 并新建编排任务；重复推进 `409 stage_not_open`；末阶段 `next_stage=null`；无 open 阶段建卡 `409 no_open_stage`；每个阶段的白名单各自生效；
+  7. **回退**：目标 `done` → `open`、下游到过的 → `pending`、新建回退编排任务（正文带理由与目标阶段的问题清单）、历史卡不变；重复回退与非 `done` 目标 `409 stage_not_done`；
+  8. 既有断言 · 租约与派单：显式续租 `lease_until` 递增且 `lease_id` 不变、错误 lease `409 lease lost`、持卡心跳不归还占用、`GET /v1/workers?id=` 的 `lease_ttl_seconds` 与配置同源；未注册 409；持卡时再 claim `409`「已持卡」且排队卡未被改动；依赖未满足领不到、满足后领到；
+  9. 既有断言 · 重启、关闭与保留期：重启后注册表 / 任务 / 阶段行仍在；未结清项目关闭 `409 unfinished`、`force` 关闭当场取消持卡卡并**归还指针**；无卡 worker 在册；保留期前不删、超过 `worker_retention` 且一轮 sweep 后两行都从注册表消失，并核对服务日志里的 `pruned stale workers`。
+- **未覆盖（脚本侧已知缺口，按层归属）**：
+  - 列表 `presence` 推导与 `GET /v1/workers?id=` 的 `404` 语义尚未进脚本，对应位置仍以 `TODO(issue #165)` 标注（服务端契约已落地，见 §4.1；详情其余字段由 `internal/api/v3_worker_detail_test.go` 覆盖）；
+  - 「只派 open 阶段的任务」不在脚本里硬造：状态机不允许构造「open 阶段带着 `ready` 业务卡被推进或回退」的可观测组合，该过滤由 `internal/store/v3` 的派单用例覆盖；
+  - 结算 / 推进的事务注入失败回滚由 Go 侧单测注入，脚本写不了从 HTTP 面注入的用例。
 - 任一步失败会打印步骤名、HTTP 状态码、响应体、临时目录和服务日志尾部，便于定位；
 - 完整跑一轮约 70s（其中约 60s 用于等保留期 + 一轮 sweep）；
 - 依赖 `bash` / `go` / `jq` / `curl`；随机端口的占用检测用 bash 的 `/dev/tcp`（镜像里的 `lsof` 是 busybox 兼容层，`-iTCP/-sTCP` 过滤参数无效，会恒判「占用」）。

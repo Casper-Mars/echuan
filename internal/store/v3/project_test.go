@@ -369,6 +369,9 @@ func TestCloseProjectForceReleasesWorkers(t *testing.T) {
 		if err := UpsertWorker(ctx, st, item.workerID, "{}", testNow); err != nil {
 			t.Fatalf("UpsertWorker %s: %v", item.workerID, err)
 		}
+		if err := SetWorkerKinds(ctx, st, item.workerID, []enum.TaskKind{item.kind}); err != nil {
+			t.Fatalf("SetWorkerKinds %s: %v", item.workerID, err)
+		}
 		if _, err := ClaimTask(ctx, st, ClaimInput{
 			Kind: item.kind, WorkerID: item.workerID, LeaseID: "l_" + item.taskID,
 			Now: testNow, LeaseUntil: testUntil,

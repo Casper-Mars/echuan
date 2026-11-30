@@ -25,7 +25,7 @@ export const WORKER_METADATA_MAX_BYTES = 8 * 1024
  * 「换 agent 运行时」的适配责任。平台只发它自己的环节 name（kind），不认识
  * preset 名，所以新增角色只需改这里 + 在 Host 装好对应 preset，平台零改动。
  *
- * 四个键就是平台**内置默认流程**的四个环节 name（ADR-0003 §8.7 逐字段等价，
+ * 四个业务键就是平台**内置默认流程**的四个环节 name（ADR-0003 §8.7 逐字段等价，
  * R15 保证它们不会被改嫁），所以存量 agent 配置零改动：默认流程下不必动这里。
  * 平台配置里加了新环节时，在 agent 配置的 `presetByKind` 里补一条
  * `<环节 name>: <preset>` 即可——kit 不维护环节词汇，不需要升级执行侧包。
@@ -33,12 +33,23 @@ export const WORKER_METADATA_MAX_BYTES = 8 * 1024
  * requirement → pm；design / breakdown → cto（CTO 同时负责技术方案与任务拆解）；
  * dev → dev-leader（dev Host 的编排 preset；developer / tester 是会话内派生的
  * subagent preset，不会收到派单）。
+ *
+ * 0.9.0 起再加两条**平台类型**（`orchestrate` / `settle`，方案 §10.2）：它们是阶段
+ * 闸门的两个时机——阶段进入时安排任务、阶段完成前写结算结果。缺了这两条，本进程
+ * 不声明这两个 kind，阶段进入后就停在「一张 ready 的编排任务」上（R1）。
+ * 值写 `orchestrator`：这两位必须落到**最高层 agent** 的会话里（它手里才有建任务的
+ * 权限与全局视角），而且要与业务角色的会话分开——所以用一个独立 preset id。
+ * 部署时如果 Host 上的最高层 preset 不叫这个名字，**把它改成那个 id**；
+ * 解析不到的 preset 会让派单在 ensureSession 处只 warn 一条、本轮跳过。
  */
 export const DEFAULT_PRESET_BY_KIND: Readonly<Record<string, string>> = {
   requirement: 'pm',
   design: 'cto',
   breakdown: 'cto',
   dev: 'dev-leader',
+  // 平台任务类型（阶段闸门的两个时机）：只由平台创建、只派给声明了它们的 worker。
+  orchestrate: 'orchestrator',
+  settle: 'orchestrator',
 }
 
 /**
@@ -137,7 +148,8 @@ export const Config: Schemastery<ConfigInput, SchemaConfig> = Schema.object({
       .description(
         '环节 name → preset 映射（角色路由在 worker 侧）。键即本 worker 声明的环节 name'
         + '（心跳上报的 kinds），所以这是唯一的角色/能力配置；默认 requirement=pm, '
-        + 'design=cto, breakdown=cto, dev=dev-leader。平台流程加环节时在这里补一条'
+        + 'design=cto, breakdown=cto, dev=dev-leader，以及两个平台类型 orchestrate/settle'
+        + '=orchestrator（阶段编排与结算，缺了阶段会卡住）。平台流程加环节时在这里补一条'
         + ' name → preset，不需要升级执行侧包。写空对象表示不接任何卡（不启动心跳）',
       ),
     sessionKey: Schema.union(['project', 'project-preset'] as const)

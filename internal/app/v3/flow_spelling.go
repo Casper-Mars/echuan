@@ -9,57 +9,74 @@ import (
 	"github.com/Casper-Mars/echuan/internal/platform"
 )
 
-// The name→id mapping lives here, once, in the application layer (D2‴): the
-// HTTP boundary hands in whatever the client sent, the engine below only ever
-// sees ids. Nothing downstream of this file may look a stage up by name.
+// The name→id mapping lives here, once, in the application layer: the HTTP
+// boundary hands in whatever the client sent, the engine below only ever sees
+// ids. Nothing downstream of this file may look a kind up by name.
 
-// ResolveKind maps a client-supplied stage spelling onto the id that lands in
-// tasks.kind. The accepted spellings, in order, are the stage name (the public
-// identifier kit uses), the display label, and the numeric id (a string, so
-// "5" and "safety_review" are the same stage).
+// ResolveKind maps a client-supplied task-kind spelling onto the id that lands in
+// tasks.kind. The accepted spellings, in order, are:
 //
-// The order matters: R4 makes name ∪ label unique, but a stage name may look
-// like another stage's id, and the name is the contract — resolving the id
-// first would silently pick the wrong stage.
+//  1. the platform task type name or label (orchestrate / 编排, settle / 结算).
+//     Both are built in, so they resolve before the configuration is consulted
+//     (§4.3). Resolving them is not permission to create them — the write path
+//     answers 400 platform_kind — but it does mean a hand-made platform task is
+//     reported as "platform kind", not as "not in the flow";
+//  2. the configured business kind name (the public identifier kit uses);
+//  3. the display label;
+//  4. the numeric id (a string, so "2" and "design" are the same kind).
+//
+// The order matters: name and label share one namespace (R4), but a kind name may
+// look like another kind's id, and the name is the contract — resolving the id
+// first would silently pick the wrong kind.
 func (s *Service) ResolveKind(raw string) (enum.TaskKind, error) {
 	value := strings.TrimSpace(raw)
 	if value == "" {
-		return 0, invalid("kind is required（可用环节: %s）", s.AvailableStages())
+		return 0, invalid("kind is required（可用任务类型: %s）", s.AvailableStages())
 	}
-	if stage, ok := s.flow.ByName(value); ok {
-		return enum.TaskKind(stage.ID), nil
+	if platformKind, ok := platform.PlatformKindByNameOrLabel(value); ok {
+		return enum.TaskKind(platformKind.ID), nil
 	}
-	for _, stage := range s.flow.Stages {
-		if strings.TrimSpace(stage.Label) != "" && strings.TrimSpace(stage.Label) == value {
-			return enum.TaskKind(stage.ID), nil
+	if kind, ok := s.flow.KindByName(value); ok {
+		return enum.TaskKind(kind.ID), nil
+	}
+	for _, kind := range s.flow.Kinds {
+		if strings.TrimSpace(kind.Label) != "" && strings.TrimSpace(kind.Label) == value {
+			return enum.TaskKind(kind.ID), nil
 		}
 	}
 	if id, err := strconv.Atoi(value); err == nil {
-		if stage, ok := s.flow.ByID(id); ok {
-			return enum.TaskKind(stage.ID), nil
+		if kind, ok := s.flow.KindByID(id); ok {
+			return enum.TaskKind(kind.ID), nil
+		}
+		if platformKind, ok := platform.PlatformKindByID(id); ok {
+			return enum.TaskKind(platformKind.ID), nil
 		}
 	}
-	return 0, invalid("kind %q 不是流程配置里的环节（可用环节: %s）", raw, s.AvailableStages())
+	return 0, invalid("kind %q 不是流程配置里的任务类型（可用任务类型: %s）", raw, s.AvailableStages())
 }
 
 // AvailableStages renders the "name(label)" list every mapping error carries, so
 // a client can copy a usable value straight out of the 400.
+//
+// It lists the configured business kinds only: the platform task types are not
+// something a client may create, so offering them here would suggest exactly the
+// call that answers 400.
 func (s *Service) AvailableStages() string {
-	parts := make([]string, 0, len(s.flow.Stages))
-	for _, stage := range s.flow.Stages {
-		parts = append(parts, fmt.Sprintf("%s(%s)", stage.Name, stage.LabelOrName()))
+	parts := make([]string, 0, len(s.flow.Kinds))
+	for _, kind := range s.flow.Kinds {
+		parts = append(parts, fmt.Sprintf("%s(%s)", kind.Name, kind.LabelOrName()))
 	}
 	return strings.Join(parts, ", ")
 }
 
-// Stage returns the configured stage of one id. The boolean is false for a card
-// of a stage the configuration no longer has (history after a stage was
-// removed); the API renders such a card as kind(<id>) instead of failing.
-func (s *Service) Stage(kind enum.TaskKind) (platform.Stage, bool) {
-	return s.flow.ByID(int(kind))
+// Kind returns the configured business kind of one id. The boolean is false for a
+// task of a kind the configuration no longer has (history after a kind was
+// removed); the API renders such a task as kind(<id>) instead of failing.
+func (s *Service) Kind(kind enum.TaskKind) (platform.Kind, bool) {
+	return s.flow.KindByID(int(kind))
 }
 
 // Flow returns the process-wide flow snapshot. The API layer projects it (GET
-// /v1/flow, kind/kind_id/kind_label) from this one copy, so a running process
+// /v1/flow, the two scheme-3 segments) from this one copy, so a running process
 // never serves two different flows.
 func (s *Service) Flow() platform.FlowConfig { return s.flow }

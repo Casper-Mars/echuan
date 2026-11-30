@@ -691,23 +691,29 @@ describe('方法集合：恰好 22 个 V2 方法 + 23 条 operation，无审批�
       'createV3Project', 'closeV3Project', 'reopenV3Project', 'getV3Project', 'listV3Projects',
       'createV3Task', 'updateV3Task', 'getV3Task', 'listV3Tasks', 'claimV3Task',
       'renewV3Task', 'reportV3Task', 'createV3Material', 'attachV3', 'getV3Inbox',
-      'getV3Flow', 'listV3Events', 'listV3Decisions', 'listV3Workers',
+      'getV3Flow', 'listV3Stages', 'listV3Events', 'listV3Decisions', 'listV3Workers',
     ]
     for (const method of v3Methods) {
       expect(typeof (client as unknown as Record<string, unknown>)[method]).toBe('function')
     }
   })
 
-  it('TOOL_OPERATIONS 共 23 条，新增的 getV3Flow 登记为 GET /v1/flow（operationId getFlow）', () => {
-    expect(TOOL_OPERATIONS).toHaveLength(23)
+  it('TOOL_OPERATIONS 共 24 条，getV3Flow / listV3Stages 各登记一条', () => {
+    expect(TOOL_OPERATIONS).toHaveLength(24)
     expect(TOOL_OPERATIONS).toContainEqual({
       tool: 'getV3Flow',
       method: 'GET',
       path: '/v1/flow',
       operationId: 'getFlow',
     })
+    expect(TOOL_OPERATIONS).toContainEqual({
+      tool: 'listV3Stages',
+      method: 'GET',
+      path: '/v1/stages',
+      operationId: 'listStages',
+    })
     // 新增方法没有把 V2 那 22 条挤掉或改道。
-    expect(new Set(TOOL_OPERATIONS.map(op => op.tool)).size).toBe(23)
+    expect(new Set(TOOL_OPERATIONS.map(op => op.tool)).size).toBe(24)
   })
 
   it('getV3Flow 无入参，打一次 GET /v1/flow', async () => {

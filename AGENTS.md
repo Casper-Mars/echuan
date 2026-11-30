@@ -6,7 +6,9 @@
 
 ## 1. 这是什么
 
-驿传平台（echuan）：单机协作平台，产品 → 项目 → 任务。一个项目 = 一条需求。
+驿传平台（echuan）：单机协作平台，产品 → 项目 → 阶段 → 任务。一个项目 = 一条需求。
+阶段是闸门（`pending`/`open`/`done`，一个项目同时只有一个 `open`），任务是它的内容；
+两个**平台任务类型**（`orchestrate` 编排 / `settle` 结算）由平台在阶段转移时创建，只派给声明了它们的编排 agent。
 形态是「带事务的队列 + 一份版本化的文档库」。
 
 每项目一份需求文档、多份独立技术方案；方案各自修订，项目统一评审当前方案集合。
@@ -118,18 +120,24 @@ curl -s 127.0.0.1:18720/readyz    # 库可写 + 迁移版本匹配
 5. **SQLite 单写者。** 写池固定 1 连接，`BEGIN IMMEDIATE`；读池 `query_only=1`，只读。不要新开写连接，不要在事务外写库。
 6. **每张表都有 `id` / `create_time` / `update_time`。** 时间存文本。
 7. **状态迁移只有白名单。** 合法边集中在 `internal/domain` 的 `projectTransitions` / `taskDecisionTransitions`，表外组合一律 `409 invalid_state`。
+8. **一个项目至多一个 open 阶段。** 由部分唯一索引 `ux_project_stages_open`（`WHERE status = 2`）保证；「当前阶段」一律查 `status = open` 那一条，**不存在**「当前阶段」字段或指针（两个真相必然打架）。
+9. **只派当前阶段的任务。** `POST /v1/tasks/claim` 的选卡 SQL 必须 join 阶段并要求 `project_stages.status = 2`（`internal/store/v3/task.go`）；阶段还是 `pending`（回退让其让位）或已 `done` 的任务不可领。
+10. **平台类型不可手建。** `orchestrate`（id 5）/ `settle`（id 6）只由平台在阶段转移时创建：`POST /v1/tasks` 必须答 `400 platform_kind`，它们不进任何阶段白名单，也不参与「阶段还有未完成业务任务」的判定；worker 只领自己心跳声明过的 kind（未声明 = `204`）。
 
 ## 6. 状态机
 
-项目：`0 requirement_draft` · `1 requirement_review` · `2 spec_draft` · `3 spec_review` · `4 tasks_draft` · `5 tasks_review` · `6 pending_done` · `7 completed` · `8 cancelled`
-任务：`0 backlog` · `1 ready` · `2 in_progress` · `3 pending_acceptance` · `4 done` · `5 failed` · `6 blocked` · `7 cancelled`
+项目：`open`（1）· `closed`（2）
+阶段（`project_stages.status`）：`pending`（1，没到 / 被回退让位）· `open`（2，进行中，全项目至多一个）· `done`（3，人决定完成）。UI 上的第四态「已退回」是派生：`pending` + `notes` 里有 `suspended` 条目，**不落库**
+任务：`pending`（1，依赖未满足）· `ready`（2）· `in_progress`（3）· `in_review`（4）· `done`（5）· `failed`（6）· `cancelled`（7）
+任务类型：业务类型 1–4（配置可追加，名字即对外标识）+ 平台类型 5 `orchestrate` / 6 `settle`
 
 规则：
 
-- 客户端**只能提交意图**（`submit` / `decide` / `cancel`，任务的 `claim` / `report` / `decide` / `review`），不能直接写 `status`
+- 客户端**只能提交意图**（任务的 `claim` / `report` / `decide` / `renew`，项目的 `close` / `reopen`，阶段的 `settle` / `advance` / `rollback`），不能直接写 `status`
 - 目标状态由服务端按白名单推导；客户端传来的 `status` 一律忽略或拒绝
-- 项目决策二值：`approve` / `reject`；任务决策四值：`accept` / `rework` / `retry` / `abandon`
-- `rework` 与 `abandon` 必须带 `reason`
+- 任务决策只有一个入口：`POST /v1/tasks/decide` 的 `approve` / `reject`（`reject` 必须带 `reason`）；`approve` **不再派生下游任务**
+- 结算任务不走评审：交付即 `done`，对结算任务调 `decide` 是 `409 settle_no_review`
+- 推进 / 回退是**阶段上的人动作**（要求该阶段已有结算结果 / 目标阶段 `done`），agent 侧没有对应工具
 
 ## 7. 接口约定
 

@@ -3,6 +3,8 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -54,22 +56,16 @@ func TestLogStartupIgnoresLogLevel(t *testing.T) {
 	}
 }
 
-// TestLogFlowWarnsOnceOnSwitchWithoutTarget covers §10.2 W1 and the "does not
-// block startup" half of it: a stage with derive.auto: true and derive.mode:
-// none is a single WARN line, the flow line still prints (with
-// fingerprint_scheme=2 and no "auto" attribute), and nothing fails.
-func TestLogFlowWarnsOnceOnSwitchWithoutTarget(t *testing.T) {
-	flow := platform.DefaultFlowProfile()
-	// dev is the chain tail; switching it on with mode none is a config that has
-	// been migrated halfway.
-	flow.Stages[3].Derive.Auto = true
-
+// TestLogFlowPrintsBothSegments pins the startup line of config scheme 3: the
+// fingerprint and its scheme, the business kind names and one line per stage with
+// its whitelist — and no warning for the shipped default flow.
+func TestLogFlowPrintsBothSegments(t *testing.T) {
 	var buf bytes.Buffer
-	logFlow(platform.NewBannerLogger(&buf), flow)
+	logFlow(platform.NewBannerLogger(&buf), platform.DefaultFlowProfile())
 
 	lines := strings.Split(strings.TrimSpace(buf.String()), "\n")
 	if len(lines) != 2 {
-		t.Fatalf("log lines = %d, want 2 (chain + one warning); output = %q", len(lines), buf.String())
+		t.Fatalf("log lines = %d, want the chain line plus the one R16 collision warning; output = %q", len(lines), buf.String())
 	}
 
 	var chain map[string]any
@@ -79,14 +75,83 @@ func TestLogFlowWarnsOnceOnSwitchWithoutTarget(t *testing.T) {
 	if chain["msg"] != "flow chain loaded" {
 		t.Fatalf("msg = %v, want flow chain loaded", chain["msg"])
 	}
-	if _, ok := chain["auto"]; ok {
-		t.Error(`the startup line still prints "auto"; the switch is per stage now`)
-	}
 	if chain["fingerprint_scheme"] != float64(platform.FingerprintScheme) {
 		t.Errorf("fingerprint_scheme = %v, want %d", chain["fingerprint_scheme"], platform.FingerprintScheme)
 	}
 	if chain["fingerprint"] == nil || chain["fingerprint"] == "" {
 		t.Error("fingerprint missing from the startup line")
+	}
+
+	kinds, ok := chain["kinds"].([]any)
+	if !ok || len(kinds) != 4 {
+		t.Fatalf("kinds = %v, want the four built-in business kinds", chain["kinds"])
+	}
+	for _, absent := range []string{"orchestrate", "settle"} {
+		if strings.Contains(strings.Join(anyStrings(kinds), ","), absent) {
+			t.Errorf("startup line lists the platform kind %q as a business kind", absent)
+		}
+	}
+
+	stages, ok := chain["stages"].([]any)
+	if !ok || len(stages) != 3 {
+		t.Fatalf("stages = %v, want one line per built-in stage", chain["stages"])
+	}
+	for i, want := range []string{"intake", "solution", "delivery"} {
+		if !strings.Contains(stages[i].(string), want) {
+			t.Errorf("stage line %d = %q, want it to name %q", i, stages[i], want)
+		}
+	}
+
+	// R16 is a warning, never a refusal: the documented sample has a stage 方案
+	// and a task type 方案, so the shipped default flow starts and names the
+	// collision. Anything stricter would refuse the design's own sample.
+	var warning map[string]any
+	if err := json.Unmarshal([]byte(lines[1]), &warning); err != nil {
+		t.Fatalf("collision line is not valid JSON: %v; output = %q", err, lines[1])
+	}
+	if warning["level"] != "WARN" || warning["msg"] != "flow stage and kind share a name" {
+		t.Errorf("second line = %v, want the R16 collision warning", warning)
+	}
+	if warning["kind"] != "design" || warning["stage"] != "solution" {
+		t.Errorf("collision = kind %v / stage %v, want design / solution", warning["kind"], warning["stage"])
+	}
+}
+
+// TestLogFlowWarnsOnStageKindCollision covers R16 on the log side: a stage and a
+// kind sharing a name is a warning line, and the flow line still prints (the
+// process keeps serving).
+func TestLogFlowWarnsOnStageKindCollision(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "echuan.yaml")
+	body := `flow:
+  kinds:
+    - { id: 1, name: requirement, label: 需求, material: requirement }
+    - { id: 2, name: design, label: 方案, material: design }
+  stages:
+    - { id: 1, name: design, label: 设计, kinds: [requirement] }
+    - { id: 2, name: solution, label: 方案, kinds: [design], closing: true }
+`
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatalf("write config: %v", err)
+	}
+	cfg, err := platform.Load(path)
+	if err != nil {
+		t.Fatalf("platform.Load: %v", err)
+	}
+
+	var buf bytes.Buffer
+	logFlow(platform.NewBannerLogger(&buf), cfg.Flow)
+
+	lines := strings.Split(strings.TrimSpace(buf.String()), "\n")
+	if len(lines) < 2 {
+		t.Fatalf("log lines = %d, want the chain line plus collision warnings; output = %q", len(lines), buf.String())
+	}
+
+	var chain map[string]any
+	if err := json.Unmarshal([]byte(lines[0]), &chain); err != nil {
+		t.Fatalf("chain line is not valid JSON: %v", err)
+	}
+	if chain["msg"] != "flow chain loaded" {
+		t.Fatalf("msg = %v, want flow chain loaded", chain["msg"])
 	}
 
 	var warning map[string]any
@@ -96,23 +161,20 @@ func TestLogFlowWarnsOnceOnSwitchWithoutTarget(t *testing.T) {
 	if warning["level"] != "WARN" {
 		t.Errorf("level = %v, want WARN", warning["level"])
 	}
-	if warning["msg"] != "flow derive switch on without target" {
-		t.Errorf("msg = %v, want flow derive switch on without target", warning["msg"])
-	}
-	if warning["stage"] != "dev" {
-		t.Errorf("stage = %v, want dev", warning["stage"])
+	if warning["msg"] != "flow stage and kind share a name" {
+		t.Errorf("msg = %v, want flow stage and kind share a name", warning["msg"])
 	}
 }
 
-// TestLogFlowPrintsNoWarningForTheBuiltinFlow is the other side of W1: the
-// shipped default flow must start silently.
-func TestLogFlowPrintsNoWarningForTheBuiltinFlow(t *testing.T) {
-	var buf bytes.Buffer
-	logFlow(platform.NewBannerLogger(&buf), platform.DefaultFlowProfile())
-
-	if strings.Contains(buf.String(), "flow derive switch on without target") {
-		t.Errorf("built-in flow produced a warning: %q", buf.String())
+// anyStrings flattens a decoded JSON array of strings.
+func anyStrings(values []any) []string {
+	out := make([]string, 0, len(values))
+	for _, value := range values {
+		if s, ok := value.(string); ok {
+			out = append(out, s)
+		}
 	}
+	return out
 }
 
 // TestBusinessLoggerStillHonoursLogLevel guards against fixing the banner by

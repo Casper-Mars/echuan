@@ -61,12 +61,15 @@ func TestLoadDefaults(t *testing.T) {
 		t.Errorf("ReadPoolSize = %d, want 4", cfg.ReadPoolSize)
 	}
 	// A config file without a flow section gets the built-in flow, not an empty
-	// one: the service always has a usable stage table.
+	// one: the service always has a usable kind table and stage sequence.
 	if cfg.Flow.Source != BuiltinFlowSource {
 		t.Errorf("Flow.Source = %q, want %q", cfg.Flow.Source, BuiltinFlowSource)
 	}
-	if len(cfg.Flow.Stages) != 4 {
-		t.Errorf("len(Flow.Stages) = %d, want 4", len(cfg.Flow.Stages))
+	if len(cfg.Flow.Kinds) != 4 {
+		t.Errorf("len(Flow.Kinds) = %d, want the four built-in kinds", len(cfg.Flow.Kinds))
+	}
+	if len(cfg.Flow.Stages) != 3 {
+		t.Errorf("len(Flow.Stages) = %d, want the three built-in stages", len(cfg.Flow.Stages))
 	}
 
 	home, err := os.UserHomeDir()

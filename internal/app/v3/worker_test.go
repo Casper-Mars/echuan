@@ -126,7 +126,7 @@ func TestClaimRequiresRegisteredWorker(t *testing.T) {
 
 	// One heartbeat registers the id and the next claim gets the card.
 	workers := NewWorkerService(st)
-	if err := workers.Heartbeat(context.Background(), "w_ghost", "{}", nil); err != nil {
+	if err := workers.Heartbeat(context.Background(), "w_ghost", "{}", []enum.TaskKind{enum.Dev}); err != nil {
 		t.Fatalf("Heartbeat: %v", err)
 	}
 	if _, err := svc.Claim(context.Background(), "w_ghost", enum.Dev); err != nil {

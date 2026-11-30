@@ -1,5 +1,5 @@
 /**
- * V3 工具面：19 个工具（10 写 + 9 读）。
+ * V3 工具面：20 个工具（10 写 + 10 读）。
  *
  * 与 v2 的差异：
  * - `work_*` 全部改为 `task_*`；交付物统一走任务附件；
@@ -12,6 +12,7 @@
 import { defineTool, type ToolDefinition } from '@deepseek-ai/dsh-tools'
 import type { EchuanToolOptions, WorkerIdentity } from './write.js'
 import { EchuanValidationError } from '../errors.js'
+import { assertFlowCompat, isPlatformKind } from '../flow-compat.js'
 import { createWorkerInfoTool } from './worker-info.js'
 import {
   formatMaterial,
@@ -28,6 +29,7 @@ import {
   formatV3Reported,
   formatV3Renewed,
   formatV3StageList,
+  formatV3StageRows,
   formatV3Task,
   formatV3TaskCreated,
   formatV3TaskList,
@@ -352,10 +354,16 @@ export function createV3WriteTools(options: EchuanToolOptions): ToolDefinition[]
     ),
     writeTool(
       'echuan_task_create',
-      '创建任务（POST /v1/tasks）。项目只是容器；依赖未满足时平台会落 pending。',
+      '创建任务（POST /v1/tasks）。项目只是容器；依赖未满足时平台会落 pending。'
+        + 'kind 只能填本阶段白名单里的业务类型 name（echuan_stage_list 里 platform=false 的条目）；'
+        + 'orchestrate / settle 是平台任务类型，只由平台在阶段转移时创建，不能手工建。',
       {
         project_id: { type: 'string', required: true },
-        kind: { type: 'string', required: true, description: '平台流程里的环节 name（见 GET /v1/flow）' },
+        kind: {
+          type: 'string',
+          required: true,
+          description: '业务任务类型 name（见 echuan_stage_list；不能是 orchestrate / settle）',
+        },
         title: { type: 'string', required: true },
         task_id: { type: 'string', description: '可选；缺省由平台生成 t_<ULID>' },
         parent_task_id: { type: 'string' },
@@ -366,9 +374,21 @@ export function createV3WriteTools(options: EchuanToolOptions): ToolDefinition[]
         depends_on: { type: 'array', items: { type: 'string' } },
       },
       async args => {
+        const kind = requireKindName(args.kind)
+        // 平台类型由平台在阶段转移时创建（方案 §4.3）：本地就拒，省一次必然 400 的请求，
+        // 并把「那是什么、为什么不能建」说清楚（平台的 platform_kind 只说不能建）。
+        if (isPlatformKind(kind)) {
+          throw new EchuanValidationError(
+            `kind "${kind}" 是平台任务类型（编排 orchestrate / 结算 settle），由平台在阶段转移时自动创建，`
+              + '不能手工建。下一步：用 echuan_stage_list 看本阶段白名单，只建 platform=false 的业务类型；'
+              + '要驱动阶段就等人在 Web 上点推进 / 结算，agent 不做这件事。',
+            'platform_kind',
+            'kind',
+          )
+        }
         const result = await client.createV3Task(({
           project_id: requireText(args.project_id, 'project_id'),
-          kind: requireKindName(args.kind),
+          kind,
           title: requireText(args.title, 'title'),
           task_id: typeof args.task_id === 'string' ? args.task_id : undefined,
           parent_task_id: typeof args.parent_task_id === 'string' ? args.parent_task_id : undefined,
@@ -566,13 +586,47 @@ export function createV3ReadTools(options: EchuanToolOptions): ToolDefinition[] 
     ),
     readTool(
       'echuan_stage_list',
-      '当前流程的环节清单（GET /v1/flow）：每条只有 id / name / 阶段描述；建卡选环节、认领前确认环节名时用。',
+      '当前流程的配置两段（GET /v1/flow）：任务类型（含平台类型标记）+ 阶段序列与白名单；'
+        + '建任务选 kind、认领前确认类型名、看清阶段顺序时用。',
       {},
       async () => {
         // 无入参、只读：平台不可达 / 非 2xx / 非 JSON 都由客户端抛错（readTool 统一转出），
-        // 绝不回落成「空清单」——agent 会把空清单当成「平台没配环节」。
+        // 绝不回落成「空清单」——agent 会把空清单当成「平台没配类型」。
         const result = await client.getV3Flow()
-        return formatV3StageList(result.kind === 'empty' ? undefined : result.data)
+        if (result.kind === 'empty') {
+          throw new EchuanValidationError(
+            '平台对 GET /v1/flow 返回 204，没有流程配置可读',
+            'unexpected_empty',
+            undefined,
+          )
+        }
+        // 形状不对（scheme ≠ 3 / 缺 kinds 或 stages 段）直接报错，不静默降级（方案 §10.2 R2）。
+        return formatV3StageList(assertFlowCompat(result.data))
+      },
+    ),
+    readTool(
+      'echuan_project_stage_list',
+      '阶段行（GET /v1/stages）：给 project_id 列一个项目的全部阶段（按 ordinal），给 id 取单个阶段；'
+        + '结算结果（handoff_md / issues / settled_at）就记在阶段行上。',
+      {
+        project_id: { type: 'string', description: '项目编号；与 id 二选一' },
+        id: { type: 'string', description: '阶段编号 ps_<ULID>；与 project_id 二选一' },
+      },
+      async args => {
+        const id = typeof args.id === 'string' ? args.id.trim() : ''
+        const projectId = typeof args.project_id === 'string' ? args.project_id.trim() : ''
+        if (id === '' && projectId === '') {
+          throw new EchuanValidationError(
+            'id 与 project_id 必须给一个：id 取单个阶段，project_id 列该项目的全部阶段',
+            'invalid_argument',
+            'project_id',
+          )
+        }
+        const result = await client.listV3Stages(id !== '' ? { id } : { project_id: projectId })
+        if (result.kind === 'empty') {
+          throw new EchuanValidationError('平台对 GET /v1/stages 返回 204，没有阶段可读', 'unexpected_empty', 'project_id')
+        }
+        return formatV3StageRows(result.data)
       },
     ),
     readTool(

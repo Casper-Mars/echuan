@@ -28,8 +28,10 @@ type Service struct {
 	leaseTTL    time.Duration
 	flow        platform.FlowConfig
 	logger      *slog.Logger
-	materials   MaterialReader
 	maxAttempts int
+	// materialBody reads a delivered material body. The settlement path parses
+	// that body as JSON (§7.4); the API layer wires the material service into it.
+	materialBody MaterialBodyFunc
 }
 
 // New returns a service with the real clock, a 60s default lease, the built-in
@@ -50,19 +52,19 @@ func New(st *storedb.Store) *Service {
 	}
 }
 
-// WithFlow installs the flow snapshot the service derives from. It is wired once
-// at startup (cmd/echuan), so a running process keeps the configuration it
-// started with even if the file changes on disk. A zero flow is ignored: it
-// would make every kind lookup fail.
+// WithFlow installs the flow snapshot the service resolves kinds against. It is
+// wired once at startup (cmd/echuan), so a running process keeps the configuration
+// it started with even if the file changes on disk. A zero flow is ignored: it
+// would make every kind lookup fail. R1 guarantees a configured flow has both
+// segments, so both are checked here (a half-filled literal is a caller bug).
 func (s *Service) WithFlow(flow platform.FlowConfig) *Service {
-	if len(flow.Stages) > 0 {
+	if len(flow.Kinds) > 0 && len(flow.Stages) > 0 {
 		s.flow = flow
 	}
 	return s
 }
 
-// WithLogger installs the process logger used by the derivation warnings and by
-// the post-commit derivation line.
+// WithLogger installs the process logger used by the stage and worker warnings.
 func (s *Service) WithLogger(logger *slog.Logger) *Service {
 	if logger != nil {
 		s.logger = logger
@@ -71,7 +73,7 @@ func (s *Service) WithLogger(logger *slog.Logger) *Service {
 }
 
 // WithMaxAttempts sets the attempt budget written into every task this service
-// creates, including the tasks the flow rules derive. Non-positive values are
+// creates. Non-positive values are
 // ignored: platform.Config.normalize rejects them before the wiring runs, so a
 // zero here can only be a caller bug and must not silently become unlimited.
 func (s *Service) WithMaxAttempts(n int) *Service {
@@ -91,6 +93,16 @@ func (s *Service) attemptLimit(requested int) int {
 		return s.maxAttempts
 	}
 	return defaultMaxAttempts
+}
+
+// WithMaterialBody installs the reader the settlement path uses to parse a
+// delivered body. A nil reader is ignored: a service without one still serves
+// every other use case, and the settlement path answers 500 rather than guessing.
+func (s *Service) WithMaterialBody(read MaterialBodyFunc) *Service {
+	if read != nil {
+		s.materialBody = read
+	}
+	return s
 }
 
 // WithClock replaces the clock (tests).
@@ -140,22 +152,26 @@ func (s *Service) CreateTask(ctx context.Context, req CreateTaskRequest) (storev
 	if !req.Kind.Valid() {
 		return storev3.Task{}, invalid("kind: invalid value %d", req.Kind)
 	}
+	// The platform owns the two platform types (§4.3): a hand-created orchestrate
+	// or settle card would fake a stage transition the state machine never made.
+	if enum.IsPlatformKind(req.Kind) {
+		return storev3.Task{}, invalidCode("platform_kind",
+			"kind %s 是平台任务类型（编排 / 结算），由平台在阶段转移时创建，不能手工创建",
+			kindLabel(s.flow, req.Kind))
+	}
 	for _, dep := range req.DependsOn {
 		if strings.TrimSpace(dep) == "" {
 			return storev3.Task{}, invalid("depends_on contains an empty task id")
 		}
 	}
 
-	task, err := storev3.CreateTask(ctx, s.st, storev3.CreateTaskInput{
-		ProjectID:    req.ProjectID,
-		TaskID:       req.TaskID,
-		ParentTaskID: req.ParentTaskID,
-		Kind:         req.Kind,
-		// The open_cards snapshot must come from the same flow that derives
-		// cards (§12 integration point). An id the configuration does not know
-		// leaves the column to the store's built-in default, which is what a
-		// card created from a removed stage would do.
-		KindParallel:  s.kindParallel(req.Kind),
+	// A business card belongs to the project's open stage (§7.2): the store
+	// resolves the stage and checks the whitelist in the insert transaction.
+	task, err := storev3.CreateBusinessTask(ctx, s.st, storev3.CreateTaskInput{
+		ProjectID:     req.ProjectID,
+		TaskID:        req.TaskID,
+		ParentTaskID:  req.ParentTaskID,
+		Kind:          req.Kind,
 		Title:         req.Title,
 		DescriptionMD: req.DescriptionMD,
 		ContextMD:     req.ContextMD,
@@ -164,6 +180,12 @@ func (s *Service) CreateTask(ctx context.Context, req CreateTaskRequest) (storev
 		DependsOn:     req.DependsOn,
 		Now:           s.nowString(),
 	})
+	var kindErr *storev3.KindNotInStageError
+	if errors.As(err, &kindErr) {
+		return storev3.Task{}, conflictCode("kind_not_in_stage",
+			"kind %s 不在阶段「%s」的白名单里；本阶段可用：%s",
+			kindLabel(s.flow, kindErr.Kind), kindErr.StageLabel, whitelistText(s.flow, kindErr.Available))
+	}
 	return task, Translate(err)
 }
 
@@ -276,9 +298,20 @@ func (s *Service) Renew(ctx context.Context, taskID, leaseID string) (string, er
 }
 
 // Report writes the output attachment and moves the task to in_review.
+//
+// A settlement card is the one exception (§7.4 / §7.7): its delivery is parsed and
+// written into the stage row, and the card goes straight to done — a settlement is
+// never reviewed, so it never enters in_review.
 func (s *Service) Report(ctx context.Context, taskID, leaseID, materialID string) (storev3.Task, error) {
 	if strings.TrimSpace(taskID) == "" || strings.TrimSpace(leaseID) == "" || strings.TrimSpace(materialID) == "" {
 		return storev3.Task{}, invalid("task_id, lease_id and material_id are required")
+	}
+	task, err := storev3.GetTask(ctx, s.st.Read(), taskID)
+	if err != nil {
+		return storev3.Task{}, Translate(err)
+	}
+	if task.Kind == enum.Settle {
+		return s.reportSettle(ctx, task, strings.TrimSpace(leaseID), strings.TrimSpace(materialID))
 	}
 	material, err := storev3.GetMaterial(ctx, s.st.Read(), materialID)
 	if err != nil {
@@ -328,54 +361,21 @@ func (s *Service) Decide(ctx context.Context, req DecideRequest) (storev3.Task, 
 		materialPK = &material.ID
 	}
 
-	// The derivation plan is built outside the approval transaction: reading a
-	// plan artifact can fail on operator data, and that failure must answer 409
-	// with the card untouched in in_review (§8.5). The hook then runs inside the
-	// transaction, so a failure while creating the batch rolls the approval back
-	// with the cards.
-	var plan *derivation
-	if req.Decision == enum.Approve {
-		current, err := storev3.GetTask(ctx, s.st.Read(), req.TaskID)
-		if err != nil {
-			return storev3.Task{}, Translate(err)
-		}
-		plan, err = s.planDerivation(ctx, current)
-		if err != nil {
-			return storev3.Task{}, Translate(err)
-		}
-	}
-
+	// Config scheme 3 has no derivation: an approval records the verdict and
+	// nothing else. What happens next in the stage is the orchestration agent's
+	// job, dispatched when the stage opens (§3.3 / §7.3).
 	task, err := storev3.DecideTask(ctx, s.st, storev3.DecideInput{
-		TaskID:       req.TaskID,
-		Decision:     req.Decision,
-		MaterialID:   materialPK,
-		DecidedBy:    req.DecidedBy,
-		Reason:       req.Reason,
-		Now:          s.nowString(),
-		AfterApprove: plan.hook(s),
+		TaskID:     req.TaskID,
+		Decision:   req.Decision,
+		MaterialID: materialPK,
+		DecidedBy:  req.DecidedBy,
+		Reason:     req.Reason,
+		Now:        s.nowString(),
 	})
 	if err != nil {
 		return task, Translate(err)
 	}
-	// Logged after the commit: a line about cards that a rolled-back
-	// transaction did not create would be a lie.
-	plan.log(s)
 	return task, nil
-}
-
-// kindParallel is the kind_parallel snapshot of a new card: 1 when the stage
-// allows several unfinished cards per project, 0 when it allows one. A nil
-// result means "the flow does not know this id" and leaves the store default.
-func (s *Service) kindParallel(kind enum.TaskKind) *int {
-	stage, ok := s.flow.ByID(int(kind))
-	if !ok {
-		return nil
-	}
-	parallel := 0
-	if stage.OpenCards == platform.OpenCardsMultiple {
-		parallel = 1
-	}
-	return &parallel
 }
 
 // Reset re-queues a failed task.

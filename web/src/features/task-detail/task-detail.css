@@ -471,3 +471,83 @@
   align-items: center;
   gap: var(--space-3);
 }
+
+/* ===== 阶段交互（issue #195）：页签、元信息第 5 格、阶段记录页签 ==============
+ * 组件本体在 ui/stage.css；这里只放详情页自己的排版（页签行、阶段格、只读页签的间距）。
+ */
+.fx-detail__title {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  min-width: 0;
+}
+
+.fx-detail__titleText {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 页签行：正文最上方、与下面的卡片保持同一档间距 */
+.fx-detail__tabs {
+  display: flex;
+  flex: 0 0 auto;
+}
+
+/* 元信息 5 格（design/screens/task-detail.md「断点」：≥1280 auto-fit minmax(120px,1fr)）。
+ * 没有阶段的旧任务退回 4 格，不留一个空格子。 */
+.fx-detail__meta-grid[data-cols='five'] {
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+}
+
+.fx-detail__stageCell {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.fx-detail__stageName {
+  white-space: nowrap;
+}
+
+/* 「阶段」格可点：整格是一个按钮，但没有按钮的外观（它是元信息的一部分） */
+.fx-detail__stageLink {
+  display: inline-flex;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  cursor: pointer;
+  text-align: start;
+}
+
+.fx-detail__stageLink:hover {
+  color: var(--action-primary);
+}
+
+.fx-detail__stageLink:focus-visible {
+  outline: calc(var(--border-width) * 2) solid var(--focus-ring);
+  outline-offset: var(--space-1);
+}
+
+/* 阶段记录页签：只读块之间的节奏与详情正文一致 */
+.fx-detail__stageRecord {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+
+.fx-detail__stageNote {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: var(--text-caption-size);
+}
+
+/* 平板以下：5 格收成 2×3（与既有 4 格同一档规则） */
+@media (max-width: 63.99em) {
+  .fx-detail__meta-grid[data-cols='five'] {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
