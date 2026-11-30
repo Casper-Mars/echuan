@@ -49,6 +49,31 @@ node <kit>/design-kit/scripts/check.mjs design
 
 `mock/shots/<screen>/` 是逐屏截图入口（每屏一个目录，注入 `window.__SCREEN__`），`mock/` 根目录保留 `?screen=` 交互用法。
 
+### 重出某屏 refs 的完整命令（原样可复制）
+
+`<kit>` = design-kit 包路径（本环境 `/home/node/.dsh/profiles/web/node_modules/dsh-agent-cto/design-kit`）；
+CDP 指向环境自带的 browserless（本环境 `ws://browserless:3000?token=test-token`），`--browser-host` 填浏览器容器看到的 agent 容器名（本环境 `dsh-agent`）。
+
+`--theme` **没有循环**：一次只出一种主题，双主题 = 同一命令跑两遍。
+
+```bash
+# 18 张：desktop 1440×900 / tablet 1024×768 / mobile 390×844 × 6 态 × 暗色
+node <kit>/scripts/screenshot.mjs --mock design/mock/shots/attachment-preview \
+  --out design/refs --screen attachment-preview \
+  --viewports desktop,tablet,mobile \
+  --states default,empty,loading,error,oversized,image-placeholder \
+  --theme dark --url "ws://browserless:3000?token=test-token" --browser-host dsh-agent
+
+# 18 张：同上 × 亮色
+node <kit>/scripts/screenshot.mjs --mock design/mock/shots/attachment-preview \
+  --out design/refs --screen attachment-preview \
+  --viewports desktop,tablet,mobile \
+  --states default,empty,loading,error,oversized,image-placeholder \
+  --theme light --url "ws://browserless:3000?token=test-token" --browser-host dsh-agent
+```
+
+合计 36 张（`attachment-preview__<viewport>__<theme>__<state>.png`），命令退出码 0 且日志末尾打印「完成：18 张截图」各一次。
+
 ## 实现验收（给 dev 卡）
 
 1. 每屏结构、层级、间距、字号、颜色对照 `refs/<screen>__<viewport>__light__<state>.png`。
@@ -74,6 +99,50 @@ design_ref 指 `design/` 物料入库的仓库 commit：`design/screens/*.md`、
 - 补的时点：issue #102 四条合并进 `main` 之后、下一轮全量视觉回归之前；与上面「42 张 refs 偏差」挂在**同一条跟踪项**上一起补。
 - 在重算之前，MANIFEST 的值与当前 `design/` 内容不一致属已知状态，物料完整性以 git 版本（`design_ref` 及其后的 commit）为准。
 
+## 契约同步记录
+
+按时间追加，不覆盖历史条目。
+
+### issue #122 任务卡片排版与文字裁切（2026-11-22）
+
+- 契约增量 commit：`e8d5f349b6b2e3ff4f1b8ba095d23e5f7599f41b`（`docs(design-122/design): 补 TaskCard 内距与状态条合成口径、换行与省略规则`）；源头方案 `docs/tech/task-card-typography-122-v0.1.md`。
+- 范围：只改 `components.md` §ui/TaskCard —— 补「几何（内距与状态条合成口径）」「换行与省略」「已知偏差登记」三块文字。`tokens.json`、`mock/**`、`refs/**`、`screens/**`、`flows.md` 零变动。
+- 为什么不动数值、不重出截图：内距契约值一直是 `space.3`，`mock/styles.css`（`.task-card { padding: var(--space-3) }`）与 240 张 refs 都按它出图；#122 是实现侧没让这条内距生效（同特异性的 Mantine 规则更靠后，把 `padding` 覆盖成 0）。契约侧缺的只是「内距与 3px 状态条怎么合成」「不可断长串怎么断行」这两句口径，补完不产生新的像素目标。
+- refs：不重出（数量口径仍 240 张）；上一节既有的「42 张 refs 偏差」挂账继续挂。
+- `MANIFEST.sha256`：沿用「保留旧值，不重算」（见上一节），本次未重算。
+- `design_ref` 仍为 `032c2ca…`（物料入库 commit：240 张 refs 与四份契约文档在该 commit 下可逐字节检出）。本次改动属「`design_ref` 及其后的契约增量」——dev 卡**取图按 `design_ref`，取口径按本条记录的 commit**。
+- 随本次一并登记、但**不修**的两条偏差（认账：设计侧；回收时点待 design 负责人决议）：卡片字号（契约 `text.small`/`caption` vs 实现 `text.body`/`text.mono`）、状态条竖直范围（mock 内缩胶囊条 vs 实现通高）。
+
+### issue #128 附件预览改整页居中浮层（2026-11-23）
+
+- 契约增量 commit：`7f2e9b955f3f1e29830f507afb6c418ce265ca5b`（`docs(t_01M83J5JS99H91MA4B6RS0CZS8): 附件预览改为整页居中 80% 浮层契约，重出 36 张 refs`）；本条记录与本文件「重出某屏 refs 的完整命令」在紧随其后的 commit 里，不改变上面那条 sha 的判定。上游方案 `docs/tech/attachment-preview-overlay-128-v0.2.md`（由实现卡入库），issue #128。
+- 范围：`components.md`（总览表新增 `ui/ContentModal`（底座 `Modal`）与「22 个组件」口径、新增 §ui/ContentModal、§ui/DetailSheet 补 `closeLabel` / `concealed`、「21 个组件」表述改 22）、`screens/attachment-preview.md`（断点与结构改成 ≥1024 整页居中浮层 + 浮层头部）、`flows.md` F2（第 2 / 4 步）、`mock/shots/attachment-preview/{mock.js,styles.css}`（看板整页底图 + 居中 80% 浮层 + `@media (max-width:63.99em)` 回落抽屉）。`tokens.json` 零变动，`MANIFEST.sha256` 未重算。
+- refs 口径：总量仍是 8 屏 × 状态 × 三视口 × 双主题 = 240 张；本次**只重出 `attachment-preview` 的 36 张**（6 态 × 3 视口 × 2 主题），其余 7 屏 204 张未动。桌面 1440×900 与平板 1024×768 帧里是**视口居中的 80vw×80vh 浮层，画面里没有右侧 720 抽屉**（底图是看板整页）；移动 390×844 仍是全屏 sheet + 头部（徽标 / 标题 / 关闭）。
+- 截图可复现：完整命令见上文「重出某屏 refs 的完整命令」（dark / light 各一遍，每次 18 张，退出码 0）。
+- `design_ref`：既有 `032c2ca…` 仍是**物料入库 commit**（未变形状态的对照基线）；本卡是 refs 的生产方，**实现卡（T2）的 `design_ref` 取本条记录的契约增量 commit `7f2e9b9…`**——取图按该 commit、取口径按该 commit 的契约文本。
+- 随本次登记的已知状态：`design/mock/`（根目录交互入口 `?screen=`）未同步本形态，仍画旧的侧边抽屉——本卡范围只含 `mock/shots/attachment-preview/`，36 张 refs 的产出不受影响；需要根入口同构时单开一张物料卡。
+
+### issue #148 资料只留当前版本 + 评审区简化（2026-11-23）
+
+- 契约增量 commit：`9bdbcdb4e21344dcd65a3f9da8ae1a1e40e043b3`（`docs(design-148/design): 资料只留当前版本与评审区简化契约，重出 task-detail 12 张 refs`）——D1–D6 的契约文本、mock 与 `task-detail` 的 `default`/`rejected` 12 张 refs 在该 commit 下可逐字节检出。**本条记录与 `error`/`leased` 的另 12 张 refs 在紧随其后的 commit 里**（`docs(design-148/design): 补重出 task-detail error/leased 12 张 refs，回填契约增量 sha`，写法同 issue #128 条目），不改变上面那条 sha 的判定：`error`/`leased` 两态也渲染评审区，方案 §4.2 D6 原定「只出 12 张」漏了这两态，补出属同一条契约的收口、不是新契约。上游方案 `docs/tech/current-version-only-148-v0.2.md`（v0.2，§4.2 D1–D6，由开发卡随 PR 入库），issue #148。
+- 范围：`screens/task-detail.md`（结构行、组件表删 `ui/Segmented` / `ui/SelectField`、default 态、评审区口径、附件段口径、交互行）、`screens/projects.md`（资料区补版本口径 / 简报跟随 / 计数口径三条，折叠阈值改「作用于可见行」）、`flows.md`（F3 第 2 步）、`components.md`（总览表 `ui/Segmented` 用途改「暂保留（当前无使用方）」、§ui/Segmented 用途句与反例句改写；**导出面仍 22 个组件**）、`mock/**`（评审区删「通过/驳回」开关与附件下拉，label 改「驳回原因（驳回必填）」）。`tokens.json` 零变动；`MANIFEST.sha256` **沿用「保留旧值，不重算」**。
+- mock 副本：`mock.js` 与 `styles.css` 各 8 份同源（根目录 + `shots/{board,inbox,products,projects,queue,task-detail,workers}`），改一份后复制，`md5sum` 全等（`mock.js` = `c24f65360a51168b8122af99027573cf`，`styles.css` = `b7fa6a721f8cb10fe42a9609db1c1551`）；`shots/attachment-preview/{mock.js,styles.css}` 是独立变体（整页居中浮层），同样删掉评审区两控件与 `.segmented` 样式，与其它副本保持「无 `class="segmented"`」一致。`.segmented` 的 6 条样式在改后已无任何 mock 段落引用，按「不留死代码」删除。
+- refs 口径：总量仍是 8 屏 × 状态 × 三视口 × 双主题 = **240 张**；本次重出 `task-detail` 的 **24 张**——`{desktop,tablet,mobile}` × `{dark,light}` × `{default,rejected,error,leased}`（其中 `default`/`rejected` 12 张在 `9bdbcdb…`，`error`/`leased` 12 张在紧随其后的 commit），`task-detail` 仍是 36 张，其余 216 张未动。这 24 张里评审区只有「评审」标题 + 驳回原因框，**没有**结论开关、没有附件选择控件；底部仍是「取消 / 驳回 / 通过并关闭」；附件区行数 = 计数文案（3 个）。`loading` 与 `failed` 两态不渲染评审区（前者骨架屏提前返回、后者 `review=false`），维持原图、与契约无冲突。
+- 截图可复现：完整命令见上文「重出某屏 refs 的完整命令」，本次 `--states default,rejected` 与 `--states error,leased` 各跑 dark / light 一遍（每遍 6 张、退出码 0）；同一命令重跑字节一致（md5 全等）。
+- `design_ref`：既有 `032c2ca…` 仍是**物料入库 commit**（未变形状态的对照基线）；issue #148 的 dev 卡**取图按本条 commit 的 `task-detail` 24 张、取口径按本条的契约文本**。
+- 随本次登记的已知状态：①`ui/Segmented` 从此没有使用方，登记为待决债务（导出面 22 个不变，删要同步 `ui/index.ts` / `ui-imports-check.mjs` / `components.md` / `web/README.md` 四处）；②`design/mock/` 根目录交互入口与 `mock/shots/*` 共用同一份 `mock.js`，本次已同步（8 份 md5 全等）；③**`error`/`leased` 两态的过期 refs 已关闭**——方案 §4.2 D6 原定只重出 `default`/`rejected`，但这两态同样渲染评审区，旧图里留着「通过/驳回」开关与「被评审附件」下拉；已在紧随其后的 commit 里连同这两态一并重出（12 张），与现 mock 和本条契约一致，不再挂待补。
+
+
+### issue #180 徽标显示环节名称 + 状态文案去类型维度（2026-11-25）
+
+- 契约增量 commit：`b273770ca316b64a85776470d8bac15a292e36e0`（`docs(task-t_01M89A9JR60DDW4BAG0ZWAEAA5): 徽标显示名与长 label 单行省略的契约增量`）。源头方案 `tech-echuan-180-workflow-config-v0.5.md` §4 web 行 / §7.2（工作区文档，不在仓库内）；issue #180，任务卡 `t_01M89A9JR60DDW4BAG0ZWAEAA5`。
+- 范围：只改 `components.md` 两处 —— §ui/KindBadge（类型 = 流程配置里的一个环节：文案取任务 DTO 的 `kind_label`、缺省回退 name，组件不持有类型清单与中文映射；新增「长 label」口径：8em 上限 + 单行省略 + `title` 全文）与 §ui/TaskCard「换行与省略」第 2 条（元信息行由「每个徽标与数字项都不压缩」改为「数字项不压缩；类型徽标按 KindBadge 长 label 规则省略」）。`tokens.json`、`mock/**`、`refs/**`、`screens/**`、`flows.md` 零变动。
+- 为什么不动数值、不重出截图：类型徽标从「固定 2 字」放宽为「配置驱动的显示名」，像素目标没变（token 与几何沿用）；refs 里的 2 字徽标仍满足新规则（2 字 < 8em）。refs 数量口径仍 **240 张**，既有「42 张 refs 偏差」挂账继续挂。
+- `MANIFEST.sha256`：沿用「保留旧值，不重算」——仓库内仍没有生成该哈希的脚本，复算口径不可复现；物料完整性以 git 版本（`design_ref` 及其后的 commit）为准。
+- `design_ref` 仍为 `032c2ca…`（物料入库 commit）；本卡的实现/验收**取图按 `design_ref`、取口径按本条记录的 commit**。
+- 实现侧同步（同 PR 的 web 改动）：`lib/labels.ts` 收敛为单一状态表（删「kind × status」二维表、`kindLabel`、写死 `KINDS`）；`api/types.ts` 的 `TaskKind` 放宽为 `string`，任务 DTO 声明 `kind_id` / `kind_label` / `material_kind`，新增 `Flow` 类型；`ui/KindBadge` 显示名改由调用方传 `kind_label`（缺省回退 name）；看板类型筛选与「新建任务」下拉改为读 `GET /v1/flow`（`value` = 环节 `name`，显示 = `label`）；`/v1/flow` 不可达时下拉禁用 + 提示「无法获取类型清单」，已有卡片照常显示（卡片显示名来自任务 DTO，不依赖该接口）。状态文案实测 4 环节 × 7 状态均为单一状态表（关键对照：方案 + ready = 待处理、开发 + in_review = 待审核）。
+- 随本次登记的已知状态：①`design/mock/` 不新增「新增环节 / 长 label」形态 —— mock 是默认流程（4 环节）的静态原型，新形态由运行时配置决定，出多套图没有对照价值；②长 label 的 8em 上限是为「卡片高度不跳动」实测取的值（看板 280 列宽下 12 字 label 单行省略、卡片高度与 2 字徽标一致），后续若设计要求更宽的徽标，需连同卡片元信息行一起重出 refs。
+
 ## 视觉方向（已定：B 暗色仪表盘）
 
 默认主题 = **暗色**（决策人 2026-11-19 选定「B 好看点」）。亮色同套保留为对照，切换成本一行 `data-theme`。
@@ -87,3 +156,11 @@ design_ref 指 `design/` 物料入库的仓库 commit：`design/screens/*.md`、
 v2 视觉规则（氛围光/网格/渐变/玻璃/状态条/数字对齐）写在 `components.md` 末节，全部绑定 token，实现时不许写裸值。
 
 **暗色对比度自检**（`check.mjs` 只校验亮色 token）：`text.primary #e9f0fb` / `text.muted #93a7c4` on `#070b14`、`action.primary-text #9db8ff` on `#0b1322` 均 ≥7:1，正文（15px）无需额外放宽。
+
+## 阶段交互增量（issue #195，`stage-ui-195/`）
+
+- 位置：`design/stage-ui-195/`，自成一个设计包，入口是它的 `handoff.md`：7 份屏规格、`components.md`（11 个新组件增量，导出面 22 → 34）、`flows.md`（F6–F11 增量）、`mock/`（`src` 是唯一源，`build-mocks.mjs` + `shoot.sh` 可重跑）、`refs/`（42 态 × 3 视口 × 双主题 = 252 张）。
+- 为什么不直接摊平进本实例：这套增量改了看板页头结构（阶段条 + 身份入口）与任务详情（阶段元信息 + 阶段记录页签），会把 `refs/board__*`、`refs/task-detail__*` 的同名状态从「阶段条之前」变成「阶段条之后」。先按子包入库，等 web 实现落地时再一次性摊平并重出受影响的历史图；摊平前旧图仍是看板列行为与任务详情结构的有效参考。
+- `shots/` 不入库：它与 `refs/` 逐字节相同，可由 `node design/stage-ui-195/mock/build-mocks.mjs && design/stage-ui-195/mock/shoot.sh both` 重新生成。
+- 校验：`node <design-kit>/scripts/check.mjs design/stage-ui-195` → 0 错误 0 警告；本实例 `design/` 的校验不受影响。
+- 验收基准：与本节「暗色为默认」一致——`refs/<screen>__<viewport>__dark__<state>.png` 是验收基准，`__light__` 为对照。这条已经写进该包自己的 `README` / `handoff` 与 7 份屏规格（v2.2 口径修正），也写明了 `check.mjs` 只按亮色命名校验「252 张都在」、不代表基准。

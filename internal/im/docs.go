@@ -4,8 +4,11 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"strings"
 	"sync"
 	"time"
+
+	"github.com/Casper-Mars/echuan/internal/im/feishu"
 )
 
 // DocStore caches material → Feishu document mappings.
@@ -49,6 +52,24 @@ func NewDocs(store DocStore, materials MaterialReader, importer DocImporter, log
 		logger: logger, now: func() time.Time { return time.Now().UTC() },
 		inflight: map[string]*sync.WaitGroup{},
 	}
+}
+
+// NewDocService wires the doc importer from the resolved configuration.
+//
+// An empty folder token disables the feature outright: no importer is built, no
+// request leaves the process, and every card is rendered without the "看全文"
+// button. The reason is logged once at startup so the operator can tell
+// "switched off" from "import failed".
+func NewDocService(cfg Config, store DocStore, materials MaterialReader, logger *slog.Logger) DocProvider {
+	if logger == nil {
+		logger = slog.Default()
+	}
+	if strings.TrimSpace(cfg.DocFolderToken) == "" {
+		logger.Warn("im doc folder token is empty")
+		return nil
+	}
+	importer := feishu.NewImporter(cfg.AppID, cfg.AppSecret, cfg.DocFolderToken)
+	return NewDocs(store, materials, importer, logger)
 }
 
 // Cached returns the document URL if the material was already imported.
@@ -100,6 +121,14 @@ func (d *Docs) Ensure(ctx context.Context, materialID, title string) (string, er
 		delete(d.inflight, materialID)
 		d.mu.Unlock()
 	}()
+
+	// Re-check the cache now that this call owns the slot: an import that
+	// finished between the lookup at the top and the claim above has already
+	// written im_doc, and importing it again would spend another three API
+	// calls from the daily quota for the very same document.
+	if url := d.Cached(ctx, materialID); url != "" {
+		return url, nil
+	}
 
 	name, content, err := d.materials.MaterialMarkdown(ctx, materialID)
 	if err != nil {

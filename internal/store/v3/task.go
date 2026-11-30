@@ -11,7 +11,7 @@ import (
 	storedb "github.com/Casper-Mars/echuan/internal/store"
 )
 
-const taskColumns = `t.id, t.task_id, t.project_id, t.parent_task_id, t.kind, t.title,
+const taskColumns = `t.id, t.task_id, t.project_id, t.parent_task_id, t.kind, t.kind_parallel, t.title,
 	t.description_md, t.context_md, t.priority, t.status, t.attempt, t.max_attempts,
 	t.not_before, t.lease_id, t.lease_until, t.worker_id, t.reason,
 	t.create_time, t.update_time, p.project_id AS project_code,
@@ -34,12 +34,21 @@ func CreateTask(ctx context.Context, s *storedb.Store, in CreateTaskInput) (Task
 // CreateTaskTx is CreateTask inside a caller-owned transaction. The flow hook
 // uses it to create successors atomically with the approval that triggers them.
 func CreateTaskTx(ctx context.Context, tx *sql.Tx, in CreateTaskInput) (Task, error) {
+	// The attempt budget is resolved by the service layer
+	// (app/v3.Service.attemptLimit): the configured max_attempts for omitted or
+	// derived tasks, the explicit request value otherwise. Reaching this
+	// fallback means the wiring missed a call site, so keep the historical 3 —
+	// a task must never be stored without a bounded budget.
 	if in.MaxAttempts <= 0 {
 		in.MaxAttempts = 3
 	}
+	kindParallel, err := kindParallelOrDefault(in.Kind, in.KindParallel)
+	if err != nil {
+		return Task{}, err
+	}
 
 	var out Task
-	err := func() error {
+	err = func() error {
 		var (
 			projectPK     int64
 			projectStatus enum.ProjectStatus
@@ -89,11 +98,11 @@ func CreateTaskTx(ctx context.Context, tx *sql.Tx, in CreateTaskInput) (Task, er
 		}
 
 		res, err := tx.ExecContext(ctx, `
-			INSERT INTO tasks (task_id, project_id, parent_task_id, kind, title,
+			INSERT INTO tasks (task_id, project_id, parent_task_id, kind, kind_parallel, title,
 			                   description_md, context_md, priority, status, attempt,
 			                   max_attempts, create_time, update_time)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)`,
-			in.TaskID, projectPK, parentPK, in.Kind, in.Title,
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)`,
+			in.TaskID, projectPK, parentPK, in.Kind, kindParallel, in.Title,
 			in.DescriptionMD, in.ContextMD, in.Priority, status, in.MaxAttempts, in.Now, in.Now)
 		if err != nil {
 			if isUniqueViolation(err) {
@@ -123,6 +132,7 @@ func CreateTaskTx(ctx context.Context, tx *sql.Tx, in CreateTaskInput) (Task, er
 			ProjectID:     projectPK,
 			ParentTaskID:  parentPK,
 			Kind:          in.Kind,
+			KindParallel:  kindParallel,
 			Title:         in.Title,
 			DescriptionMD: in.DescriptionMD,
 			ContextMD:     in.ContextMD,
@@ -203,6 +213,24 @@ func ClaimTask(ctx context.Context, s *storedb.Store, in ClaimInput) (Task, erro
 			return fmt.Errorf("v3: pick task: %w", err)
 		}
 
+		// One worker, one lease (ux_tasks_worker_lease). Occupancy is checked
+		// before the UPDATE, inside the same transaction as the write, because
+		// the unique index would otherwise abort the statement and the driver
+		// error ("UNIQUE constraint failed: tasks.worker_id") reads as a 500
+		// (issue #165 D-1). The read is the index's own predicate, so a stale
+		// workers.current_task_id cannot hide a held card.
+		var held string
+		err = tx.QueryRowContext(ctx, `
+			SELECT task_id FROM tasks
+			 WHERE worker_id = ? AND status = ?
+			 LIMIT 1`, in.WorkerID, enum.InProgress).Scan(&held)
+		switch {
+		case err == nil:
+			return fmt.Errorf("%w: %s holds %s", ErrWorkerBusy, in.WorkerID, held)
+		case !errors.Is(err, sql.ErrNoRows):
+			return fmt.Errorf("v3: check worker %s occupancy: %w", in.WorkerID, err)
+		}
+
 		res, err := tx.ExecContext(ctx, `
 			UPDATE tasks
 			   SET status = ?, lease_id = ?, lease_until = ?, worker_id = ?,
@@ -220,12 +248,27 @@ func ClaimTask(ctx context.Context, s *storedb.Store, in ClaimInput) (Task, erro
 			return ErrNoWork
 		}
 
-		if _, err := tx.ExecContext(ctx, `
+		// The projection must match a registry row: an UPDATE that matches
+		// nothing silently succeeds, which would lease the card to a holder
+		// that no listing, heartbeat or prune can ever see (the dangling
+		// pointer of issue #165 §2 E-5). Returning the sentinel rolls the
+		// whole transaction back — task row, worker row and claimed event —
+		// so the invariant "a leased task has a registered holder" holds even
+		// when the sweep deletes the row between the pre-check and this write.
+		res, err = tx.ExecContext(ctx, `
 			UPDATE workers
 			   SET state = ?, current_task_id = ?, current_lease_id = ?, last_seen = ?, update_time = ?
 			 WHERE worker_id = ?`,
-			enum.WorkerBusy, pk, in.LeaseID, in.Now, in.Now, in.WorkerID); err != nil {
+			enum.WorkerBusy, pk, in.LeaseID, in.Now, in.Now, in.WorkerID)
+		if err != nil {
 			return fmt.Errorf("v3: bind worker %s: %w", in.WorkerID, err)
+		}
+		bound, err := res.RowsAffected()
+		if err != nil {
+			return fmt.Errorf("v3: bind worker %s rows: %w", in.WorkerID, err)
+		}
+		if bound == 0 {
+			return fmt.Errorf("%w: %s", ErrWorkerNotRegistered, in.WorkerID)
 		}
 
 		if err := appendEvent(ctx, tx, pk, enum.EventClaimed, in.WorkerID,
@@ -401,6 +444,11 @@ func FailTask(ctx context.Context, s *storedb.Store, taskID, reason, now string)
 		if n == 0 {
 			return fmt.Errorf("%w: %s", ErrInvalidTransition, taskID)
 		}
+		// The failure ends the occupancy: a worker still pointing at this card
+		// would keep a current_task_id no prune can retire (issue #165 §1).
+		if err := releaseWorkerForTask(ctx, tx, pk, now); err != nil {
+			return err
+		}
 		return appendEvent(ctx, tx, pk, enum.EventFailed, "", fmt.Sprintf(`{"reason":%q}`, reason), now)
 	})
 }
@@ -458,11 +506,36 @@ func CancelTask(ctx context.Context, s *storedb.Store, taskID, actor, now string
 		if n == 0 {
 			return fmt.Errorf("%w: %s", ErrInvalidTransition, taskID)
 		}
+		// A cancelled task is nobody's occupancy, so a worker still pointing at
+		// it must stop pointing at it (issue #165 §1).
+		if err := releaseWorkerForTask(ctx, tx, pk, now); err != nil {
+			return err
+		}
 		return appendEvent(ctx, tx, pk, enum.EventCancelled, actor, `{}`, now)
 	})
 }
 
 // ── helpers ─────────────────────────────────────────────────────────────
+
+// kindParallelOrDefault resolves the open_cards snapshot written with a new
+// card. An explicit value wins (the flow configuration decides per stage); nil
+// falls back to the built-in default flow, where dev is `open_cards: multiple`
+// and every other stage is single. That fallback is exactly the migration's
+// backfill (kind = 4 → 1), so a card created by code that predates the flow
+// configuration behaves like every card migrated from 0002.
+func kindParallelOrDefault(kind enum.TaskKind, explicit *int) (int, error) {
+	if explicit != nil {
+		value := *explicit
+		if value != 0 && value != 1 {
+			return 0, fmt.Errorf("v3: kind_parallel must be 0 or 1, got %d", value)
+		}
+		return value, nil
+	}
+	if kind == enum.Dev {
+		return 1, nil
+	}
+	return 0, nil
+}
 
 func loadTaskTx(ctx context.Context, tx *sql.Tx, pk int64) (Task, error) {
 	task, err := storedb.One[Task](ctx, tx,

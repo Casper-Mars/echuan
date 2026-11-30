@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"math"
+	"strings"
 
 	"github.com/Casper-Mars/echuan/internal/domain/enum"
 	storedb "github.com/Casper-Mars/echuan/internal/store"
@@ -82,19 +84,48 @@ func GetProject(ctx context.Context, q storedb.Querier, projectID string) (Proje
 	return project, nil
 }
 
-// ListProjects lists projects ordered by id with an optional status filter.
-func ListProjects(ctx context.Context, q storedb.Querier, status *enum.ProjectStatus, afterID int64, limit int) ([]Project, error) {
+// projectFirstPageAfterID is the keyset sentinel meaning "no after_id given".
+//
+// The list is newest first (ORDER BY p.id DESC), so the cursor direction is
+// `p.id < ?` and the old "0 means the first page" convention no longer works:
+// `p.id < 0` is always false and would return an empty first page. Using the
+// largest possible id keeps the condition always true (every generated id is
+// smaller), i.e. exactly the "always true" shape the ascending query had.
+// Chosen over splicing the predicate conditionally (方案 §6 option ②) because
+// it keeps one SQL shape for all callers: no query-string assembly, no risk of
+// forgetting the predicate on a future branch.
+const projectFirstPageAfterID int64 = math.MaxInt64
+
+// ListProjects lists projects newest first (p.id DESC) with an optional status
+// filter and an optional product business id filter.
+//
+// afterID is a keyset cursor: rows older than that id are returned, so passing
+// the previous page's last id walks towards older projects. afterID <= 0 means
+// "first page" (see projectFirstPageAfterID). productID is the business id of
+// products.product_id (projects.product_id is the internal FK), trimmed; an
+// empty value means "no product filter" and an unknown value yields no rows.
+func ListProjects(ctx context.Context, q storedb.Querier, status *enum.ProjectStatus, productID string, afterID int64, limit int) ([]Project, error) {
 	if limit <= 0 {
 		limit = 50
 	}
-	if status == nil {
-		return storedb.All[Project](ctx, q,
-			`SELECT `+projectColumns+projectFrom+` WHERE p.id > ? ORDER BY p.id ASC LIMIT ?`,
-			afterID, limit)
+	if afterID <= 0 {
+		afterID = projectFirstPageAfterID
 	}
-	return storedb.All[Project](ctx, q,
-		`SELECT `+projectColumns+projectFrom+` WHERE p.id > ? AND p.status = ? ORDER BY p.id ASC LIMIT ?`,
-		afterID, *status, limit)
+
+	query := `SELECT ` + projectColumns + projectFrom + ` WHERE p.id < ?`
+	args := []any{afterID}
+	if status != nil {
+		query += ` AND p.status = ?`
+		args = append(args, *status)
+	}
+	if code := strings.TrimSpace(productID); code != "" {
+		query += ` AND pr.product_id = ?`
+		args = append(args, code)
+	}
+	query += ` ORDER BY p.id DESC LIMIT ?`
+	args = append(args, limit)
+
+	return storedb.All[Project](ctx, q, query, args...)
 }
 
 // CloseProject closes a project. Active tasks block the close unless force is
@@ -188,7 +219,8 @@ func UpdateProjectContext(ctx context.Context, s *storedb.Store, projectID, name
 }
 
 // cancelActiveTasks cancels pending/ready/in_progress/in_review tasks of one
-// project and clears their leases. Each cancellation writes an event.
+// project, clears their leases and releases the workers that pointed at them.
+// Each cancellation writes an event.
 func cancelActiveTasks(ctx context.Context, tx *sql.Tx, projectPK int64, actor, now string) error {
 	rows, err := tx.QueryContext(ctx, `
 		SELECT id, task_id FROM tasks
@@ -223,6 +255,11 @@ func cancelActiveTasks(ctx context.Context, tx *sql.Tx, projectPK int64, actor, 
 			 WHERE id = ?`,
 			enum.Cancelled, now, item.pk); err != nil {
 			return fmt.Errorf("v3: cancel task %s: %w", item.key, err)
+		}
+		// Force close is a bulk cancel, so it owes the same release a
+		// single-task cancel owes (issue #165 §1).
+		if err := releaseWorkerForTask(ctx, tx, item.pk, now); err != nil {
+			return err
 		}
 		if err := appendEvent(ctx, tx, item.pk, enum.EventCancelled, actor, `{"reason":"project closed"}`, now); err != nil {
 			return err

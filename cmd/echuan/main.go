@@ -30,8 +30,9 @@ import (
 // shutdownTimeout bounds how long in-flight requests may take to finish.
 const shutdownTimeout = 10 * time.Second
 
-// reclaimInterval is how often expired leases are returned to the pool.
-const reclaimInterval = 30 * time.Second
+// maintenanceInterval is how often one maintenance sweep runs: expired leases
+// go back to the pool and retired worker rows are pruned.
+const maintenanceInterval = 30 * time.Second
 
 func main() {
 	if err := run(); err != nil {
@@ -41,9 +42,13 @@ func main() {
 }
 
 func run() error {
-	configPath := flag.String("config", "./echuan.toml", "path to the TOML config file (optional)")
+	configPath := flag.String("config", "./echuan.yaml", "path to the YAML config file (optional)")
 	flag.Parse()
 
+	// Load resolves the file, the environment and the default flow. A broken
+	// configuration (including an invalid flow, R1–R17) returns here, before the
+	// database is opened and before net.Listen, so a rejected config never
+	// accepts traffic and the error carries "<path>:<line>: <reason>".
 	cfg, err := platform.Load(*configPath)
 	if err != nil {
 		return err
@@ -51,6 +56,7 @@ func run() error {
 
 	logger := platform.NewLogger(cfg.LogLevel, os.Stdout)
 	banner := platform.NewBannerLogger(os.Stdout)
+	logFlow(banner, cfg.Flow)
 
 	if err := os.MkdirAll(cfg.DataDir, 0o755); err != nil {
 		return fmt.Errorf("create directory %s: %w", cfg.DataDir, err)
@@ -82,11 +88,18 @@ func run() error {
 	}
 	materialService := app.NewMaterialService(st, materialWriter)
 
-	// V3 services. The task service needs a reader for the breakdown plan, so
-	// the plan artifact can be materialised in the approval transaction.
+	// V3 services. The task service is built by newTaskService so the
+	// config → service wiring stays a single testable seam (see
+	// cmd/echuan/maxattempts_test.go).
 	projectService := appv3.NewProjectService(st)
-	taskService := appv3.New(st).WithMaterialReader(planReader{st: st, dataDir: cfg.DataDir})
-	workerService := appv3.NewWorkerService(st)
+	// The logger is chained here rather than inside newTaskService so the
+	// derivation warnings ("flow derivation skipped(...)") and the post-commit
+	// derivation line land in the process log, naming stages instead of ids.
+	taskService := newTaskService(st, cfg).WithLogger(logger)
+	// The worker service derives presence from worker_ttl and publishes the
+	// heartbeat/lease rhythm on the detail endpoint, so it must share the same
+	// configuration the rest of the server validates (issue #165 §2).
+	workerService := newWorkerService(st, cfg)
 
 	// Feishu bot: optional. The poller turns in_review tasks into cards and
 	// the card callback decides the task through the V3 service.
@@ -103,8 +116,15 @@ func run() error {
 	notifier := im.New(imCfg, logger)
 	if notifier != nil {
 		imStore := im.NewV3Store(st)
-		notifier.SetPoller(im.NewV3Poller(imCfg,
-			im.NewV3TaskSource(taskService, projectService), imStore, notifier.Client(), logger, nil))
+		poller := im.NewV3Poller(imCfg,
+			im.NewV3TaskSource(taskService, projectService), imStore, notifier.Client(), logger, nil)
+		// The acceptance card links to the task's latest output material, so the
+		// poller needs the same resolver the decision path uses.
+		poller.SetMaterials(taskService)
+		notifier.SetPoller(poller)
+		// An empty folder token switches document import off: cards then carry no
+		// "看全文" button instead of a placeholder.
+		notifier.SetDocs(im.NewDocService(imCfg, imStore, docMaterialReader{st: st, dataDir: cfg.DataDir}, logger))
 		notifier.SetActionHandler(im.NewActionHandler(imCfg, imStore, im.NewV3Decider(taskService), logger, nil))
 		if err := notifier.Start(context.Background()); err != nil {
 			logger.Warn("im runtime failed to start, continuing without it", "error", err)
@@ -120,7 +140,7 @@ func run() error {
 
 	reclaimCtx, stopReclaim := context.WithCancel(context.Background())
 	defer stopReclaim()
-	go reclaimLoop(reclaimCtx, taskService, logger)
+	go maintenanceLoop(reclaimCtx, taskService, workerService, cfg.WorkerRetention, logger)
 
 	handler := api.Chain(
 		api.NewRouterV3(logger, web.Handler(), checks, api.V3Services{
@@ -186,24 +206,92 @@ func run() error {
 	return nil
 }
 
-// reclaimLoop returns expired leases to the pool on a fixed interval.
-func reclaimLoop(ctx context.Context, tasks *appv3.Service, logger *slog.Logger) {
-	ticker := time.NewTicker(reclaimInterval)
+// newTaskService builds the V3 task service the HTTP layer uses. It is the one
+// seam where platform.Config meets the task service: the configured flow,
+// max_attempts and lease_ttl are passed explicitly so every task created at
+// runtime (explicit, flow-derived or list-derived) is stamped with them at
+// insert time. A list derivation needs the plan reader as well, so the artifact
+// can be materialised inside the approval transaction.
+//
+// The wiring is load-bearing: dropping WithFlow leaves the built-in default flow
+// and silently ignores the configuration's stage table (GET /v1/flow would show
+// the wrong stages and approvals would derive the wrong kind). Dropping
+// WithMaxAttempts makes the service fall back to the built-in default of 3,
+// which is exactly what TestConfigMaxAttemptsReachesCreatedTask fails on.
+// WithLeaseTTL is wired for the same reason: without it claim and renew keep the
+// built-in 60s while the detail endpoint publishes the configured lease_ttl,
+// i.e. two different lease durations in one process (issue #165 D-2).
+func newTaskService(st *store.Store, cfg platform.Config) *appv3.Service {
+	return appv3.New(st).
+		WithFlow(cfg.Flow).
+		WithMaxAttempts(cfg.MaxAttempts).
+		WithLeaseTTL(cfg.LeaseTTL).
+		WithMaterialReader(planReader{st: st, dataDir: cfg.DataDir})
+}
+
+// newWorkerService builds the worker registry service. It publishes the same
+// lease_ttl the task service uses for claim/renew (GET /v1/workers?id=
+// lease_ttl_seconds), so both are fed from one platform.Config; the seam exists
+// so a test can prove that without starting the server.
+func newWorkerService(st *store.Store, cfg platform.Config) *appv3.WorkerService {
+	return appv3.NewWorkerService(st).
+		WithRhythm(cfg.WorkerTTL, cfg.HeartbeatInterval, cfg.LeaseTTL)
+}
+
+// maintenanceLoop runs one sweep before the first tick, then on a fixed
+// interval. Sweeping at startup matters: rows that went stale while the process
+// was down would otherwise stay listed for a whole interval (issue #163).
+func maintenanceLoop(ctx context.Context, tasks *appv3.Service, workers *appv3.WorkerService,
+	retention time.Duration, logger *slog.Logger) {
+	ticker := time.NewTicker(maintenanceInterval)
 	defer ticker.Stop()
+	sweepOnce(ctx, tasks, workers, retention, logger)
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			n, err := tasks.ReclaimExpired(ctx)
-			if err != nil {
-				logger.Error("reclaim expired leases", "error", err)
-				continue
-			}
-			if n > 0 {
-				logger.Info("reclaimed expired leases", "count", n)
-			}
+			sweepOnce(ctx, tasks, workers, retention, logger)
 		}
+	}
+}
+
+// sweepOnce is one maintenance pass: expired leases go back to the pool, then
+// stale worker occupancy is released, then the registry drops the rows of
+// workers that stopped reporting longer than retention ago and hold no task.
+//
+// Reclaim runs first on purpose. It clears current_task_id for workers whose
+// lease expired, so a node that just lost its card is not deleted as a busy node
+// one interval later: the prune in the same pass already sees it idle. A worker
+// that is still holding a card is never pruned, however stale its last_seen is —
+// current_task_id is the only record of that occupancy (issue #163).
+//
+// The release step covers the pointers reclaim cannot: a task cancelled, failed
+// or cancelled by a project close before its holder was released, and a task row
+// hard-deleted under a live pointer (issue #165 §1). Running it before the prune
+// is what makes "holder went away, card is gone" one-pass instead of pending a
+// manual fix; rows holding an in_progress card are still never released.
+func sweepOnce(ctx context.Context, tasks *appv3.Service, workers *appv3.WorkerService,
+	retention time.Duration, logger *slog.Logger) {
+	if n, err := tasks.ReclaimExpired(ctx); err != nil {
+		logger.Error("reclaim expired leases", "error", err)
+	} else if n > 0 {
+		logger.Info("reclaimed expired leases", "count", n)
+	}
+
+	if n, err := workers.ReleaseStale(ctx); err != nil {
+		logger.Error("release stale worker pointers", "error", err)
+	} else if n > 0 {
+		logger.Info("released stale worker pointers", "count", n)
+	}
+
+	pruned, err := workers.PruneStale(ctx, retention)
+	if err != nil {
+		logger.Error("prune stale workers", "error", err, "retention", retention.String())
+		return
+	}
+	if pruned > 0 {
+		logger.Info("pruned stale workers", "count", pruned, "retention", retention.String())
 	}
 }
 
@@ -219,6 +307,25 @@ func (p planReader) Read(ctx context.Context, materialID string) ([]byte, error)
 		return nil, err
 	}
 	return os.ReadFile(filepath.Join(p.dataDir, filepath.FromSlash(m.Path)))
+}
+
+// docMaterialReader reads a material body from data_dir for the doc importer,
+// which needs the stored title as the document name.
+type docMaterialReader struct {
+	st      *store.Store
+	dataDir string
+}
+
+func (r docMaterialReader) MaterialMarkdown(ctx context.Context, materialID string) (string, []byte, error) {
+	m, err := storev3.GetMaterial(ctx, r.st.Read(), materialID)
+	if err != nil {
+		return "", nil, err
+	}
+	content, err := os.ReadFile(filepath.Join(r.dataDir, filepath.FromSlash(m.Path)))
+	if err != nil {
+		return "", nil, err
+	}
+	return m.Title, content, nil
 }
 
 // openStore opens the SQLite file, applies pending migrations and starts the
@@ -259,6 +366,32 @@ func schemaVersion(st *store.Store) int {
 		return 0
 	}
 	return version
+}
+
+// logFlow writes the effective flow at startup (§8.1 step 6): which
+// configuration it came from, the fingerprint that derivation events carry, the
+// scheme that fingerprint was computed with and one line per stage — each
+// deriving stage printing its own switch — so the operator can compare the
+// loaded chain with the file without querying anything.
+//
+// A stage with the switch on but nothing to derive is the one half-migrated
+// state a hard cut can produce (§10.2 W1); it is a warning, not a startup error,
+// so the process keeps serving while the log names the stage to fix.
+func logFlow(banner *slog.Logger, flow platform.FlowConfig) {
+	banner.Info("flow chain loaded",
+		"source", flow.Source,
+		"default", flow.Source == platform.BuiltinFlowSource,
+		"fingerprint", flow.Fingerprint(),
+		"fingerprint_scheme", platform.FingerprintScheme,
+		"stages", flow.ChainSummary(),
+	)
+	for _, warning := range flow.SwitchWarnings() {
+		banner.Warn("flow derive switch on without target",
+			"stage", warning.Stage,
+			"derive_mode", string(warning.Mode),
+			"detail", "derive.auto: true but derive.mode is none; nothing will be derived",
+		)
+	}
 }
 
 // logStartup writes the startup banner. It must be called with the banner

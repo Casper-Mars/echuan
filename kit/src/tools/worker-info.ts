@@ -10,14 +10,15 @@
  *   `agents.roots()`）；
  * - **服务缺失只降级**：`agents` 缺失只标注「无法判定」，不抛错。
  *
- * 派单按项目会话投递（sessionId = `<project>:<preset>`）；这里展示当前 root agents，便于诊断。
+ * 派单按项目会话投递（sessionId = `<project>--<preset>`，分隔符见 `session.ts`
+ * 的 `SESSION_ID_SEPARATOR`）；这里展示当前 root agents，便于诊断。
  * 与心跳循环的投递目标完全一致。
  *
  * 输出与只读工具一致：`textBlock` + `TextValue`（规范值就是模型要读的那段文本）。
  */
 import { defineTool, type ToolDefinition } from '@deepseek-ai/dsh-tools'
-import type { Inflight } from '../worker.js'
-import { maskWorkerId } from '../worker.js'
+import type { Inflight } from '../worker-shared.js'
+import { maskWorkerId } from '../worker-shared.js'
 import { renderTextValue as renderText } from './render.js'
 import type { EchuanToolOptions } from './write.js'
 
@@ -40,7 +41,7 @@ export interface WorkerInfoAgent {
 export interface WorkerInfoDeps {
   /** `worker.poll.enable`：心跳是否开启。 */
   pollEnabled: boolean
-  /** 配置声明的 kinds（与心跳 body 一致）。 */
+  /** 配置声明的环节 name（kinds，与心跳 body 一致）。 */
   kinds: readonly string[]
   /** 当前 worker id（未注册返回 `undefined`；输出前打码）。 */
   workerId: () => string | undefined
@@ -58,8 +59,8 @@ export function createWorkerInfoTool(options: EchuanToolOptions): ToolDefinition
     name: 'echuan_worker_info',
     description:
       '查看本进程驿传（echuan）worker 的运行态（只读，零 HTTP、零副作用）：心跳开关、'
-      + '声明的 kinds、worker_id（打码）、派单目标 agent、inflight 里的工作项与租约。'
-      + '排障「为什么没派单 / 派单投给了谁」时先看这里。',
+      + '声明的环节 name（kinds，见 GET /v1/flow）、worker_id（打码）、派单目标 agent、'
+      + 'inflight 里的工作项与租约。排障「为什么没派单 / 派单投给了谁」时先看这里。',
     parameters: {},
     output: {
       schema: textOutputSchema,
@@ -95,8 +96,8 @@ function renderWorkerInfo(deps: WorkerInfoDeps): string {
   lines.push(`poll.enable：${deps.pollEnabled ? 'true' : 'false'}`)
   lines.push(
     deps.kinds.length === 0
-      ? 'worker.kinds：（未声明；心跳循环不会启动）'
-      : `worker.kinds：${deps.kinds.join('、')}`,
+      ? 'worker.kinds（环节 name）：（未声明；心跳循环不会启动）'
+      : `worker.kinds（环节 name）：${deps.kinds.join('、')}`,
   )
 
   // 2) worker id。

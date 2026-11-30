@@ -16,18 +16,20 @@ Mantine 版本：`@mantine/core@^8.3.18` + `@mantine/hooks@^8.3.18`（仅这两�
 | `ui/KindBadge` | `Badge`（subtle） | 看板、详情 |
 | `ui/BoardColumn` | `Paper` + `ScrollArea` | 看板 |
 | `ui/DataTable` | `Table` | 产品、项目、执行节点 |
-| `ui/TextField` / `ui/TextArea` | `TextInput` / `Textarea` | 详情评审、新建任务 |
-| `ui/SelectField` | `Select` | 看板筛选、详情评审 |
+| `ui/TextField` | `TextInput` | 新建任务 |
+| `ui/TextArea` | `Textarea` | 详情评审、新建任务 |
+| `ui/SelectField` | `Select` | 看板筛选 |
 | `ui/Alert` | `Alert` | 全部（错误条/提示条） |
 | `ui/EmptyState` | `Stack` + `Text` + `Button` | 全部 |
 | `ui/SkeletonCard` | `Skeleton` | 全部加载态 |
 | `ui/ConfirmModal` | `Modal` | 删除/驳回二次确认 |
+| `ui/ContentModal` | `Modal` | 附件预览（≥1024 整页内容浮层） |
 | `ui/DetailSheet` | `Drawer` | 详情、附件预览 |
 | `ui/TabBar` | `AppShell.Footer` 或自建 `Tabs`（移动） | 移动端全部 |
 | `ui/SidebarNav` | `AppShell.Navbar` + `NavLink` | 桌面/平板 |
 | `ui/MarkdownViewer` | 无（marked + DOMPurify）+ `TypographyStylesProvider` | 详情、附件预览 |
 | `ui/AttachmentRow` | `UnstyledButton` | 详情、附件预览 |
-| `ui/Segmented` | `SegmentedControl` | 详情评审 |
+| `ui/Segmented` | `SegmentedControl` | 暂保留（当前无使用方） |
 | `ui/Chip` | `Pill` 或 `Badge` | 详情依赖、租约 |
 
 ## ui/Button
@@ -72,7 +74,17 @@ Mantine 版本：`@mantine/core@^8.3.18` + `@mantine/hooks@^8.3.18`（仅这两�
 
 - 用途：任务的唯一卡片形态，看板列/收件箱/队列复用。
 - 结构：标题（最多 3 行省略）→ 元信息行（kind 徽标 · 优先级 · 尝试次数 · 更新时间）→ `task_id`（mono，截断）。
-- 使用 token：`surface.canvas` `border.subtle` `shadow.e1` `space.3` `radius.8` `text.small`
+- 使用 token：`surface.canvas` `border.subtle` `shadow.e1` `space.3` `space.2` `radius.8` `text.small`
+- 几何（issue #122 补口径）：
+  - 内距 `space.3`，四边一致；子项间距 `space.2`。
+  - 左侧状态条宽 `border-width × 3`（3px），**落在内距之内**、不额外占用内距：文本起点 = `space.3`，状态条与文本之间的空隙 = `space.3 − 状态条宽`；状态条不得覆盖任何字形。
+  - 卡片不设最小宽度：看板列按列宽固定，收件箱 / 队列按栅格 `minmax(260px, 1fr)`，栅格子项 `min-inline-size: 0`。
+- 换行与省略（issue #122 补口径）：
+  - 标题：中文按字、西文按词换行；**不可断的长串（URL / token / 长标识）按字符断行**，不得横向溢出、不得只露出半个字；超过 3 行时第 3 行行尾省略。
+  - 元信息行：整项换行（`flex-wrap: wrap`），不缩字，数字项（优先级 / 尝试 / 时间）不压缩。
+  - 类型徽标是唯一例外（issue #180 补口径）：显示名来自流程配置、长度不可预知，按 §ui/KindBadge「长 label」单行省略并保留 `title`；其余元信息项仍不省略、不压缩。
+  - `task_id`：单行不换行，超出时行尾省略，且必须保留完整值的 `title` 提示。
+  - 溢出策略：卡片允许 `overflow: hidden` 裁装饰（圆角、状态条、玻璃层），**不得以裁切代替换行或省略**。
 - 变体：`default` / `focus`（当前打开的任务，1px 品牌描边）。
 - 状态矩阵：
 
@@ -88,6 +100,10 @@ Mantine 版本：`@mantine/core@^8.3.18` + `@mantine/hooks@^8.3.18`（仅这两�
 
 - 可访问性：整卡可聚焦（`UnstyledButton`），Enter/Space 打开详情；`aria-label` 用「标题 + 状态」。
 - 反例：卡片里塞入可点击的二级按钮（整卡可点 + 内嵌按钮 = 误触）。
+- 已知偏差（issue #122 登记，待 design 负责人决议；决议前视觉一律以 `refs/` 为准）：
+  - 字号：契约 `text.small`(13px) / `caption`(12px)，当前实现标题用 `text.body`(15px)、`task_id` 用 `text.mono`(13px)。两条都既未回收、也未被契约追认。
+  - 状态条竖直范围：mock 为上 / 下内缩的胶囊条，实现为通高；宽度与语义色一致。
+  - 以上两条不影响「内距 + 断行」修复，归入 `design/README.md` §契约同步记录 的既有 `refs` 偏差跟踪项。
 
 ## ui/StatusPill
 
@@ -113,13 +129,21 @@ Mantine 版本：`@mantine/core@^8.3.18` + `@mantine/hooks@^8.3.18`（仅这两�
 
 ## ui/KindBadge
 
-- 用途：任务类型（需求/方案/拆解/开发）。
-- 结构：描边框 + 2 字标签。
+- 用途：任务类型（= 流程配置里的一个环节）的显示名徽标；出现在看板卡片、详情元信息、收件箱、队列。
+- 语义（issue #180 / tech-echuan-180 §0.3、§7.2 后的口径，旧「需求/方案/拆解/开发 四种 kind 文案不同」作废）：
+  - 类型不再是前端写死的 4 值联合：每个环节有 `name`（唯一对外标识，HTTP / kit / 审计串用它）与可选 `label`（显示名，未配置时 = name）。
+  - 徽标文案**一律取任务 DTO 的 `kind_label`**（后端按 `label` 给值、缺省回退 name），组件自身不持有类型清单、不写死中文映射。
+  - 兜底链：`kind_label` → 默认流程 4 个 name→中文映射（仅 `/v1/flow` 不可达或旧后端窗口）→ `kind` 原值。**任何一档都不渲染空徽标**。
+- 结构：描边框 + 单行显示名（不再是固定 2 字）。
 - 使用 token：`surface.overlay` `border.subtle` `text.muted` `radius.4`
-- 变体：四种 kind 文案不同，配色统一（类型不是状态，不给语义色）。
+- 变体：所有环节配色统一（类型不是状态，不给语义色）。
+- 长 label（issue #180 补口径）：
+  - 宽度上限 **8em**（≈ 8 个汉字，按 `caption` 字号计）；超出**单行省略**，完整文案放 `title`，悬停可读。
+  - 实测（看板 280 列宽）：12 个汉字的 label 徽标宽 96px、文本 `scrollWidth` 145 > `clientWidth` 86，省略号生效；同一卡片的 2 字 / 4 字 / 12 字徽标三张卡高度都是 92px —— 长 label **不改变卡片高度**。
+  - 上限为什么是 8em 而不是「撑满元信息行」：撑满会把「P0 · 尝试 0/1 · 21:48」挤到第二行，卡片高度随 label 变长而变；8em 是实测能让 12 字 label 与其余元信息留在一行内的值。
 - 状态矩阵：与 `StatusPill` 相同（非交互，rest 之外无变化）。
-- 可访问性：文案即语义。
-- 反例：给 kind 上五种颜色，与状态色抢注意力。
+- 可访问性：文案即语义（`kind_label` / name 原值本身可读）；`title` 只是长 label 的补充，不是唯一入口。
+- 反例：给 kind 上五种颜色，与状态色抢注意力；用徽标把元信息行挤成两行导致卡片高度跳动。
 
 ## ui/BoardColumn
 
@@ -166,7 +190,7 @@ Mantine 版本：`@mantine/core@^8.3.18` + `@mantine/hooks@^8.3.18`（仅这两�
 
 ## ui/TextField / ui/TextArea
 
-- 用途：新建任务、评审意见等输入。
+- 用途：新建任务、驳回原因（评审）等输入。
 - 结构：标签 → 控件 →（错误文案）。
 - 使用 token：`surface.raised` `border.default` `text.primary` `feedback.danger` `radius.8`
 - 状态矩阵：
@@ -179,14 +203,14 @@ Mantine 版本：`@mantine/core@^8.3.18` + `@mantine/hooks@^8.3.18`（仅这两�
 | focus-visible | 焦点环 + 描边品牌色 | `focus.ring` |
 | disabled | 淡底不可编辑 | `surface.overlay` |
 | loading | 不适用 | — |
-| invalid | 描边转红 + 错误文案（如「驳回必须填意见」） | `feedback.danger` |
+| invalid | 描边转红 + 错误文案（驳回原因为空的文案见 `screens/task-detail.md`） | `feedback.danger` |
 
 - 可访问性：`<label for>` 绑定；错误文案 `aria-describedby`；移动端 `font-size ≥15` 防 iOS 缩放。
 - 反例：只有 placeholder 没有标签（填完就看不见字段含义）。
 
 ## ui/SelectField
 
-- 用途：看板筛选（kind/status）、评审时选被评审附件。
+- 用途：看板筛选（kind/status）。
 - 底层：`Select`。
 - 使用 token：`surface.raised` `border.default` `space.3` `radius.8`
 - 状态矩阵：与 `TextField` 相同（rest/hover/active/focus-visible/disabled/invalid）；额外支持 `loading`（选项加载中禁用）。
@@ -252,6 +276,28 @@ Mantine 版本：`@mantine/core@^8.3.18` + `@mantine/hooks@^8.3.18`（仅这两�
 - 可访问性：`role="dialog"` `aria-modal="true"`；Esc 关闭；焦点陷阱。
 - 反例：用 `window.confirm`。
 
+## ui/ContentModal
+
+- 用途：附件预览的**内容型整页浮层**（≥1024）。底图是看板 / 项目列表整页，浮层浮在整页之上；预览期间**整个详情抽屉隐去**，画面里没有侧边抽屉。
+- 底层：`Modal`（`@mantine/core` 的 `centered` 用法，类名走 `classNames` 挂 `.ui-content-modal*`，不依赖 `.mantine-*` 内部类名），不引 `@mantine/modals`。
+- 几何：宽 `80vw` × 高 `80vh`，水平与垂直都居中于视口（1440×900 → 1152×720，上下左右余量对称）；`max-width` / `max-height` 兜住更小视口；圆角 `radius.16`；层级 `z.dialog`（高于抽屉）。
+- 结构：头部（角色徽标 + 附件标题 + 关闭）→ 正文两栏（左 280 附件列表 + 右 markdown 正文或状态提示）；正文吃满浮层剩余高度，左列表独立滚动。
+- 使用 token：`surface.canvas` `border.default` `radius.16` `shadow.e3` `z.dialog` `space.4` `space.5`
+- 状态矩阵：
+
+| 状态 | 表现 | 使用 token |
+|---|---|---|
+| rest | 居中浮层 + 全屏遮罩（不透明度 0.35、无模糊）；底图整页可见但不可交互 | `shadow.e3`, `z.dialog` |
+| hover | 头部关闭键 hover 淡底 | `surface.overlay` |
+| active | — | — |
+| focus-visible | 打开时焦点落关闭键；焦点陷阱只在浮层内循环 | `focus.ring` |
+| disabled | 不适用 | — |
+| loading | 正文区 Skeleton，头部与左列表保持稳定（不闪、不塌） | `surface.overlay` |
+| invalid | 不适用（错误态由 `ui/Alert` 在正文区承载） | — |
+
+- 可访问性：`role="dialog"` `aria-modal="true"`；Esc 只关浮层；关闭键文案「关闭附件预览」；关闭后焦点回触发的附件行；点浮层外遮罩不关闭（避免读正文时误关）。
+- 反例：用浮层承载表单与确认（「读」与「写」分家：表单走 `ui/DetailSheet`、确认走 `ui/ConfirmModal`，浮层只承载读正文）。
+
 ## ui/DetailSheet
 
 - 用途：任务详情 / 附件预览 / 产品与项目只读详情（后三者共用同一容器，变体见下）。
@@ -259,6 +305,8 @@ Mantine 版本：`@mantine/core@^8.3.18` + `@mantine/hooks@^8.3.18`（仅这两�
 - 结构：头部（标题 + 关闭）→ 可滚动正文 → 底部固定操作条（移动端必固定）。
 - 使用 token：`surface.canvas` `border.subtle` `shadow.e3` `z.dialog` `space.5`
 - 变体：`detail`（单栏）/ `preview`（附件列表 + 正文两栏，移动折叠为上下）/ `readonly`（产品、项目只读详情：字段键值网格 + 0 请求，字段取自当前行数据）。
+- 关闭语义 `closeLabel`：关闭键 `aria-label`，默认「关闭详情」；`<1024` 的附件预览态传「关闭附件预览」（同一容器、不同出口，读屏才不会把「关面板」听成「关详情」）。
+- 让位 `concealed`：`≥1024` 附件预览由 `ui/ContentModal` 接管时，本抽屉整棵隐去（根节点 `data-concealed="true"` + `visibility: hidden`，同时 `closeOnEscape` / `trapFocus` / `lockScroll` 全关，Esc 与焦点只归浮层）。**预览态抽屉隐去、不参与构图**——画面里没有右侧 720 抽屉，底图直接是看板 / 项目列表整页。
 - 状态矩阵：
 
 | 状态 | 表现 | 使用 token |
@@ -357,7 +405,7 @@ Mantine 版本：`@mantine/core@^8.3.18` + `@mantine/hooks@^8.3.18`（仅这两�
 
 ## ui/Segmented
 
-- 用途：评审「通过 / 驳回」二选一。
+- 用途：**评审不再使用本组件**——评审结论由底部两个命令按钮（「驳回」/「通过并关闭」）承载，不再用开关表达；本组件**暂保留**在导出面（22 个组件不变，见总览表），当前无使用方，登记为待决债务（删除要同步 4 处：`ui/index.ts`、`ui-imports-check.mjs` 的 `EXPECTED`、本文件、`web/README.md`，另开卡）。
 - 底层：`SegmentedControl`。
 - 使用 token：`surface.overlay` `surface.raised` `feedback.danger` `shadow.e1`
 - 状态矩阵：
@@ -368,12 +416,12 @@ Mantine 版本：`@mantine/core@^8.3.18` + `@mantine/hooks@^8.3.18`（仅这两�
 | hover | 选项淡底 | `surface.overlay` |
 | active | 选中项白底 + 轻阴影 | `surface.raised` |
 | focus-visible | 焦点环 | `focus.ring` |
-| disabled | 提交中禁用 | `text.muted` |
-| loading | 提交中禁用 + 按钮 loading | — |
-| invalid | 驳回但意见为空 → 意见框标红 | `feedback.danger` |
+| disabled | 由调用方置灰（当前无使用方） | — |
+| loading | 由调用方决定（当前无使用方） | — |
+| invalid | 由调用方决定（当前无使用方） | — |
 
 - 可访问性：`radiogroup` 语义，左右键切换。
-- 反例：把「通过/驳回」做成两个并列按钮（无法表达互斥状态）。
+- 反例：把两个**互斥状态**做成两个按钮（无法表达状态互斥，读屏与键盘也丢了 `radiogroup` 语义）。注意区分：本组件反的是「状态开关」；评审区的两个结论按钮是两个**命令**（各自带确认与请求），不属于本条反例。
 
 ## ui/Chip
 
@@ -387,13 +435,14 @@ Mantine 版本：`@mantine/core@^8.3.18` + `@mantine/hooks@^8.3.18`（仅这两�
 
 ## 屏内私有详情抽屉（不属于 `ui/` 导出面）
 
-产品与项目的**只读详情抽屉**复用 `ui/DetailSheet`（`readonly` 变体），不新增 `ui/` 组件：`ui/` 导出面仍是 21 个组件（`web/scripts/ui-imports-check.mjs` 断言导出集合，本契约不扩）。
+产品与项目的**只读详情抽屉**复用 `ui/DetailSheet`（`readonly` 变体），不新增 `ui/` 组件：`ui/` 导出面仍是 22 个组件（`web/scripts/ui-imports-check.mjs` 断言导出集合，本契约不扩）。
 
 - 页面私有部分落在 feature 层：`features/products/ProductDetailSheet.tsx`（6 字段：产品编号 / 名称 / 仓库 / 描述 / 证书 / 项目数）、`features/projects/ProjectDetailSheet.tsx`（9 字段：项目编号 / 产品编号 / 序号 / 名称 / 上下文 / 状态 / 创建时间 / 更新时间 / 关闭时间）。
-- 两个抽屉共用的**键值网格**收敛在壳层 `features/shell/DetailFields.tsx`（与 `ErrorBar` 同层；`features/*` 允许 import `features/shell`）。它**不是** `ui/` 组件、不从 `web/src/ui/index.ts` 导出，因此不进总览表、不计入 21 个组件。
+- 两个抽屉共用的**键值网格**收敛在壳层 `features/shell/DetailFields.tsx`（与 `ErrorBar` 同层；`features/*` 允许 import `features/shell`）。它**不是** `ui/` 组件、不从 `web/src/ui/index.ts` 导出，因此不进总览表、不计入 22 个组件。
 - 字段全部取自当前列表行，抽屉打开**不发请求**（0 请求）；因此没有 loading/error 态，只有 `rest`。
-- 升级条件：若同构只读抽屉出现第三处（如执行节点详情），再按 D2 升级为 `ui/` 组件，并同步 `ui/index.ts`、`ui-imports-check.mjs` 的 `EXPECTED`、本文件总览表与 `web/README.md` 的「21 个组件」表述。
-- 反例：为抽屉新增 `ui/ProductDetailSheet` / `ui/ProjectDetailSheet`（会把 `Product`/`Project` 的字段形状塞进 `ui/` 层，导出面 21→23，四处同步成本高）。
+- 字段可声明外链意图 `DetailField.link?`（键值网格内部调 `web/src/lib/url.ts#repoHref` 判定，调用方只声明、不自行判定）：命中合法 http(s) 时值渲染为 `<a target="_blank" rel="noopener noreferrer" title=…>`（全局锚点色 + 下划线，`<768` 命中区高 ≥44），未命中（非 http(s) / 裸域名 / SSH 形式 / 含内部空白的多链接串 / 空值）回落纯文本原值，不出现「看着像链接点不动」的中间态；`projects` 抽屉不声明 `link`，行为不变。
+- 升级条件：若同构只读抽屉出现第三处（如执行节点详情），再按 D2 升级为 `ui/` 组件，并同步 `ui/index.ts`、`ui-imports-check.mjs` 的 `EXPECTED`、本文件总览表与 `web/README.md` 的「22 个组件」表述。
+- 反例：为抽屉新增 `ui/ProductDetailSheet` / `ui/ProjectDetailSheet`（会把 `Product`/`Project` 的字段形状塞进 `ui/` 层，导出面 22→24，四处同步成本高）。
 
 ---
 

@@ -15,11 +15,13 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/Casper-Mars/echuan/internal/app"
 	appv3 "github.com/Casper-Mars/echuan/internal/app/v3"
 	"github.com/Casper-Mars/echuan/internal/domain/enum"
 	"github.com/Casper-Mars/echuan/internal/material"
+	"github.com/Casper-Mars/echuan/internal/platform"
 	storedb "github.com/Casper-Mars/echuan/internal/store"
 	storev3 "github.com/Casper-Mars/echuan/internal/store/v3"
 )
@@ -34,6 +36,15 @@ type apiServer struct {
 }
 
 func newAPIServer(t *testing.T) *apiServer {
+	t.Helper()
+	return newAPIServerWithConfig(t, platform.DefaultConfig())
+}
+
+// newAPIServerWithConfig builds the same router from an explicit
+// platform.Config, so a test can prove a configured value reaches the HTTP
+// surface instead of falling back to the built-in defaults (lease_ttl,
+// max_attempts, the worker rhythm). Callers that do not care use newAPIServer.
+func newAPIServerWithConfig(t *testing.T, cfg platform.Config) *apiServer {
 	t.Helper()
 
 	st, err := storedb.Open(storedb.Config{
@@ -52,8 +63,11 @@ func newAPIServer(t *testing.T) *apiServer {
 	t.Cleanup(func() { _ = st.Close() })
 
 	projects := appv3.NewProjectService(st)
-	tasks := appv3.New(st)
-	workers := appv3.NewWorkerService(st)
+	// The flow is wired the same way cmd/echuan wires it: one snapshot on the
+	// task service, which the router also projects (GET /v1/flow, kind/kind_id).
+	tasks := appv3.New(st).WithFlow(cfg.Flow).WithMaxAttempts(cfg.MaxAttempts).WithLeaseTTL(cfg.LeaseTTL)
+	workers := appv3.NewWorkerService(st).
+		WithRhythm(cfg.WorkerTTL, cfg.HeartbeatInterval, cfg.LeaseTTL)
 	writer, err := material.NewWriter(t.TempDir(), 1<<20)
 	if err != nil {
 		t.Fatalf("material writer: %v", err)
@@ -83,6 +97,18 @@ func (a *apiServer) seedProduct(t *testing.T, code string) {
 		return err
 	}); err != nil {
 		t.Fatalf("seed product: %v", err)
+	}
+}
+
+// registerWorker sends one heartbeat, which is how a worker enters the registry
+// and how a client recovers from the claim 409 (issue #165 §2).
+func (a *apiServer) registerWorker(t *testing.T, workerID string) {
+	t.Helper()
+	resp, payload := a.do(t, http.MethodPost, "/v1/workers/heartbeat", map[string]any{
+		"worker_id": workerID, "kinds": []string{"dev", "requirement", "design"},
+	})
+	if resp.StatusCode != http.StatusNoContent {
+		t.Fatalf("heartbeat %s = %d (%s)", workerID, resp.StatusCode, payload)
 	}
 }
 
@@ -134,8 +160,8 @@ func TestRoutesV3Contract(t *testing.T) {
 	want := []string{
 		"DELETE /v1/products", "DELETE /v1/tasks",
 		"GET /healthz", "GET /readyz", "GET /version",
-		"GET /v1/decisions", "GET /v1/inbox", "GET /v1/materials",
-		"GET /v1/products", "GET /v1/projects", "GET /v1/tasks",
+		"GET /v1/decisions", "GET /v1/flow", "GET /v1/inbox", "GET /v1/materials",
+		"GET /v1/products", "GET /v1/projects", "GET /v1/projects/materials", "GET /v1/tasks",
 		"GET /v1/tasks/events", "GET /v1/tasks/dependencies", "GET /v1/tasks/attachments", "GET /v1/workers",
 		"PATCH /v1/products", "PATCH /v1/projects", "PATCH /v1/tasks",
 		"POST /v1/products", "POST /v1/projects", "POST /v1/projects/close",
@@ -213,7 +239,7 @@ func TestCreateProjectAndTask(t *testing.T) {
 		t.Fatalf("create task = %d (%s)", resp.StatusCode, payload)
 	}
 	task := decodeBody[v3TaskResponse](t, payload)
-	if task.TaskID == "" || task.Status != enum.Ready || task.Kind != enum.Dev {
+	if task.TaskID == "" || task.Status != enum.Ready || task.Kind != "dev" || task.KindID != int(enum.Dev) {
 		t.Errorf("task = %+v", task)
 	}
 
@@ -260,6 +286,13 @@ func TestClaimConcurrentReturns204(t *testing.T) {
 		t.Fatalf("create task = %d (%s)", resp.StatusCode, body)
 	}
 
+	// Both contenders must be registered: claim answers 409 for an unregistered
+	// worker_id, and the point of this case is still the 200/204 race over one
+	// card (issue #165 §2 regression point 1).
+	for i := 0; i < 2; i++ {
+		a.registerWorker(t, fmt.Sprintf("w_%d", i))
+	}
+
 	var (
 		wg    sync.WaitGroup
 		mu    sync.Mutex
@@ -303,6 +336,7 @@ func TestReportDecideAndFlow(t *testing.T) {
 		t.Fatalf("CreateMaterial: %v", err)
 	}
 
+	a.registerWorker(t, "w1")
 	resp, payload := a.do(t, http.MethodPost, "/v1/tasks/claim", map[string]any{
 		"worker_id": "w1", "kind": "requirement",
 	})
@@ -457,6 +491,7 @@ func TestCreateMaterialAndReport(t *testing.T) {
 		t.Fatalf("material = %+v", materialRow)
 	}
 
+	a.registerWorker(t, "w1")
 	resp, payload = a.do(t, http.MethodPost, "/v1/tasks/claim", map[string]any{
 		"worker_id": "w1", "kind": "requirement",
 	})
@@ -718,8 +753,11 @@ func TestListWorkersTaskMappingDoesNotScale(t *testing.T) {
 	}
 }
 
-// TestWorkersCurrentWorkItemIDDanglingTask 保留「悬空指针」的行为：worker 指向已删任务行时，
-// 列表仍 200，该节点的 current_work_item_id 为 null（不能 500，也不能把行 id 当标识吐出去）。
+// TestWorkersCurrentWorkItemIDDanglingTask 钉住悬空指针的完整契约（issue #165 §1）：
+// worker 指向已删任务行时列表仍 200、该节点 current_work_item_id 为 null（不能 500，
+// 也不能把行 id 当标识吐出去）；维护循环跑过一轮 sweep 后指针被清掉、行本身保留到
+// 超过 retention 才删。改动理由：旧断言「悬空行 id 仍在」正是 §1 要修的永久残留，
+// 清指针后该行才能按保留期正常退休。
 func TestWorkersCurrentWorkItemIDDanglingTask(t *testing.T) {
 	a := newAPIServer(t)
 	a.seedProduct(t, "APP")
@@ -758,6 +796,27 @@ func TestWorkersCurrentWorkItemIDDanglingTask(t *testing.T) {
 		}
 	}
 
+	// 硬删之后指针确实还悬着：不先钉住这一点，下面的「sweep 后为 nil」也可能是
+	// claim 根本没绑上而假绿。
+	var dangling sql.NullInt64
+	if err := a.store.Read().QueryRowContext(ctx,
+		`SELECT current_task_id FROM workers WHERE worker_id = 'w_dangling'`).Scan(&dangling); err != nil {
+		t.Fatalf("read dangling pointer: %v", err)
+	}
+	if !dangling.Valid {
+		t.Fatalf("硬删后 w_dangling.current_task_id 已为 NULL，悬空指针场景没造出来")
+	}
+
+	// 「任务行被硬删、worker 指针还留着」只能由维护循环的一轮 sweep 收敛
+	// （issue #165 §1）：先释放不再指向 in_progress 任务的指针，再按 retention 删行。
+	// 该节点刚心跳过，未过 retention，所以这一轮清指针、留行。
+	if _, err := a.workers.ReleaseStale(ctx); err != nil {
+		t.Fatalf("ReleaseStale: %v", err)
+	}
+	if _, err := a.workers.PruneStale(ctx, time.Hour); err != nil {
+		t.Fatalf("PruneStale: %v", err)
+	}
+
 	resp, payload = a.do(t, http.MethodGet, "/v1/workers", nil)
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("悬空指针下的列表 = %d (%s)，want 200", resp.StatusCode, payload)
@@ -769,8 +828,10 @@ func TestWorkersCurrentWorkItemIDDanglingTask(t *testing.T) {
 			continue
 		}
 		found = true
-		if worker.CurrentTaskID == nil {
-			t.Errorf("w_dangling current_task_id = nil，want 悬空行 id 仍在")
+		// 一轮 sweep 之后悬空指针必须被清掉：留着它就再也没人能把该行退休
+		// （PruneStaleWorkers 不删带指针的行）。
+		if worker.CurrentTaskID != nil {
+			t.Errorf("w_dangling current_task_id = %d，want nil（sweep 后悬空指针应被清掉）", *worker.CurrentTaskID)
 		}
 		if worker.CurrentWorkItemID != nil {
 			t.Errorf("w_dangling current_work_item_id = %q，want null", *worker.CurrentWorkItemID)
@@ -799,5 +860,290 @@ func TestWorkersCurrentWorkItemIDDanglingTask(t *testing.T) {
 		if got := string(item.CurrentWorkItemID); got != "null" {
 			t.Errorf("w_dangling raw current_work_item_id = %s, want null", got)
 		}
+	}
+}
+
+// TestWorkersProjectForceCloseReleasesHolder 覆盖 AC1/AC2/AC4 的 HTTP 面：
+// 项目 force 关闭批量取消持卡任务后，GET /v1/workers 里该节点的
+// current_task_id / current_lease_id 立刻为空；超过 worker_retention 再跑一轮 sweep，
+// 列表不再含该节点（旧实现在这里永久残留，issue #165 §1）。
+func TestWorkersProjectForceCloseReleasesHolder(t *testing.T) {
+	a := newAPIServer(t)
+	ctx := context.Background()
+	a.seedProduct(t, "APP")
+
+	_, payload := a.do(t, http.MethodPost, "/v1/projects", map[string]any{"product_id": "APP", "name": "关闭"})
+	project := decodeBody[v3ProjectResponse](t, payload)
+
+	resp, payload := a.do(t, http.MethodPost, "/v1/tasks", map[string]any{
+		"project_id": project.ProjectID, "task_id": "t_close", "kind": "dev", "title": "会被 force 取消的任务",
+	})
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("create task = %d (%s)", resp.StatusCode, payload)
+	}
+	resp, payload = a.do(t, http.MethodPost, "/v1/workers/heartbeat", map[string]any{
+		"worker_id": "w_close", "kinds": []string{"dev"},
+	})
+	if resp.StatusCode != http.StatusNoContent {
+		t.Fatalf("heartbeat = %d (%s)", resp.StatusCode, payload)
+	}
+	resp, payload = a.do(t, http.MethodPost, "/v1/tasks/claim", map[string]any{
+		"worker_id": "w_close", "kind": "dev",
+	})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("claim = %d (%s)", resp.StatusCode, payload)
+	}
+
+	// helper: GET /v1/workers 并按 worker_id 取一项。
+	workerOf := func(workerID string) (v3WorkerResponse, bool) {
+		t.Helper()
+		resp, payload := a.do(t, http.MethodGet, "/v1/workers", nil)
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("GET /v1/workers = %d (%s)", resp.StatusCode, payload)
+		}
+		for _, worker := range decodeBody[v3WorkerListResponse](t, payload).Items {
+			if worker.WorkerID == workerID {
+				return worker, true
+			}
+		}
+		return v3WorkerResponse{}, false
+	}
+
+	busy, found := workerOf("w_close")
+	if !found {
+		t.Fatalf("w_close 领卡后不在列表里")
+	}
+	if busy.State != enum.WorkerBusy || busy.CurrentTaskID == nil || busy.CurrentLeaseID == nil {
+		t.Fatalf("w_close 领卡后 = %+v，want busy 且带指针", busy)
+	}
+	if busy.CurrentWorkItemID == nil || *busy.CurrentWorkItemID != "t_close" {
+		t.Fatalf("w_close current_work_item_id = %v, want t_close", busy.CurrentWorkItemID)
+	}
+
+	resp, payload = a.do(t, http.MethodPost, "/v1/projects/close?id="+project.ProjectID+"&force=1", nil)
+	if resp.StatusCode != http.StatusNoContent {
+		t.Fatalf("force close = %d (%s)", resp.StatusCode, payload)
+	}
+
+	// AC1 / AC4：批量取消必须当场归还占用。
+	idle, found := workerOf("w_close")
+	if !found {
+		t.Fatalf("w_close 在 force 关闭后从列表消失（未过 retention，行应保留）")
+	}
+	if idle.State != enum.WorkerIdle {
+		t.Errorf("w_close state = %s, want idle", idle.State)
+	}
+	if idle.CurrentTaskID != nil {
+		t.Errorf("w_close current_task_id = %d, want nil", *idle.CurrentTaskID)
+	}
+	if idle.CurrentLeaseID != nil {
+		t.Errorf("w_close current_lease_id = %q, want nil", *idle.CurrentLeaseID)
+	}
+	if idle.CurrentWorkItemID != nil {
+		t.Errorf("w_close current_work_item_id = %q, want null", *idle.CurrentWorkItemID)
+	}
+
+	// AC2：超过 retention 后一轮 sweep，列表不再含该节点。
+	if _, err := a.store.Write().ExecContext(ctx,
+		`UPDATE workers SET last_seen = '2020-01-01T00:00:00.000Z' WHERE worker_id = 'w_close'`); err != nil {
+		t.Fatalf("age worker: %v", err)
+	}
+	if _, err := a.workers.ReleaseStale(ctx); err != nil {
+		t.Fatalf("ReleaseStale: %v", err)
+	}
+	pruned, err := a.workers.PruneStale(ctx, time.Hour)
+	if err != nil {
+		t.Fatalf("PruneStale: %v", err)
+	}
+	if pruned != 1 {
+		t.Errorf("pruned = %d, want 1", pruned)
+	}
+	if _, found := workerOf("w_close"); found {
+		t.Errorf("w_close 超过 retention 且 sweep 一轮后仍在列表里")
+	}
+}
+
+// TestProjectMaterialsList pins the project material view: materials are owned by
+// tasks, and the project view is derived by joining the project's tasks.
+func TestProjectMaterialsList(t *testing.T) {
+	a := newAPIServer(t)
+	a.seedProduct(t, "APP")
+
+	_, payload := a.do(t, http.MethodPost, "/v1/projects", map[string]any{
+		"product_id": "APP", "name": "p",
+	})
+	project := decodeBody[v3ProjectResponse](t, payload)
+
+	_, payload = a.do(t, http.MethodPost, "/v1/tasks", map[string]any{
+		"project_id": project.ProjectID, "kind": "requirement", "title": "需求",
+	})
+	task := decodeBody[v3TaskResponse](t, payload)
+
+	_, payload = a.do(t, http.MethodPost, "/v1/materials", map[string]any{
+		"kind": "requirement", "title": "需求", "body_md": "# 需求\n正文",
+	})
+	material := decodeBody[v3MaterialResponse](t, payload)
+
+	resp, payload := a.do(t, http.MethodPost, "/v1/tasks/attach", map[string]any{
+		"task_id": task.TaskID, "material_id": material.MaterialID, "role": "output",
+	})
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("attach = %d (%s)", resp.StatusCode, payload)
+	}
+
+	resp, payload = a.do(t, http.MethodGet, "/v1/projects/materials?id="+project.ProjectID, nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("list project materials = %d (%s)", resp.StatusCode, payload)
+	}
+	list := decodeBody[v3ProjectMaterialList](t, payload)
+	if len(list.Items) != 1 {
+		t.Fatalf("items = %+v, want 1", list.Items)
+	}
+	item := list.Items[0]
+	if item.MaterialID != material.MaterialID || item.Kind != "requirement" || item.Role != "output" {
+		t.Errorf("item = %+v, want material %s requirement/output", item, material.MaterialID)
+	}
+	if item.TaskID != task.TaskID {
+		t.Errorf("item task_id = %q, want the producing task %q", item.TaskID, task.TaskID)
+	}
+
+	resp, payload = a.do(t, http.MethodGet, "/v1/projects/materials?id="+project.ProjectID+"&role=input", nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("list by role = %d (%s)", resp.StatusCode, payload)
+	}
+	if got := decodeBody[v3ProjectMaterialList](t, payload); len(got.Items) != 0 {
+		t.Errorf("role=input items = %+v, want none", got.Items)
+	}
+}
+
+// TestProjectMaterialsPairBriefs pins the rework case: a rejected requirement
+// resubmitted as v2 must keep each brief attached to the version it explains,
+// so "the brief of the latest requirement" is unambiguous.
+func TestProjectMaterialsPairBriefs(t *testing.T) {
+	a := newAPIServer(t)
+	a.seedProduct(t, "APP")
+
+	_, payload := a.do(t, http.MethodPost, "/v1/projects", map[string]any{
+		"product_id": "APP", "name": "p",
+	})
+	project := decodeBody[v3ProjectResponse](t, payload)
+
+	_, payload = a.do(t, http.MethodPost, "/v1/tasks", map[string]any{
+		"project_id": project.ProjectID, "kind": "requirement", "title": "需求",
+	})
+	task := decodeBody[v3TaskResponse](t, payload)
+
+	createAndAttach := func(kind, title, body, source string) string {
+		t.Helper()
+		req := map[string]any{"kind": kind, "title": title, "body_md": body}
+		if source != "" {
+			req["source_material_id"] = source
+		}
+		_, payload := a.do(t, http.MethodPost, "/v1/materials", req)
+		material := decodeBody[v3MaterialResponse](t, payload)
+		resp, payload := a.do(t, http.MethodPost, "/v1/tasks/attach", map[string]any{
+			"task_id": task.TaskID, "material_id": material.MaterialID, "role": "output",
+		})
+		if resp.StatusCode != http.StatusCreated {
+			t.Fatalf("attach %s: %d (%s)", title, resp.StatusCode, payload)
+		}
+		return material.MaterialID
+	}
+
+	reqV1 := createAndAttach("requirement", "需求 v1", "# v1", "")
+	briefV1 := createAndAttach("context", "需求 v1 简报", "## 结论\nv1", reqV1)
+	reqV2 := createAndAttach("requirement", "需求 v2", "# v2", "")
+	briefV2 := createAndAttach("context", "需求 v2 简报", "## 结论\nv2", reqV2)
+
+	resp, payload := a.do(t, http.MethodGet, "/v1/projects/materials?id="+project.ProjectID, nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("list project materials = %d (%s)", resp.StatusCode, payload)
+	}
+	items := decodeBody[v3ProjectMaterialList](t, payload).Items
+	if len(items) != 4 {
+		t.Fatalf("items = %d, want 4 (%+v)", len(items), items)
+	}
+
+	pairs := map[string]string{}
+	for _, item := range items {
+		if item.TaskID != task.TaskID {
+			t.Errorf("item %s task_id = %q, want the producing task %q", item.MaterialID, item.TaskID, task.TaskID)
+		}
+		if item.Kind == "context" {
+			if item.SourceMaterialID == nil {
+				t.Fatalf("brief %s has no source", item.MaterialID)
+			}
+			pairs[*item.SourceMaterialID] = item.MaterialID
+		}
+	}
+	if pairs[reqV1] != briefV1 || pairs[reqV2] != briefV2 {
+		t.Errorf("pairs = %+v, want %s->%s and %s->%s", pairs, reqV1, briefV1, reqV2, briefV2)
+	}
+	if len(pairs) != 2 {
+		t.Errorf("distinct brief sources = %d, want 2", len(pairs))
+	}
+}
+
+// TestProjectMaterialsListTwoDevTasks pins the grouping precondition of the
+// project view: two dev cards of the same project each carry their own report,
+// so both rows come back and each one points at its own task. An implementation
+// that deduplicates by task or drops the task_id would break that grouping.
+func TestProjectMaterialsListTwoDevTasks(t *testing.T) {
+	a := newAPIServer(t)
+	a.seedProduct(t, "APP")
+
+	_, payload := a.do(t, http.MethodPost, "/v1/projects", map[string]any{
+		"product_id": "APP", "name": "p",
+	})
+	project := decodeBody[v3ProjectResponse](t, payload)
+
+	createDevTask := func(title string) string {
+		t.Helper()
+		_, payload := a.do(t, http.MethodPost, "/v1/tasks", map[string]any{
+			"project_id": project.ProjectID, "kind": "dev", "title": title,
+		})
+		return decodeBody[v3TaskResponse](t, payload).TaskID
+	}
+	attachReport := func(taskID, title string) string {
+		t.Helper()
+		_, payload := a.do(t, http.MethodPost, "/v1/materials", map[string]any{
+			"kind": "report", "title": title, "body_md": "# " + title,
+		})
+		material := decodeBody[v3MaterialResponse](t, payload)
+		resp, payload := a.do(t, http.MethodPost, "/v1/tasks/attach", map[string]any{
+			"task_id": taskID, "material_id": material.MaterialID, "role": "output",
+		})
+		if resp.StatusCode != http.StatusCreated {
+			t.Fatalf("attach %s: %d (%s)", title, resp.StatusCode, payload)
+		}
+		return material.MaterialID
+	}
+
+	taskA := createDevTask("卡片 A")
+	reportA := attachReport(taskA, "A 报告")
+	taskB := createDevTask("卡片 B")
+	reportB := attachReport(taskB, "B 报告")
+
+	resp, payload := a.do(t, http.MethodGet, "/v1/projects/materials?id="+project.ProjectID, nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("list project materials = %d (%s)", resp.StatusCode, payload)
+	}
+	items := decodeBody[v3ProjectMaterialList](t, payload).Items
+	if len(items) != 2 {
+		t.Fatalf("items = %d, want 2 (%+v)", len(items), items)
+	}
+
+	byTask := map[string]string{}
+	for _, item := range items {
+		if item.TaskID == "" {
+			t.Fatalf("item %s has no task_id", item.MaterialID)
+		}
+		byTask[item.TaskID] = item.MaterialID
+	}
+	if len(byTask) != 2 {
+		t.Fatalf("distinct task_ids = %d, want 2 (%+v)", len(byTask), items)
+	}
+	if byTask[taskA] != reportA || byTask[taskB] != reportB {
+		t.Errorf("mapping = %+v, want %s->%s and %s->%s", byTask, taskA, reportA, taskB, reportB)
 	}
 }

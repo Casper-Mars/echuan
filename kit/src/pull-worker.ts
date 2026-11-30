@@ -3,7 +3,8 @@
  *
  * 与 v2 的 worker.ts 的区别：v2 等心跳回包里的 `commands.dispatch`；V3 的
  * `/v1/workers/heartbeat` 只登记 worker，任务队列走 `/v1/tasks/claim`。本文件
- * 因此不再解析 dispatch 指令，而是按 `worker.kinds` 逐个 kind 领卡。
+ * 因此不再解析 dispatch 指令，而是按 `worker.kinds` 逐个环节 name 领卡。
+ * 环节词汇属于平台（`GET /v1/flow`）：本文件不校验名字，配了什么就领什么。
  *
  * 一个 worker 同时只持一张卡：拿到即写 inflight，报告成功（工具层回调
  * `notifyReported`）或租约过期后清空，下一轮才继续领。
@@ -13,11 +14,14 @@ import type { Agent } from '@deepseek-ai/dsh-agent'
 import { createUserMessage } from '@deepseek-ai/dsh-llm/message'
 import type { ResolvedConfig } from './config.js'
 import type { V3Task, V3TaskKind } from './v3-types.js'
+import { renderDispatchFacts } from './dispatch-format.js'
+import {
+  DEFAULT_HEARTBEAT_INTERVAL_MS,
+  FIRST_HEARTBEAT_DELAY_MS,
+  WORKER_PLUGIN_SOURCE_KIND,
+} from './worker-shared.js'
 
 const TAG = '[dsh-echuan]'
-const WORKER_PLUGIN_SOURCE_KIND = 'plugin:echuan'
-const FIRST_DELAY_MS = 5_000
-const DEFAULT_INTERVAL_MS = 15_000
 
 export interface PullWorkerLogger {
   info(message: string): void
@@ -89,60 +93,42 @@ function defaultDeliver(agent: Agent, text: string): void {
 
 export function renderPullDispatch(envelope: PullClaimEnvelope): string {
   const { task, project, product } = envelope
-  const lines = [
-    '【驿传派单】',
-    '',
-    `任务编号：${task.task_id}`,
-    `类型：${task.kind}`,
-    `标题：${task.title}`,
-    `项目：${project.project_id}（${project.name}）`,
-    `产品：${product.name}（${product.product_id}）`,
-    `仓库：${product.git_url}`,
-    `状态：${task.status}，尝试 ${task.attempt}/${task.max_attempts}`,
-    `租约：lease_id=${task.lease_id ?? ''}，到期 ${task.lease_until ?? ''}`,
-    ...(task.reason ? ['', `【返工原因】${task.reason}`] : []),
-    '',
-    '项目背景：',
-    project.context_md.trim() === '' ? '- 无' : project.context_md,
-    '',
-    '任务描述：',
-    task.description_md.trim() === '' ? '- 无' : task.description_md,
-    '',
-    '任务上下文：',
-    task.context_md.trim() === '' ? '- 无' : task.context_md,
-  ]
-
-  lines.push('', '上游产出：')
-  if (envelope.upstream.length === 0) lines.push('- 无')
-  else {
-    for (const item of envelope.upstream) {
-      lines.push(`- task_id=${item.task_id} material_id=${item.material_id ?? '（无）'}${item.title ? ` title=${item.title}` : ''}`)
-    }
-  }
-
-  lines.push('', '输入附件：')
-  if (envelope.inputs.length === 0) lines.push('- 无')
-  else {
-    for (const input of envelope.inputs) {
-      lines.push(`- material_id=${input.material_id} kind=${input.kind} role=${input.role} title=${input.title}`)
-    }
-  }
-
-  lines.push(
-    '',
-    '交付：用 echuan_task_report(task_id, lease_id, summary_md=...) 交报告；',
-    `本任务 lease_id=${task.lease_id ?? ''}。`,
-    envelope.has_downstream_dev
-      ? '本任务之后还有 dev 任务：只建任务 PR，不要开项目收尾 PR。'
-      : '本任务是该项目最后一条 dev：交付时建 feature→默认分支的收尾 PR，交人工合并。',
-  )
-  return lines.join('\n')
+  return renderDispatchFacts({
+    workId: task.task_id,
+    kind: task.kind,
+    title: task.title,
+    projectId: project.project_id,
+    projectName: project.name,
+    productId: product.product_id,
+    productName: product.name,
+    gitUrl: product.git_url,
+    status: task.status,
+    attempt: task.attempt,
+    maxAttempts: task.max_attempts,
+    priority: task.priority,
+    leaseId: task.lease_id,
+    leaseUntil: task.lease_until,
+    reason: task.reason,
+    descriptionMd: task.description_md,
+    contextMd: task.context_md,
+    upstream: envelope.upstream.map(item => ({
+      taskId: item.task_id,
+      materialId: item.material_id,
+      title: item.title,
+    })),
+    inputs: envelope.inputs.map(input => ({
+      materialId: input.material_id,
+      kind: input.kind,
+      role: input.role,
+      title: input.title,
+    })),
+  })
 }
 
 export function createPullWorkerLoop(options: PullWorkerOptions): PullWorkerLoop {
   const { config, client, logger } = options
   const deliver = options.deliver ?? defaultDeliver
-  const interval = options.intervalMs ?? DEFAULT_INTERVAL_MS
+  const interval = options.intervalMs ?? DEFAULT_HEARTBEAT_INTERVAL_MS
   const schedule = options.schedule ?? ((fn, ms) => setTimeout(fn, ms))
   const cancel = options.cancel ?? ((handle) => clearTimeout(handle as ReturnType<typeof setTimeout>))
 
@@ -246,7 +232,7 @@ export function createPullWorkerLoop(options: PullWorkerOptions): PullWorkerLoop
     start() {
       if (started || disposed) return
       started = true
-      arm(FIRST_DELAY_MS)
+      arm(FIRST_HEARTBEAT_DELAY_MS)
     },
     dispose(reason?: string) {
       if (disposed) return

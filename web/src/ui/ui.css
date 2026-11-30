@@ -64,7 +64,13 @@
   background-color: currentColor;
 }
 
+/* 徽标单行：显示名不再固定两个字（来自流程配置的 label，最长可能十几个汉字）。
+   宽度按 8em 封顶（= 8 个汉字，见 design/components.md §ui/KindBadge「长 label」），超出走省略号；
+   完整文案在组件上以 title 提供。上限按「12 字 label 不把卡片元信息行挤到第二行」实测取值，
+   避免长 label 把卡片高度撑高（看板列宽 280 下，元信息行剩余预算 ≈ 130px）。 */
 .ui-kind-badge.ui-kind-badge {
+  max-width: 8em;
+  overflow: hidden;
   text-transform: none;
   letter-spacing: var(--text-caption-letter-spacing);
 }
@@ -164,18 +170,25 @@
   box-shadow: var(--shadow-e2);
 }
 
-.ui-task-card__hit {
+/* 双类名（特异性 0,2,0）不是冗余：命中区是 Mantine `UnstyledButton`，其根类 `.m_87cf2631{padding:0}`
+   同为 0,1,0 且打包后源序更靠后，单类名写法会被它压掉、内距实际为 0（issue #122 根因 A）。
+   仓内既有同类约定见 `.ui-chip.ui-chip` / `.ui-skeleton-card.ui-skeleton-card`。改回单类名前先看这条注释。 */
+.ui-task-card__hit.ui-task-card__hit {
   display: flex;
   flex-direction: column;
   gap: var(--space-2);
   width: 100%;
+  /* 契约（design/components.md §ui/TaskCard「几何」）：内距 space.3 四边一致；
+     3px 状态条落在内距之内，文本起点 = space.3，不再额外加状态条宽度。 */
   padding: var(--space-3);
-  padding-inline-start: calc(var(--space-3) + var(--ui-status-bar));
   color: var(--text-primary);
 }
 
-/* 焦点环包裹整卡（向内收，避免被 overflow 裁掉） */
-.ui-task-card__hit:focus-visible {
+/* 焦点环包裹整卡（向内收，避免被 overflow 裁掉）。
+   同样必须双类名：Mantine 的 `.mantine-focus-auto:focus-visible`（0,2,0）源序更靠后，
+   单类名写法下它带着 `outline-offset: 正向` 胜出，焦点环被卡片 `overflow: hidden` 整个裁掉、
+   键盘用户看不到焦点（issue #122 AC6 实测：Tab 后该区域像素 0 变化）。 */
+.ui-task-card__hit.ui-task-card__hit:focus-visible {
   outline: var(--ui-focus-outline-width) solid var(--focus-ring);
   outline-offset: calc(var(--ui-focus-outline-offset) * -1);
 }
@@ -185,6 +198,9 @@
   -webkit-line-clamp: 3;
   -webkit-box-orient: vertical;
   overflow: hidden;
+  /* 不可断的长串（URL / token / 长标识）按字符断行：否则 `overflow: hidden` 会静默把横向溢出裁掉，
+     表现为「字缺了一些」（issue #122 根因 B）。中文按字、西文按词换行不受影响。 */
+  overflow-wrap: anywhere;
   font-size: var(--text-body-size);
   font-weight: var(--text-body-strong-weight);
   line-height: var(--text-body-line-height);
@@ -197,6 +213,12 @@
   gap: var(--space-2);
   color: var(--text-muted);
   font-size: var(--text-caption-size);
+}
+
+/* 元信息整项换行、单项不压缩：Mantine Badge 默认 `flex-shrink: 1`，窄列下会被压到省略
+   （同类前车：issue #89 A1 的 mono 文本被压没）。 */
+.ui-task-card__meta > * {
+  flex: 0 0 auto;
 }
 
 .ui-task-card__num,
@@ -584,11 +606,91 @@
   gap: var(--space-3);
 }
 
+/* ===== ContentModal（内容型整页浮层，附件预览 ≥1024） ====================
+ *
+ * 几何口径（design/components.md §ui/ContentModal / docs/tech §5.2）：
+ *   80vw × 80vh，水平垂直都居中于视口（1440×900 → 1152×720，上下左右余量对称）。
+ *   Mantine 的 content 默认 `flex: 0 0 var(--modal-size)`（440px）+ `overflow-y: auto` +
+ *   `max-height: calc(100dvh - yOffset*2)`，这里必须整组覆盖，否则宽度退回模态框默认尺寸。
+ * 选择器用 `.ui-content-modal .ui-content-modal__content`（两个类）压过 Mantine 的单类规则，
+ * 不写 !important，也不依赖 `.mantine-*` / `.m_*` 内部类名。
+ * 描边走 inset box-shadow 而不是 border：`data-preview-surface="overlay"` 挂在 content 上，
+ * 内容盒（clientWidth / clientHeight）必须正好是 1152×720，边框会各吃掉 1px。
+ */
+.ui-content-modal .ui-content-modal__content {
+  display: flex;
+  flex: 0 0 auto;
+  flex-direction: column;
+  width: 80vw;
+  max-width: 80vw;
+  height: 80vh;
+  max-height: 80vh;
+  overflow: hidden;
+  border-radius: var(--radius-16);
+  background-color: var(--surface-canvas);
+  box-shadow:
+    inset 0 0 0 var(--border-width) var(--border-default),
+    var(--shadow-e3);
+}
+
+.ui-content-modal .ui-content-modal__header {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: var(--space-4);
+  min-width: 0;
+  padding: var(--space-4) var(--space-5);
+  border-block-end: var(--border-width) solid var(--border-subtle);
+  background-color: var(--surface-raised);
+}
+
+.ui-content-modal .ui-content-modal__title {
+  min-width: 0;
+  overflow: hidden;
+  font-size: var(--text-h3-size);
+  font-weight: var(--text-h3-weight);
+}
+
+.ui-content-modal .ui-content-modal__close {
+  flex: 0 0 auto;
+  color: var(--text-muted);
+}
+
+.ui-content-modal .ui-content-modal__close:hover {
+  color: var(--text-primary);
+  background-color: var(--surface-overlay);
+}
+
+/* 正文槽 padding:0 + 自管滚动（两栏里左列表与右正文各自滚动，浮层本身不滚） */
+.ui-content-modal .ui-content-modal__body {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-height: 0;
+  padding: 0;
+  overflow: hidden;
+}
+
+.ui-content-modal__footer {
+  flex: 0 0 auto;
+  padding: var(--space-4) var(--space-5);
+  border-block-start: var(--border-width) solid var(--border-subtle);
+  background-color: var(--surface-raised);
+}
+
 .ui-detail-sheet__layout {
   display: flex;
   flex-direction: column;
   height: 100%;
   min-height: 0;
+}
+
+/* 让位（design/components.md §ui/DetailSheet「concealed」）：
+ * ≥1024 的附件预览由 ui/ContentModal 接管时，抽屉整棵隐去——面板与遮罩都不进画面，
+ * 底图直接是看板 / 项目整页。visibility（而不是 display:none）保留布局盒与滚动槽的 scrollTop，
+ * 同时把这个 dialog 移出 tab 序与无障碍树（关闭回详情时滚动位置天然差 0）。 */
+.ui-detail-sheet[data-concealed='true'] {
+  visibility: hidden;
 }
 
 .ui-detail-sheet__body {
@@ -604,6 +706,14 @@
   padding: var(--space-4) var(--space-5);
   border-block-start: var(--border-width) solid var(--border-subtle);
   background-color: var(--surface-raised);
+}
+
+/* 抽屉头部标题可收缩（issue #128 AC10）：Mantine 的 title 是 flex 项且 min-width:auto，
+ * 标题取 min-content 宽度时不收缩，长标题（预览态「角色徽标 + 附件标题」尤其长）会把关闭键
+ * 顶出视口（390×844 实测关闭键 rect.x=478 > 390）。这里让出收缩权，标题内部自己省略。 */
+.ui-detail-sheet .mantine-Drawer-title {
+  min-width: 0;
+  overflow: hidden;
 }
 
 /* 关闭键配色（T6 返工）：Mantine CloseButton 的前景色在暗色头像上与头部底色同值

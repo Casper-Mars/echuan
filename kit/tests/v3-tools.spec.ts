@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
-import { createAllEchuanTools } from '../src/tools/index.js'
+import { READ_TOOL_NAMES, createAllEchuanTools } from '../src/tools/index.js'
+import { EchuanApiError, EchuanClientError, EchuanNetworkError } from '../src/errors.js'
 import type { EchuanToolOptions, WorkerIdentity } from '../src/tools/write.js'
 import { renderTextValue } from '../src/tools/render.js'
 import type { V3Project, V3Task } from '../src/v3-types.js'
@@ -23,6 +24,15 @@ function ok<T>(data: T) {
   return { kind: 'ok' as const, status: 200, data }
 }
 
+/** 递归检查是否出现值为 `undefined` 的键（dsh 会把这种结果判成非无损 JSON）。 */
+function hasUndefinedKey(value: unknown): boolean {
+  if (Array.isArray(value)) return value.some(hasUndefinedKey)
+  if (value !== null && typeof value === 'object') {
+    return Object.entries(value).some(([, item]) => item === undefined || hasUndefinedKey(item))
+  }
+  return false
+}
+
 function buildOptions(client: Record<string, any>, identity: WorkerIdentity = { workerId: 'w_1' }) {
   const options = { client: client as any, identity } as EchuanToolOptions
   const tools = createAllEchuanTools(options)
@@ -30,9 +40,9 @@ function buildOptions(client: Record<string, any>, identity: WorkerIdentity = { 
 }
 
 describe('V3 工具清单', () => {
-  it('恰好 18 个：10 写 + 8 读，旧 work_* 全部消失', () => {
+  it('恰好 19 个：10 写 + 9 读，旧 work_* 全部消失', () => {
     const { tools } = buildOptions({})
-    expect(tools).toHaveLength(18)
+    expect(tools).toHaveLength(19)
     expect(tools.filter(tool => tool.name.startsWith('echuan_task_'))).toHaveLength(8)
     expect(tools.some(tool => tool.name.startsWith('echuan_work_'))).toBe(false)
     expect(tools.some(tool => tool.name === 'echuan_spec_create')).toBe(false)
@@ -86,6 +96,21 @@ describe('V3 写工具', () => {
     expect(result).toMatchObject({ kind: 'reported' })
   })
 
+  it('task_report 的返回值是无损 JSON：不含 undefined 键（dsh 会做 JSON 快照）', async () => {
+    // 回归：没带简报时曾返回 `brief_error: undefined`，dsh 侧快照判非无损，
+    // 整次调用被报成 invalid output（value is not lossless JSON），而交付其实已经成功。
+    const reportV3Task = vi.fn().mockResolvedValue(ok({ ...task, status: 'in_review' }))
+    const { byName } = buildOptions({ reportV3Task, createV3Material: vi.fn(), getV3Task: vi.fn() })
+
+    const result = await byName.get('echuan_task_report')!.execute(
+      { task_id: 't_1', lease_id: 'l_1', material_id: 'm_1' } as any,
+      {} as any,
+    )
+
+    expect(hasUndefinedKey(result)).toBe(false)
+    expect(JSON.parse(JSON.stringify(result))).toStrictEqual(result)
+  })
+
   it('task_report 传 summary_md 时先建 material，再上报', async () => {
     const getV3Task = vi.fn().mockResolvedValue(ok(task))
     const createV3Material = vi.fn().mockResolvedValue(
@@ -104,6 +129,57 @@ describe('V3 写工具', () => {
       body_md: '## 改了什么',
     })
     expect(reportV3Task).toHaveBeenCalledWith({ task_id: 't_1', lease_id: 'l_1', material_id: 'm_new' })
+  })
+
+  it('task_report 带 brief_md 时创建 context 资料并挂到项目', async () => {
+    const getV3Task = vi.fn().mockResolvedValue(ok(task))
+    const createV3Material = vi.fn()
+      .mockResolvedValueOnce(ok({ material_id: 'm_out', kind: 'report', version: 1, title: '实现接口' }))
+      .mockResolvedValueOnce(ok({ material_id: 'm_brief', kind: 'context', version: 1, title: '实现接口 · 决策简报' }))
+    const reportV3Task = vi.fn().mockResolvedValue(ok({ ...task, status: 'in_review' }))
+    const attachV3 = vi.fn().mockResolvedValue(
+      ok({ id: 1, material_id: 2, role: 'input', sort_no: 0, create_time: 't' }),
+    )
+    const { byName } = buildOptions({ getV3Task, createV3Material, reportV3Task, attachV3 })
+
+    const result = await byName.get('echuan_task_report')!.execute(
+      { task_id: 't_1', lease_id: 'l_1', summary_md: '# 交付', brief_md: '## 结论\n做。' } as any,
+      {} as any,
+    )
+
+    expect(createV3Material).toHaveBeenNthCalledWith(2, {
+      kind: 'context',
+      title: '实现接口 · 决策简报',
+      body_md: '## 结论\n做。',
+      source_material_id: 'm_out',
+    })
+    expect(attachV3).toHaveBeenCalledWith({
+      task_id: 't_1',
+      material_id: 'm_brief',
+      role: 'output',
+    })
+    expect(result).toMatchObject({ kind: 'reported', brief_material_id: 'm_brief' })
+    expect(String((result as any).text)).toContain('m_brief')
+  })
+
+  it('简报提交失败不回滚交付，只在回显里报错', async () => {
+    const getV3Task = vi.fn().mockResolvedValue(ok(task))
+    const createV3Material = vi.fn()
+      .mockResolvedValueOnce(ok({ material_id: 'm_out', kind: 'report', version: 1, title: '实现接口' }))
+      .mockRejectedValueOnce(new Error('registry down'))
+    const reportV3Task = vi.fn().mockResolvedValue(ok({ ...task, status: 'in_review' }))
+    const attachV3 = vi.fn()
+    const { byName } = buildOptions({ getV3Task, createV3Material, reportV3Task, attachV3 })
+
+    const result = await byName.get('echuan_task_report')!.execute(
+      { task_id: 't_1', lease_id: 'l_1', summary_md: '# 交付', brief_md: '## 结论\n做。' } as any,
+      {} as any,
+    )
+
+    expect(reportV3Task).toHaveBeenCalled()
+    expect(attachV3).not.toHaveBeenCalled()
+    expect(result).toMatchObject({ kind: 'reported', brief_error: 'registry down' })
+    expect(String((result as any).text)).toContain('registry down')
   })
 
   it('task_attach 校验 role 并调用 attach', async () => {
@@ -252,6 +328,32 @@ describe('V3 读工具：成功即非空中文文本', () => {
     expect(emptyText).toContain('当前没有项目')
   })
 
+  it('project_list schema 暴露 product_id，描述写明倒序与「更早一页」语义', () => {
+    const { byName } = buildOptions({})
+    const tool = byName.get('echuan_project_list')!
+
+    const parameters = tool.parameters as { properties?: Record<string, { type?: string }> }
+    expect(Object.keys(parameters.properties ?? {})).toEqual(
+      expect.arrayContaining(['product_id', 'status', 'after_id', 'limit']),
+    )
+    expect(parameters.properties?.product_id?.type).toBe('string')
+
+    expect(tool.description).toContain('倒序')
+    expect(tool.description).toContain('更早一页')
+    expect(tool.description).toContain('product_id')
+  })
+
+  it('project_list 把 product_id 透传给 listV3Projects（不传时不带该参数）', async () => {
+    const listV3Projects = vi.fn().mockResolvedValue(ok({ items: [project] }))
+    const { byName } = buildOptions({ listV3Projects })
+
+    await runAndRender(byName, 'echuan_project_list', { product_id: 'echuan' })
+    expect(listV3Projects.mock.calls[0]![0]).toMatchObject({ product_id: 'echuan' })
+
+    await runAndRender(byName, 'echuan_project_list')
+    expect(listV3Projects.mock.calls[1]![0]).not.toHaveProperty('product_id')
+  })
+
   it('task_list 渲染任务编号 / 状态，空集有提示', async () => {
     const listV3Tasks = vi
       .fn()
@@ -320,6 +422,154 @@ describe('V3 读工具：成功即非空中文文本', () => {
     const { text } = await runAndRender(byName, 'echuan_material_get', { id: 'm_1' })
     expect(text).toContain('资料 m_1')
     expect(text).toContain('已修复渲染')
+  })
+})
+
+
+/**
+ * `GET /v1/flow` 的回包（照平台真实投影抄，冗余字段是**故意**留的：
+ * 渲染必须只取 id / name / 阶段描述，其余一律不出现）。
+ */
+const flow = {
+  default: false,
+  source: '/etc/echuan/echuan.yaml',
+  fingerprint: 'a1b2c3d4e5f6',
+  stages: [
+    {
+      id: 1,
+      name: 'requirement',
+      label: '需求',
+      description: '把需求写成验收标准',
+      material: 'requirement',
+      open_cards: 'single',
+      closing: true,
+      title: '需求',
+      task: '写需求：{上游卡号}',
+      derive: { mode: 'single', to: 'design', source: '', format: '', items: [] },
+    },
+    {
+      id: 2,
+      name: 'design',
+      label: '方案',
+      description: '',
+      material: 'design',
+      open_cards: 'single',
+      closing: true,
+      title: '方案',
+      task: '',
+      derive: { mode: 'single', to: 'breakdown', source: '', format: '', items: [] },
+    },
+    {
+      id: 3,
+      name: 'breakdown',
+      label: '拆分',
+      description: '把方案拆成可并行的小卡',
+      material: 'plan',
+      open_cards: 'single',
+      closing: false,
+      title: '拆分',
+      task: '',
+      derive: { mode: 'list', to: 'dev', source: 'output', format: 'md', items: [] },
+    },
+  ],
+}
+
+describe('echuan_stage_list：只读环节清单（1 行表头 + 每条 1 行）', () => {
+  it('每条只渲染 id / name / 阶段描述，label / derive / fingerprint 等一律不出现', async () => {
+    const getV3Flow = vi.fn().mockResolvedValue(ok(flow))
+    const { byName } = buildOptions({ getV3Flow })
+
+    const { value, text } = await runAndRender(byName, 'echuan_stage_list')
+
+    // 无入参：一次调用、零参。
+    expect(getV3Flow).toHaveBeenCalledTimes(1)
+    expect(getV3Flow.mock.calls[0]).toEqual([])
+    expect(value).toMatchObject({ text: expect.any(String) })
+    expect(text.split('\n')).toEqual([
+      '环节清单（共 3 个）',
+      '[1] requirement：把需求写成验收标准',
+      '[2] design',
+      '[3] breakdown：把方案拆成可并行的小卡',
+    ])
+    for (const field of ['label', 'material', 'derive', 'fingerprint', 'source', 'open_cards']) {
+      expect(text, `渲染结果里出现了不该有的字段名：${field}`).not.toContain(field)
+    }
+  })
+
+  it('阶段描述为空（"" 或纯空白）→ 该行只有 id 与 name，没有孤立冒号', async () => {
+    for (const description of ['', '   ']) {
+      const getV3Flow = vi.fn().mockResolvedValue(ok({
+        stages: [{ id: 2, name: 'design', label: '方案', description }],
+      }))
+      const { byName } = buildOptions({ getV3Flow })
+
+      const { text } = await runAndRender(byName, 'echuan_stage_list')
+      expect(text.split('\n')).toEqual(['环节清单（共 1 个）', '[2] design'])
+      expect(text).not.toContain('：')
+    }
+  })
+
+  it('后端没配 flow（回包 default: true，4 条内置环节）照渲染，不是空集', async () => {
+    const getV3Flow = vi.fn().mockResolvedValue(ok({
+      default: true,
+      source: '<builtin>',
+      fingerprint: 'ffffffffffff',
+      stages: [
+        { id: 1, name: 'requirement', label: '需求', description: '把需求写成验收标准' },
+        { id: 2, name: 'design', label: '方案', description: '把需求变成技术方案' },
+        { id: 3, name: 'breakdown', label: '拆分', description: '把方案拆成可并行的小卡' },
+        { id: 4, name: 'dev', label: '开发', description: '按卡实现并交付' },
+      ],
+    }))
+    const { byName } = buildOptions({ getV3Flow })
+
+    const { text } = await runAndRender(byName, 'echuan_stage_list')
+    const lines = text.split('\n')
+
+    expect(lines).toHaveLength(5)
+    expect(lines[0]).toBe('环节清单（共 4 个）')
+    expect(text).toContain('[4] dev：按卡实现并交付')
+    // 运维字段（source / fingerprint）不进模型视野。
+    expect(text).not.toContain('<builtin>')
+    expect(text).not.toContain('ffffffffffff')
+  })
+
+  it('回包 stages 为空数组时只给表头（共 0 个），不是报错也不是空串', async () => {
+    const getV3Flow = vi.fn().mockResolvedValue(ok({ stages: [] }))
+    const { byName } = buildOptions({ getV3Flow })
+
+    const { text } = await runAndRender(byName, 'echuan_stage_list')
+    expect(text).toBe('环节清单（共 0 个）')
+  })
+
+  it('平台 500 / 网络错误 / 非 JSON 都抛错，不回落成空清单', async () => {
+    const failures = [
+      new EchuanApiError({
+        code: 'internal',
+        status: 500,
+        message: '平台返回 500：内部错误。',
+        platformMessage: 'internal error',
+        hint: '下一步：稍后重试。',
+        details: [],
+      }),
+      new EchuanNetworkError(12),
+      new EchuanClientError('invalid_response', '平台返回 200，但响应体不是合法 JSON（无 requestId）。'),
+    ]
+
+    for (const failure of failures) {
+      const { byName } = buildOptions({ getV3Flow: vi.fn().mockRejectedValue(failure) })
+      const tool = byName.get('echuan_stage_list')!
+      await expect(tool.execute({} as any, {} as any)).rejects.toThrow(failure.message)
+    }
+  })
+
+  it('无入参、在 READ_TOOL_NAMES 里，描述写明只给三字段', () => {
+    const { byName } = buildOptions({})
+    const tool = byName.get('echuan_stage_list')!
+
+    expect(Object.keys((tool.parameters as any).properties ?? {})).toEqual([])
+    expect(tool.description).toContain('id / name / 阶段描述')
+    expect(READ_TOOL_NAMES).toContain('echuan_stage_list')
   })
 })
 
@@ -479,7 +729,7 @@ describe('V3 渲染兜底：任何情况都不返回空串', () => {
     expect(text).toContain('t_1')
   })
 
-  it('18 个工具的 render 对空/异常规范值都不返回空串', () => {
+  it('19 个工具的 render 对空/异常规范值都不返回空串', () => {
     const { tools } = buildOptions({})
     const values: unknown[] = [undefined, null, {}, { items: [] }, '']
     for (const tool of tools) {
@@ -492,5 +742,123 @@ describe('V3 渲染兜底：任何情况都不返回空串', () => {
         expect(text, `工具 ${tool.name} 对 ${JSON.stringify(value)} 渲染成空串`).not.toBe('')
       }
     }
+  })
+})
+
+
+describe('环节 name：词汇由平台裁决（0.7.0，ADR-0003 D7″）', () => {
+  it('task_claim 接受平台流程里新增的环节 name，不再有本地白名单', async () => {
+    const safetyTask: V3Task = {
+      ...task,
+      kind: '安全评审',
+      kind_id: 5,
+      kind_label: '安全评审',
+      material_kind: 'report',
+    }
+    const claimV3Task = vi.fn().mockResolvedValue(ok(safetyTask))
+    const { byName } = buildOptions({ claimV3Task })
+
+    const claimed = await byName.get('echuan_task_claim')!.execute({ kind: '  安全评审  ' } as any, {} as any)
+
+    // trim 后原样交给平台：平台按配置把 name 映射成 id，kit 不做词表比对。
+    expect(claimV3Task).toHaveBeenCalledWith({ worker_id: 'w_1', kind: '安全评审' })
+    expect(claimed).toMatchObject({ kind: 'claimed', task: { task_id: 't_1', kind: '安全评审' } })
+  })
+
+  it('task_claim 对不认识的 name 不本地拦截：请求照发，平台 400 的可用清单透传', async () => {
+    const claimV3Task = vi.fn().mockRejectedValue(
+      new Error('[invalid_argument] kind "deploy" 不是流程配置里的环节（可用环节: requirement(需求), dev(开发)）'),
+    )
+    const { byName } = buildOptions({ claimV3Task })
+
+    await expect(
+      byName.get('echuan_task_claim')!.execute({ kind: 'deploy' } as any, {} as any),
+    ).rejects.toThrow(/可用环节/)
+    expect(claimV3Task).toHaveBeenCalledWith({ worker_id: 'w_1', kind: 'deploy' })
+  })
+
+  it('task_claim 只拦形态：空 name 与超 32 字符在本地拒绝，零请求', async () => {
+    const claimV3Task = vi.fn()
+    const { byName } = buildOptions({ claimV3Task })
+
+    await expect(
+      byName.get('echuan_task_claim')!.execute({ kind: '   ' } as any, {} as any),
+    ).rejects.toThrow(/kind 不能为空/)
+    await expect(
+      byName.get('echuan_task_claim')!.execute({ kind: 'a'.repeat(33) } as any, {} as any),
+    ).rejects.toThrow(/32/)
+    expect(claimV3Task).not.toHaveBeenCalled()
+  })
+
+  it('32 个字符的 name 放行，按码点计数（中文也算 1 个）', async () => {
+    const name = '安'.repeat(32)
+    const claimV3Task = vi.fn().mockResolvedValue(ok({ ...task, kind: name }))
+    const { byName } = buildOptions({ claimV3Task })
+
+    await byName.get('echuan_task_claim')!.execute({ kind: name } as any, {} as any)
+    expect(claimV3Task).toHaveBeenCalledWith({ worker_id: 'w_1', kind: name })
+  })
+
+  it('task_create / task_list 的 kind 走同一套放宽规则', async () => {
+    const createV3Task = vi.fn().mockResolvedValue(ok({ ...task, kind: 'safety_review' }))
+    const listV3Tasks = vi.fn().mockResolvedValue(ok({ items: [] }))
+    const { byName } = buildOptions({ createV3Task, listV3Tasks })
+
+    await byName.get('echuan_task_create')!.execute(
+      { project_id: 'APP-1', kind: 'safety_review', title: '安全评审' } as any,
+      {} as any,
+    )
+    expect(createV3Task).toHaveBeenCalledWith(expect.objectContaining({ kind: 'safety_review' }))
+
+    await byName.get('echuan_task_list')!.execute({ kind: 'safety_review' } as any, {} as any)
+    expect(listV3Tasks).toHaveBeenCalledWith(expect.objectContaining({ kind: 'safety_review' }))
+  })
+})
+
+describe('上报素材类别取平台 material_kind，不按 kind 本地猜（0.7.0，ADR-0003 D7″）', () => {
+  /** 跑一次 task_report(summary_md)，返回它建 material 时用的 kind。 */
+  async function materialKindOf(taskDTO: V3Task): Promise<string> {
+    const getV3Task = vi.fn().mockResolvedValue(ok(taskDTO))
+    const createV3Material = vi.fn().mockResolvedValue(
+      ok({ material_id: 'm_new', kind: 'x', version: 1, title: '交付' }),
+    )
+    const reportV3Task = vi.fn().mockResolvedValue(ok({ ...taskDTO, status: 'in_review' }))
+    const { byName } = buildOptions({ getV3Task, createV3Material, reportV3Task })
+
+    await byName.get('echuan_task_report')!.execute(
+      { task_id: 't_1', lease_id: 'l_1', summary_md: '交付正文' } as any,
+      {} as any,
+    )
+    expect(reportV3Task).toHaveBeenCalled()
+    return createV3Material.mock.calls[0]![0].kind as string
+  }
+
+  it('环节声明 material: plan → 上报 plan（不再按 kind 猜）', async () => {
+    expect(await materialKindOf({ ...task, kind: 'review', material_kind: 'plan' })).toBe('plan')
+  })
+
+  it('material: report 的环节与改造前一致（0.6.10 的 dev 也落 report）', async () => {
+    expect(await materialKindOf({ ...task, kind: 'dev', material_kind: 'report' })).toBe('report')
+  })
+
+  it('内置三个资料环节与改造前的本地映射逐一相同', async () => {
+    expect(await materialKindOf({ ...task, kind: 'requirement', material_kind: 'requirement' }))
+      .toBe('requirement')
+    expect(await materialKindOf({ ...task, kind: 'design', material_kind: 'design' })).toBe('design')
+    expect(await materialKindOf({ ...task, kind: 'breakdown', material_kind: 'plan' })).toBe('plan')
+  })
+
+  it('旧平台不带 material_kind（回滚期）→ 回落 report', async () => {
+    expect(await materialKindOf({ ...task, kind: 'dev' })).toBe('report')
+  })
+
+  it('历史卡的环节已从配置删掉（material_kind 空串）→ 回落 report', async () => {
+    expect(await materialKindOf({
+      ...task,
+      kind: 'kind(9)',
+      kind_id: 9,
+      kind_label: 'kind(9)',
+      material_kind: '',
+    })).toBe('report')
   })
 })

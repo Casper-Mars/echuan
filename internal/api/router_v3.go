@@ -33,6 +33,7 @@ var routeSpecsV3 = []routeSpec{
 
 	{http.MethodPost, "/v1/projects", "projects"},
 	{http.MethodGet, "/v1/projects", "projects"},
+	{http.MethodGet, "/v1/projects/materials", "projects"},
 	{http.MethodPatch, "/v1/projects", "projects"},
 	{http.MethodPost, "/v1/projects/close", "projects"},
 	{http.MethodPost, "/v1/projects/reopen", "projects"},
@@ -51,6 +52,7 @@ var routeSpecsV3 = []routeSpec{
 	{http.MethodGet, "/v1/tasks/dependencies", "tasks"},
 	{http.MethodGet, "/v1/tasks/attachments", "tasks"},
 	{http.MethodGet, "/v1/decisions", "tasks"},
+	{http.MethodGet, "/v1/flow", "tasks"},
 	{http.MethodGet, "/v1/inbox", "tasks"},
 
 	{http.MethodPost, "/v1/workers/heartbeat", "workers"},
@@ -107,6 +109,7 @@ func NewRouterV3(logger *slog.Logger, fallback http.Handler, checks []HealthChec
 		if services.Projects != nil {
 			handlers["POST /v1/projects"] = v3Handler.createProject
 			handlers["GET /v1/projects"] = v3Handler.listOrGetProject
+			handlers["GET /v1/projects/materials"] = v3Handler.projectMaterials
 			handlers["PATCH /v1/projects"] = v3Handler.updateProject
 			handlers["POST /v1/projects/close"] = v3Handler.closeProject
 			handlers["POST /v1/projects/reopen"] = v3Handler.reopenProject
@@ -126,11 +129,12 @@ func NewRouterV3(logger *slog.Logger, fallback http.Handler, checks []HealthChec
 			handlers["GET /v1/tasks/dependencies"] = v3Handler.dependencies
 			handlers["GET /v1/tasks/attachments"] = v3Handler.attachments
 			handlers["GET /v1/decisions"] = v3Handler.decisions
+			handlers["GET /v1/flow"] = v3Handler.flowDoc
 			handlers["GET /v1/inbox"] = v3Handler.inbox
 		}
 		if services.Workers != nil {
 			handlers["POST /v1/workers/heartbeat"] = v3Handler.heartbeat
-			handlers["GET /v1/workers"] = v3Handler.listWorkers
+			handlers["GET /v1/workers"] = v3Handler.listOrGetWorker
 		}
 		if services.Materials != nil {
 			handlers["POST /v1/materials"] = v3Handler.createMaterial

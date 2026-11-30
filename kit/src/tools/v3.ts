@@ -1,5 +1,5 @@
 /**
- * V3 工具面：18 个工具（10 写 + 8 读）。
+ * V3 工具面：19 个工具（10 写 + 9 读）。
  *
  * 与 v2 的差异：
  * - `work_*` 全部改为 `task_*`；交付物统一走任务附件；
@@ -27,6 +27,7 @@ import {
   formatV3ProductCreated,
   formatV3Reported,
   formatV3Renewed,
+  formatV3StageList,
   formatV3Task,
   formatV3TaskCreated,
   formatV3TaskList,
@@ -61,24 +62,53 @@ function requireText(value: unknown, field: string): string {
   return value.trim()
 }
 
-function requireKind(value: unknown): V3TaskKind {
-  const kind = requireText(value, 'kind')
-  if (kind !== 'requirement' && kind !== 'design' && kind !== 'breakdown' && kind !== 'dev') {
+/** 环节 name 的长度上限，与平台 R3（`name` trim 后 1–32 字符）一致。 */
+const KIND_NAME_MAX_LENGTH = 32
+
+/**
+ * 校验环节 name：非空、trim 后 ≤32 字符。
+ *
+ * **词汇由平台裁决**（ADR-0003 D7″）：kit 不维护环节枚举，平台流程加一个环节不需要
+ * 发新包。这里只拦形态错误（空串、超长），名字拼错时把请求照发，由平台 400 的
+ * 「可用环节: name(label), …」原样透传给模型——那比本地白名单更准（平台才知道
+ * 当前配置了哪些环节）。
+ */
+function requireKindName(value: unknown, field = 'kind'): V3TaskKind {
+  const kind = requireText(value, field)
+  // 按码点计数：环节 name 允许中文，`string.length` 数的是 UTF-16 码元。
+  if ([...kind].length > KIND_NAME_MAX_LENGTH) {
     throw new EchuanValidationError(
-      `kind 必须是 requirement / design / breakdown / dev，收到 ${kind}`,
+      `${field} 超过 ${KIND_NAME_MAX_LENGTH} 字符（收到 ${[...kind].length} 字符）：${kind}。`
+        + '请填平台流程里的环节 name（见 GET /v1/flow）。',
       'invalid_argument',
-      'kind',
+      field,
     )
   }
   return kind
 }
 
+/**
+ * 交付物素材类别：取平台给这张卡裁定的 `material_kind`（ADR-0003 D7″）。
+ *
+ * 环节 → 素材类别属于**流程配置**（`flow.stages[].material`），kit 不再按 kind 本地猜。
+ * 两种情况下平台给不出值，都回落 `report`：旧平台（回滚期）不带这个字段；历史卡的
+ * 环节已经被从配置里删掉（平台回 `kind(<id>)` + 空 material_kind）。回落值与 0.6.10
+ * 对未知 kind 的落点一致，所以默认流程下 `dev` 卡的素材类别逐字不变。
+ */
+function requireMaterialKind(task: V3Task | undefined): string {
+  const fromPlatform = typeof task?.material_kind === 'string' ? task.material_kind.trim() : ''
+  return fromPlatform === '' ? 'report' : fromPlatform
+}
+
 function requireWorker(identity: WorkerIdentity): string {
   const workerID = identity.workerId
   if (workerID === undefined || workerID.trim() === '') {
+    // 平台对未注册 worker 的 claim 答 409 conflict（message 含「未注册」），
+    // 本地前置拒绝沿用同一 code，恢复动作也一致：先成功发一次心跳再领卡。
     throw new EchuanValidationError(
-      'worker 尚未注册（心跳循环未就绪），不能领取任务',
-      'worker_unknown',
+      'worker 尚未注册（心跳循环未就绪），不能领取任务。下一步：等首轮心跳成功'
+        + '（或先向 POST /v1/workers/heartbeat 发一次心跳）后再领卡；不要伪造 worker_id。',
+      'conflict',
       'worker_id',
     )
   }
@@ -99,6 +129,38 @@ function unwrapClaim(data: unknown): { task: V3Task; inputs: V3ClaimInput[] } {
   return { task: data as V3Task, inputs: [] }
 }
 
+/**
+ * 剔除值为 `undefined` 的键（含嵌套对象与数组元素），保证工具结果是「无损 JSON」。
+ *
+ * 背景（实测事故）：dsh 侧会对工具返回的规范值做 JSON 快照，对象里只要有一个
+ * `undefined` 值的键，快照就不是无损的，整次调用被判成 `invalid output`
+ * （`value is not lossless JSON`）——即便副作用已经成功。
+ *
+ * 具体表现：`echuan_task_report` 在没有简报时返回 `brief_error: undefined`，
+ * 于是一次 4/4 交付全部报错，agent 只能靠额外的只读调用去确认「到底成没成」。
+ *
+ * 统一在写工具出口剔除 undefined，避免每个工具各自记得「只在有值时挂字段」。
+ * 只递归普通对象与数组：Date / Map 等非纯 JSON 值原样透传（本就不该出现在工具结果里）。
+ */
+export function dropUndefined<T>(value: T): T {
+  if (Array.isArray(value)) {
+    return value
+      .filter(item => item !== undefined)
+      .map(item => dropUndefined(item)) as unknown as T
+  }
+  if (value !== null && typeof value === 'object') {
+    const proto = Object.getPrototypeOf(value)
+    if (proto !== Object.prototype && proto !== null) return value
+    const out: Record<string, unknown> = {}
+    for (const [key, item] of Object.entries(value as Record<string, unknown>)) {
+      if (item === undefined) continue
+      out[key] = dropUndefined(item)
+    }
+    return out as T
+  }
+  return value
+}
+
 function writeTool(
   name: string,
   description: string,
@@ -112,7 +174,8 @@ function writeTool(
     output: { schema: jsonObjectSchema, render: renderJSON },
     async execute(args) {
       try {
-        return (await run(args as Record<string, any>)) as any
+        // 出口统一净化：`undefined` 键会让整次调用被判 invalid output，见 dropUndefined 注释。
+        return dropUndefined((await run(args as Record<string, any>)) as any) as any
       } catch (err) {
         return toToolError(err)
       }
@@ -154,7 +217,7 @@ export function createV3WriteTools(options: EchuanToolOptions): ToolDefinition[]
     writeTool(
       'echuan_task_claim',
       '领取一张 ready 任务（POST /v1/tasks/claim）。无任务时返回 no_work，不要当错误重试。',
-      { kind: { type: 'string', required: true, description: 'requirement / design / breakdown / dev' } },
+      { kind: { type: 'string', required: true, description: '平台流程里的环节 name（见 GET /v1/flow）' } },
       async args => {
         // worker.poll 开启时领卡是心跳循环的职责：再手动 claim 会让同一张卡
         // 出现两个持有者（本会话 + 派单投递到的会话），两边重复干活。
@@ -165,7 +228,7 @@ export function createV3WriteTools(options: EchuanToolOptions): ToolDefinition[]
             'kind',
           )
         }
-        const result = await client.claimV3Task({ worker_id: requireWorker(identity), kind: requireKind(args.kind) })
+        const result = await client.claimV3Task({ worker_id: requireWorker(identity), kind: requireKindName(args.kind) })
         if (result.kind === 'empty') return { kind: 'no_work', text: NO_WORK_TEXT }
         const claimed = unwrapClaim(result.data)
         identity.notifyReported?.(claimed.task.task_id)
@@ -195,33 +258,42 @@ export function createV3WriteTools(options: EchuanToolOptions): ToolDefinition[]
     ),
     writeTool(
       'echuan_task_report',
-      '交付任务（POST /v1/tasks/report）：写 output 附件并把任务转为 in_review。',
+      '交付任务（POST /v1/tasks/report）：写 output 附件并把任务转为 in_review。'
+        + 'brief_md 可选：一页决策简报，作为任务的第二个产物（kind=context）随交付一起提交。',
       {
         task_id: { type: 'string', required: true },
         lease_id: { type: 'string', required: true },
         material_id: { type: 'string', description: '已上传的交付物编号；与 summary_md 二选一' },
         summary_md: { type: 'string', description: '交付正文；缺 material_id 时由工具创建 material' },
         material_title: { type: 'string' },
+        brief_md: {
+          type: 'string',
+          description: '可选：一页决策简报（人类层，≤600 字）。作为任务的 context 附件提交，不替代交付正文',
+        },
+        brief_title: { type: 'string', description: '可选：简报标题；缺省为「<任务标题> · 决策简报」' },
       },
       async args => {
         const taskID = requireText(args.task_id, 'task_id')
         const leaseID = requireText(args.lease_id, 'lease_id')
-        let materialID = typeof args.material_id === 'string' && args.material_id.trim() !== '' ? args.material_id.trim() : ''
-        if (materialID === '') {
-          const summary = requireText(args.summary_md, 'summary_md')
-          const taskResult = await client.getV3Task({ id: taskID })
+        const briefMD = typeof args.brief_md === 'string' ? args.brief_md.trim() : ''
+        let task: V3Task | undefined
+        let taskResult: Awaited<ReturnType<typeof client.getV3Task>> | undefined
+        // 只在需要推断资料类型或需要 project_id（提交简报）时才查任务。
+        if ((typeof args.material_id !== 'string' || args.material_id.trim() === '') || briefMD !== '') {
+          taskResult = await client.getV3Task({ id: taskID })
           if (taskResult.kind === 'empty') {
             throw new EchuanValidationError('任务不存在，无法推断资料类型', 'not_found', 'task_id')
           }
-          const materialKind = taskResult.data.kind === 'requirement' ? 'requirement'
-            : taskResult.data.kind === 'design' ? 'design'
-              : taskResult.data.kind === 'breakdown' ? 'plan'
-                : 'report'
+          task = taskResult.data
+        }
+        let materialID = typeof args.material_id === 'string' && args.material_id.trim() !== '' ? args.material_id.trim() : ''
+        if (materialID === '') {
+          const summary = requireText(args.summary_md, 'summary_md')
           const created = await client.createV3Material({
-            kind: materialKind,
+            kind: requireMaterialKind(task),
             title: typeof args.material_title === 'string' && args.material_title.trim() !== ''
               ? args.material_title
-              : taskResult.data.title,
+              : (task?.title ?? taskID),
             body_md: summary,
           })
           if (created.kind === 'empty') {
@@ -233,10 +305,48 @@ export function createV3WriteTools(options: EchuanToolOptions): ToolDefinition[]
         if (result.kind === 'empty') {
           throw new EchuanValidationError('平台对交报告返回 204，没有回包可核对', 'unexpected_empty', 'material_id')
         }
+
+        // 简报是第二个产物：交付已经被平台接收，简报失败不回滚交付，只回显错误。
+        let briefMaterialID: string | undefined
+        let briefError: string | undefined
+        if (briefMD !== '') {
+          try {
+            if (task === undefined) throw new EchuanValidationError('缺少任务上下文，无法定位项目', 'not_found', 'task_id')
+            const createdBrief = await client.createV3Material({
+              kind: 'context',
+              title: typeof args.brief_title === 'string' && args.brief_title.trim() !== ''
+                ? args.brief_title
+                : `${task.title} · 决策简报`,
+              body_md: briefMD,
+              // 简报指向它解释的那一版交付物：重提版本时一一配对，不会查出两份。
+              source_material_id: materialID,
+            })
+            if (createdBrief.kind === 'empty') {
+              throw new EchuanValidationError('平台对建简报资料返回 204', 'unexpected_empty', 'brief_md')
+            }
+            await client.attachV3({
+              task_id: taskID,
+              material_id: createdBrief.data.material_id,
+              role: 'output',
+            })
+            briefMaterialID = createdBrief.data.material_id
+          } catch (error) {
+            briefError = error instanceof Error ? error.message : String(error)
+          }
+        }
+
+        const lines = [formatV3Reported({ task_id: taskID, material_id: materialID, status: result.data.status })]
+        if (briefMaterialID !== undefined) {
+          lines.push(`- 决策简报：${briefMaterialID}（项目输入附件，kind=context）`)
+        } else if (briefError !== undefined) {
+          lines.push(`- ⚠️ 决策简报未提交：${briefError}`)
+        }
         return {
           kind: 'reported',
           task: result.data,
-          text: formatV3Reported({ task_id: taskID, material_id: materialID, status: result.data.status }),
+          brief_material_id: briefMaterialID,
+          brief_error: briefError,
+          text: lines.join('\n'),
         }
       },
     ),
@@ -245,7 +355,7 @@ export function createV3WriteTools(options: EchuanToolOptions): ToolDefinition[]
       '创建任务（POST /v1/tasks）。项目只是容器；依赖未满足时平台会落 pending。',
       {
         project_id: { type: 'string', required: true },
-        kind: { type: 'string', required: true },
+        kind: { type: 'string', required: true, description: '平台流程里的环节 name（见 GET /v1/flow）' },
         title: { type: 'string', required: true },
         task_id: { type: 'string', description: '可选；缺省由平台生成 t_<ULID>' },
         parent_task_id: { type: 'string' },
@@ -258,7 +368,7 @@ export function createV3WriteTools(options: EchuanToolOptions): ToolDefinition[]
       async args => {
         const result = await client.createV3Task(({
           project_id: requireText(args.project_id, 'project_id'),
-          kind: requireKind(args.kind),
+          kind: requireKindName(args.kind),
           title: requireText(args.title, 'title'),
           task_id: typeof args.task_id === 'string' ? args.task_id : undefined,
           parent_task_id: typeof args.parent_task_id === 'string' ? args.parent_task_id : undefined,
@@ -426,15 +536,17 @@ export function createV3ReadTools(options: EchuanToolOptions): ToolDefinition[] 
     ),
     readTool(
       'echuan_project_list',
-      '项目列表（GET /v1/projects），可按 open/closed 过滤。',
+      '项目列表（GET /v1/projects）：按新建倒序（最新在前）返回；after_id 传上一页 next_after_id 可取更早一页；可按 product_id / status 过滤。',
       {
+        product_id: { type: 'string', description: '产品业务编号；省略即不按产品过滤' },
         status: { type: 'string' },
-        after_id: { type: 'integer' },
+        after_id: { type: 'integer', description: '上一页返回的 next_after_id，用于取更早一页' },
         limit: { type: 'integer' },
       },
       async args => {
         const status = args.status === 'open' || args.status === 'closed' ? args.status : undefined
         const result = await client.listV3Projects({
+          ...(typeof args.product_id === 'string' ? { product_id: args.product_id } : {}),
           status,
           after_id: typeof args.after_id === 'number' ? args.after_id : undefined,
           limit: typeof args.limit === 'number' ? args.limit : undefined,
@@ -453,16 +565,27 @@ export function createV3ReadTools(options: EchuanToolOptions): ToolDefinition[] 
       },
     ),
     readTool(
+      'echuan_stage_list',
+      '当前流程的环节清单（GET /v1/flow）：每条只有 id / name / 阶段描述；建卡选环节、认领前确认环节名时用。',
+      {},
+      async () => {
+        // 无入参、只读：平台不可达 / 非 2xx / 非 JSON 都由客户端抛错（readTool 统一转出），
+        // 绝不回落成「空清单」——agent 会把空清单当成「平台没配环节」。
+        const result = await client.getV3Flow()
+        return formatV3StageList(result.kind === 'empty' ? undefined : result.data)
+      },
+    ),
+    readTool(
       'echuan_task_list',
       '任务列表（GET /v1/tasks），可按 project_id / kind / status 过滤。',
       {
         project_id: { type: 'string' },
-        kind: { type: 'string' },
+        kind: { type: 'string', description: '环节 name（见 GET /v1/flow）；省略即不按环节过滤' },
         status: { type: 'string' },
         limit: { type: 'integer' },
       },
       async args => {
-        const kind = typeof args.kind === 'string' && args.kind !== '' ? requireKind(args.kind) : undefined
+        const kind = typeof args.kind === 'string' && args.kind !== '' ? requireKindName(args.kind) : undefined
         const result = await client.listV3Tasks({
           project_id: typeof args.project_id === 'string' ? args.project_id : undefined,
           kind,

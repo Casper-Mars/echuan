@@ -26,8 +26,10 @@ func TestCreateTaskBoundaries(t *testing.T) {
 			status: 400,
 		},
 		{
+			// Any positive id is a legal stage since 0003 (the vocabulary belongs
+			// to the flow configuration); only 0 is still rejected.
 			name:   "invalid kind",
-			req:    CreateTaskRequest{ProjectID: projectID, TaskID: "t_2", Kind: enum.TaskKind(99), Title: "x"},
+			req:    CreateTaskRequest{ProjectID: projectID, TaskID: "t_2", Kind: enum.TaskKind(0), Title: "x"},
 			status: 400,
 		},
 		{
@@ -89,6 +91,7 @@ func TestUpdateTask(t *testing.T) {
 		t.Errorf("updated = %+v", updated)
 	}
 
+	seedWorker(t, st, "w1")
 	if _, err := svc.Claim(context.Background(), "w1", enum.Dev); err != nil {
 		t.Fatalf("Claim: %v", err)
 	}
@@ -133,6 +136,7 @@ func TestDeleteTask(t *testing.T) {
 
 	// A started task cannot be deleted either.
 	createReadyTask(t, svc, projectID, "t_started", enum.Dev)
+	seedWorker(t, st, "w1")
 	if _, err := svc.Claim(context.Background(), "w1", enum.Dev); err != nil {
 		t.Fatalf("Claim: %v", err)
 	}
@@ -143,7 +147,8 @@ func TestDeleteTask(t *testing.T) {
 
 func TestClaimNoWork(t *testing.T) {
 	now := testClock
-	svc, _ := newTestService(t, &now)
+	svc, st := newTestService(t, &now)
+	seedWorker(t, st, "w1")
 	_, err := svc.Claim(context.Background(), "w1", enum.Dev)
 	if !IsNoWork(err) {
 		t.Fatalf("Claim = %v, want NoWorkError", err)
@@ -160,6 +165,7 @@ func TestReportAndDecide(t *testing.T) {
 	createReadyTask(t, svc, projectID, "t_a", enum.Dev)
 	materialID := createMaterial(t, svc, "m_v1")
 
+	seedWorker(t, st, "w1")
 	task, err := svc.Claim(context.Background(), "w1", enum.Dev)
 	if err != nil {
 		t.Fatalf("Claim: %v", err)
@@ -215,6 +221,7 @@ func TestDecideReject(t *testing.T) {
 	createReadyTask(t, svc, projectID, "t_a", enum.Requirement)
 	materialID := createMaterial(t, svc, "m_v1")
 
+	seedWorker(t, st, "w1")
 	task, err := svc.Claim(context.Background(), "w1", enum.Requirement)
 	if err != nil {
 		t.Fatalf("Claim: %v", err)
@@ -250,6 +257,7 @@ func TestReclaimExpired(t *testing.T) {
 	projectID := seedProject(t, st, "APP")
 	createReadyTask(t, svc, projectID, "t_a", enum.Dev)
 
+	seedWorker(t, st, "w1")
 	task, err := svc.Claim(context.Background(), "w1", enum.Dev)
 	if err != nil {
 		t.Fatalf("Claim: %v", err)
@@ -273,6 +281,7 @@ func TestReclaimExpired(t *testing.T) {
 	if after.Status != enum.Ready {
 		t.Errorf("status = %s, want ready", after.Status)
 	}
+	seedWorker(t, st, "w2")
 	if _, err := svc.Claim(context.Background(), "w2", enum.Dev); err != nil {
 		t.Fatalf("re-claim after reclaim: %v", err)
 	}
@@ -287,6 +296,7 @@ func TestReclaimExpiredExhaustsBudget(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("CreateTask: %v", err)
 	}
+	seedWorker(t, st, "w1")
 	if _, err := svc.Claim(context.Background(), "w1", enum.Dev); err != nil {
 		t.Fatalf("Claim: %v", err)
 	}
@@ -347,5 +357,56 @@ func TestStatusOfMaps(t *testing.T) {
 		if got := StatusOf(tc.err); got != tc.status {
 			t.Errorf("StatusOf(%v) = %d, want %d", tc.err, got, tc.status)
 		}
+	}
+}
+
+// TestLatestOutputSkipsContext pins the gate contract: a context material (e.g.
+// a decision brief) attached as a second output must never become the artifact
+// a gate reviews.
+func TestLatestOutputSkipsContext(t *testing.T) {
+	now := testClock
+	svc, st := newTestService(t, &now)
+	projectID := seedProject(t, st, "APP")
+	createReadyTask(t, svc, projectID, "t_ctx", enum.Dev)
+	artifactID := createMaterial(t, svc, "m_artifact")
+
+	seedWorker(t, st, "w1")
+	task, err := svc.Claim(context.Background(), "w1", enum.Dev)
+	if err != nil {
+		t.Fatalf("Claim: %v", err)
+	}
+	if _, err := svc.Report(context.Background(), "t_ctx", *task.LeaseID, artifactID); err != nil {
+		t.Fatalf("Report: %v", err)
+	}
+
+	briefID, err := svc.CreateMaterial(context.Background(), CreateMaterialRequest{
+		MaterialID: "m_brief",
+		Kind:       enum.MaterialContext,
+		Version:    1,
+		Title:      "决策简报",
+		Sha256:     "sha-brief",
+		Size:       1,
+		Path:       "/tmp/brief",
+		UploadedBy: "pm",
+	})
+	if err != nil {
+		t.Fatalf("CreateMaterial(brief): %v", err)
+	}
+	if _, err := svc.Attach(context.Background(), AttachRequest{
+		TaskID: "t_ctx", MaterialID: briefID, Role: enum.Output,
+	}); err != nil {
+		t.Fatalf("Attach(brief): %v", err)
+	}
+
+	output, err := svc.LatestOutput(context.Background(), "t_ctx")
+	if err != nil {
+		t.Fatalf("LatestOutput: %v", err)
+	}
+	artifact, err := storev3.GetMaterial(context.Background(), st.Read(), artifactID)
+	if err != nil {
+		t.Fatalf("GetMaterial: %v", err)
+	}
+	if output.MaterialID != artifact.ID {
+		t.Errorf("gate artifact = %d, want %d (brief must be skipped)", output.MaterialID, artifact.ID)
 	}
 }

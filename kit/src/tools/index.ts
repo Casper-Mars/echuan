@@ -1,5 +1,5 @@
 /**
- * 工具层入口：装配 V3 的 18 个工具（10 写 + 8 读）。
+ * 工具层入口：装配 V3 的 19 个工具（10 写 + 9 读）。
  *
  * 写工具只覆盖「建项目 / 建任务 / 领卡 / 续租 / 交报告 / 挂附件 / 关项目」，
  * **不提供任何审批 / 驳回 / 取消动作**。
@@ -9,7 +9,7 @@
  */
 import type { Context } from '@deepseek-ai/cordis'
 import type { ToolDefinition } from '@deepseek-ai/dsh-tools'
-import { validateExclude } from '../tool-names.js'
+import { TOOL_NAMES, validateExclude } from '../tool-names.js'
 import { createV3ReadTools, createV3WriteTools } from './v3.js'
 import type { EchuanToolOptions } from './write.js'
 
@@ -28,10 +28,10 @@ export function createEchuanWriteTools(options: EchuanToolOptions): ToolDefiniti
   return createV3WriteTools(options)
 }
 
-/** 构造 8 个只读工具定义。 */
+/** 构造 9 个只读工具定义。 */
 export const createEchuanReadTools = createV3ReadTools
 
-/** 构造过滤后的 18 个工具定义（先写后读）。 */
+/** 构造过滤后的 19 个工具定义（先写后读）。 */
 export function createAllEchuanTools(options: EchuanToolOptions): ToolDefinition[] {
   const excluded = new Set(validateExclude(options.exclude))
   const all = [...createV3WriteTools(options), ...createV3ReadTools(options)]
@@ -41,7 +41,15 @@ export function createAllEchuanTools(options: EchuanToolOptions): ToolDefinition
 
 /** 在上下文中注册过滤后的工具，返回注销器（按注册逆序注销）。 */
 export function registerEchuanTools(ctx: Context, options: EchuanToolOptions): () => void {
-  const disposers = createAllEchuanTools(options).map(tool => ctx.tools.register(tool))
+  return registerEchuanToolNames(ctx, options, TOOL_NAMES)
+}
+
+/** 按白名单注册工具；preset 子路径用这个入口。 */
+export function registerEchuanToolNames(ctx: Context, options: EchuanToolOptions, names: readonly string[]): () => void {
+  const wanted = new Set(names)
+  const disposers = createAllEchuanTools(options)
+    .filter(tool => wanted.has(tool.name))
+    .map(tool => ctx.tools.register(tool))
   return () => {
     for (let index = disposers.length - 1; index >= 0; index -= 1) disposers[index]?.()
   }

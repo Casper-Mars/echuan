@@ -2,7 +2,8 @@ package v3
 
 import (
 	"context"
-	"database/sql"
+	"errors"
+	"log/slog"
 	"strings"
 	"time"
 
@@ -12,20 +13,84 @@ import (
 	storev3 "github.com/Casper-Mars/echuan/internal/store/v3"
 )
 
+// defaultMaxAttempts is the attempt budget used when the service was built
+// without WithMaxAttempts (tests, embedders). It mirrors
+// platform.DefaultConfig().MaxAttempts so an unwired service behaves exactly
+// like an unconfigured instance; production wiring passes
+// platform.Config.MaxAttempts explicitly.
+const defaultMaxAttempts = 3
+
 // Service is the V3 task use-case layer. It owns validation, time and error
 // translation; persistence stays in store/v3.
 type Service struct {
 	st          *storedb.Store
 	now         func() time.Time
 	leaseTTL    time.Duration
-	flowEnabled bool
+	flow        platform.FlowConfig
+	logger      *slog.Logger
 	materials   MaterialReader
+	maxAttempts int
 }
 
-// New returns a service with the real clock, a 60s default lease and the four
-// flow rules enabled.
+// New returns a service with the real clock, a 60s default lease, the built-in
+// default flow and the default attempt budget.
+//
+// The default flow is the same value a configuration without a flow section
+// resolves to, so a service built without WithFlow behaves exactly like the
+// platform always has (AC7 / AC10). The logger starts as a discard handler: a
+// service used by a test or an embedder must not write to the process logger.
 func New(st *storedb.Store) *Service {
-	return &Service{st: st, now: time.Now, leaseTTL: 60 * time.Second, flowEnabled: true}
+	return &Service{
+		st:          st,
+		now:         time.Now,
+		leaseTTL:    60 * time.Second,
+		flow:        platform.DefaultFlowProfile(),
+		logger:      slog.New(slog.DiscardHandler),
+		maxAttempts: defaultMaxAttempts,
+	}
+}
+
+// WithFlow installs the flow snapshot the service derives from. It is wired once
+// at startup (cmd/echuan), so a running process keeps the configuration it
+// started with even if the file changes on disk. A zero flow is ignored: it
+// would make every kind lookup fail.
+func (s *Service) WithFlow(flow platform.FlowConfig) *Service {
+	if len(flow.Stages) > 0 {
+		s.flow = flow
+	}
+	return s
+}
+
+// WithLogger installs the process logger used by the derivation warnings and by
+// the post-commit derivation line.
+func (s *Service) WithLogger(logger *slog.Logger) *Service {
+	if logger != nil {
+		s.logger = logger
+	}
+	return s
+}
+
+// WithMaxAttempts sets the attempt budget written into every task this service
+// creates, including the tasks the flow rules derive. Non-positive values are
+// ignored: platform.Config.normalize rejects them before the wiring runs, so a
+// zero here can only be a caller bug and must not silently become unlimited.
+func (s *Service) WithMaxAttempts(n int) *Service {
+	if n > 0 {
+		s.maxAttempts = n
+	}
+	return s
+}
+
+// attemptLimit resolves the budget of a new task: an explicit request value
+// wins, otherwise the configured limit applies.
+func (s *Service) attemptLimit(requested int) int {
+	if requested > 0 {
+		return requested
+	}
+	if s.maxAttempts > 0 {
+		return s.maxAttempts
+	}
+	return defaultMaxAttempts
 }
 
 // WithClock replaces the clock (tests).
@@ -52,8 +117,13 @@ type CreateTaskRequest struct {
 	DescriptionMD string
 	ContextMD     string
 	Priority      int
-	MaxAttempts   int
-	DependsOn     []string
+	// MaxAttempts is optional. A value <= 0 means "not provided" and resolves
+	// to the configured limit (platform.Config.MaxAttempts, wired through
+	// Service.WithMaxAttempts); it is deliberately not a validation error, so
+	// an omitted JSON field and an explicit 0 behave the same. Only a positive
+	// value overrides the configuration.
+	MaxAttempts int
+	DependsOn   []string
 }
 
 // CreateTask validates and inserts one task.
@@ -77,15 +147,20 @@ func (s *Service) CreateTask(ctx context.Context, req CreateTaskRequest) (storev
 	}
 
 	task, err := storev3.CreateTask(ctx, s.st, storev3.CreateTaskInput{
-		ProjectID:     req.ProjectID,
-		TaskID:        req.TaskID,
-		ParentTaskID:  req.ParentTaskID,
-		Kind:          req.Kind,
+		ProjectID:    req.ProjectID,
+		TaskID:       req.TaskID,
+		ParentTaskID: req.ParentTaskID,
+		Kind:         req.Kind,
+		// The open_cards snapshot must come from the same flow that derives
+		// cards (§12 integration point). An id the configuration does not know
+		// leaves the column to the store's built-in default, which is what a
+		// card created from a removed stage would do.
+		KindParallel:  s.kindParallel(req.Kind),
 		Title:         req.Title,
 		DescriptionMD: req.DescriptionMD,
 		ContextMD:     req.ContextMD,
 		Priority:      req.Priority,
-		MaxAttempts:   req.MaxAttempts,
+		MaxAttempts:   s.attemptLimit(req.MaxAttempts),
 		DependsOn:     req.DependsOn,
 		Now:           s.nowString(),
 	})
@@ -141,12 +216,24 @@ func (s *Service) DeleteTask(ctx context.Context, taskID string) error {
 }
 
 // Claim leases the next ready task for a worker.
+//
+// The registry is checked before the queue, deliberately: a claim with an
+// unregistered worker_id is a 409 even when no card is waiting, so a stale id
+// cannot spin forever on "no work" while the operator has no way to learn it is
+// not registered. The transaction repeats the check with its own projection
+// guard, which covers the row disappearing between this read and the lease.
 func (s *Service) Claim(ctx context.Context, workerID string, kind enum.TaskKind) (storev3.Task, error) {
 	if strings.TrimSpace(workerID) == "" {
 		return storev3.Task{}, invalid("worker_id is required")
 	}
 	if !kind.Valid() {
 		return storev3.Task{}, invalid("kind: invalid value %d", kind)
+	}
+	if _, err := storev3.GetWorker(ctx, s.st.Read(), workerID); err != nil {
+		if errors.Is(err, storev3.ErrWorkerNotFound) {
+			return storev3.Task{}, workerNotRegistered(workerID)
+		}
+		return storev3.Task{}, Translate(err)
 	}
 	now := s.now()
 	ulid, err := platform.NewULID(now)
@@ -160,6 +247,18 @@ func (s *Service) Claim(ctx context.Context, workerID string, kind enum.TaskKind
 		Now:        formatTime(now),
 		LeaseUntil: formatTime(now.Add(s.leaseTTL)),
 	})
+	if errors.Is(err, storev3.ErrWorkerNotRegistered) {
+		// The row was deleted after the pre-check (retention sweep). Same
+		// answer, same recovery: send a heartbeat, then claim again.
+		return storev3.Task{}, workerNotRegistered(workerID)
+	}
+	if errors.Is(err, storev3.ErrWorkerBusy) {
+		// One worker, one lease: the registry pointer is still set and the
+		// unique index ux_tasks_worker_lease would reject the second lease.
+		// The transaction already rolled back, so the queued card is untouched
+		// and the caller gets a conflict instead of a 500 (issue #165 D-1).
+		return storev3.Task{}, workerBusy(workerID)
+	}
 	return task, Translate(err)
 }
 
@@ -229,13 +328,18 @@ func (s *Service) Decide(ctx context.Context, req DecideRequest) (storev3.Task, 
 		materialPK = &material.ID
 	}
 
-	var hook func(context.Context, *sql.Tx, storev3.Task) error
-	if req.Decision == enum.Approve && s.flowEnabled {
+	// The derivation plan is built outside the approval transaction: reading a
+	// plan artifact can fail on operator data, and that failure must answer 409
+	// with the card untouched in in_review (§8.5). The hook then runs inside the
+	// transaction, so a failure while creating the batch rolls the approval back
+	// with the cards.
+	var plan *derivation
+	if req.Decision == enum.Approve {
 		current, err := storev3.GetTask(ctx, s.st.Read(), req.TaskID)
 		if err != nil {
 			return storev3.Task{}, Translate(err)
 		}
-		hook, err = s.approveHook(ctx, current)
+		plan, err = s.planDerivation(ctx, current)
 		if err != nil {
 			return storev3.Task{}, Translate(err)
 		}
@@ -248,9 +352,30 @@ func (s *Service) Decide(ctx context.Context, req DecideRequest) (storev3.Task, 
 		DecidedBy:    req.DecidedBy,
 		Reason:       req.Reason,
 		Now:          s.nowString(),
-		AfterApprove: hook,
+		AfterApprove: plan.hook(s),
 	})
-	return task, Translate(err)
+	if err != nil {
+		return task, Translate(err)
+	}
+	// Logged after the commit: a line about cards that a rolled-back
+	// transaction did not create would be a lie.
+	plan.log(s)
+	return task, nil
+}
+
+// kindParallel is the kind_parallel snapshot of a new card: 1 when the stage
+// allows several unfinished cards per project, 0 when it allows one. A nil
+// result means "the flow does not know this id" and leaves the store default.
+func (s *Service) kindParallel(kind enum.TaskKind) *int {
+	stage, ok := s.flow.ByID(int(kind))
+	if !ok {
+		return nil
+	}
+	parallel := 0
+	if stage.OpenCards == platform.OpenCardsMultiple {
+		parallel = 1
+	}
+	return &parallel
 }
 
 // Reset re-queues a failed task.
@@ -405,6 +530,31 @@ func (s *Service) Attachments(ctx context.Context, taskID string) ([]storev3.Mat
 	}
 	refs, err := storev3.ListTaskAttachmentRefs(ctx, s.st.Read(), task.ID)
 	return refs, Translate(err)
+}
+
+// ProjectMaterials returns every material produced inside a project, optionally
+// filtered by attachment role. It is derived from the tasks of the project: a
+// project owns no attachment of its own. Each row carries the task_id that
+// produced it (the project view groups by task).
+func (s *Service) ProjectMaterials(ctx context.Context, projectID string, role *enum.AttachmentRole) ([]storev3.ProjectMaterialRef, error) {
+	project, err := storev3.GetProject(ctx, s.st.Read(), projectID)
+	if err != nil {
+		return nil, Translate(err)
+	}
+	refs, err := storev3.ListProjectMaterialRefs(ctx, s.st.Read(), project.ID)
+	if err != nil {
+		return nil, Translate(err)
+	}
+	if role == nil {
+		return refs, nil
+	}
+	filtered := make([]storev3.ProjectMaterialRef, 0, len(refs))
+	for _, ref := range refs {
+		if ref.Role == *role {
+			filtered = append(filtered, ref)
+		}
+	}
+	return filtered, nil
 }
 
 // LatestOutputMaterialID returns the business id of the task's latest output
