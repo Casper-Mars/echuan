@@ -31,6 +31,9 @@ func NewProjectService(st *storedb.Store) *ProjectService {
 // WithFlow installs the flow snapshot a new project's stage rows come from. It is
 // wired once at startup (cmd/echuan), so a running process keeps the sequence it
 // started with. A zero flow is ignored: it would materialise nothing.
+//
+// The guard looks at the stage sequence, not the kind table: the stage rows come
+// from flow.Stages, and R1 guarantees a configured flow has both.
 func (s *ProjectService) WithFlow(flow platform.FlowConfig) *ProjectService {
 	if len(flow.Stages) > 0 {
 		s.flow = flow
@@ -78,12 +81,13 @@ func (s *ProjectService) CreateProject(ctx context.Context, req CreateProjectReq
 	return project, Translate(err)
 }
 
-// newStageRows turns the configured stage sequence into the rows the project
-// opens with (§7.1 step 2): one ps_<ULID> per configured stage, in configured
-// order. The first row opens and the rest wait — that split, and the ordinal,
-// belong to the store, which writes them in the project's transaction.
+// newStageRows turns the configured stage sequence (flow.stages[], config scheme
+// 3) into the rows the project opens with (§7.1 step 2): one ps_<ULID> per
+// configured stage, in configured order. The first row opens and the rest wait —
+// that split, and the ordinal, belong to the store, which writes them in the
+// project's transaction.
 func (s *ProjectService) newStageRows(now string) ([]storev3.NewStage, error) {
-	sequence := s.flow.StageSequence()
+	sequence := s.flow.Stages
 	out := make([]storev3.NewStage, 0, len(sequence))
 	for _, stage := range sequence {
 		stageID, err := newStageID(now)

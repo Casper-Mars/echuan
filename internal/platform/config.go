@@ -55,9 +55,10 @@ type Config struct {
 	// IM is the optional Feishu bot integration. When IM.Enabled is false the
 	// platform behaves exactly as it did before the integration existed.
 	IM IMConfig
-	// Flow is the task flow: the ordered stage table, the derivation rules and
-	// the derived-card description policy. It always has a value: a config
-	// file without a flow section gets the built-in default flow.
+	// Flow is the task flow in its config scheme 3 shape: the business kind
+	// catalog (flow.kinds[]) and the ordered stage sequence with its whitelists
+	// (flow.stages[]). It always has a value: a config file without a flow
+	// section gets the built-in default flow (R17).
 	Flow FlowConfig
 
 	// lineOfKey records the file line every top-level key was read from, so a

@@ -11,7 +11,7 @@ import (
 
 // configError is the shape every configuration problem is reported in:
 // "<path>:<line>: <reason>". A startup failure therefore points at the exact
-// line the operator has to fix (AC9).
+// line the operator has to fix.
 type configError struct {
 	// Path is the configuration file the problem was found in.
 	Path string
@@ -149,15 +149,39 @@ func yamlPairs(path string, n *yaml.Node, field string) ([][2]*yaml.Node, error)
 
 // ── flow section ─────────────────────────────────────────────────────────
 
-// flowDoc is the flow section as written, with the line every field came from.
-// Validation runs on this form so every violation can name a line; the plain
-// model in flow.go is built afterwards.
+// flowDoc is the flow section as written (flow.kinds[] + flow.stages[]), with the
+// line every field came from. Validation runs on this form so every violation can
+// name a line; the plain model in flow.go is built afterwards.
 type flowDoc struct {
 	path string
 	line int
 
+	kinds     []kindDoc
+	kindsLine int
+
 	stages     []stageDoc
 	stagesLine int
+}
+
+// kindDoc is one configured business kind with its source lines.
+type kindDoc struct {
+	index int
+	line  int
+
+	id     int
+	idSet  bool
+	idLine int
+
+	name     string
+	nameSet  bool
+	nameLine int
+
+	label     string
+	labelSet  bool
+	labelLine int
+
+	material     string
+	materialLine int
 }
 
 // stageDoc is one configured stage with its source lines.
@@ -177,85 +201,33 @@ type stageDoc struct {
 	labelSet  bool
 	labelLine int
 
-	material     string
-	materialLine int
-
-	openCards     OpenCards
-	openCardsSet  bool
-	openCardsLine int
-
-	closing     bool
-	closingLine int
-
-	title     string
-	titleLine int
-
-	// description is the stage description: plain text, never a template.
-	description     string
-	descriptionLine int
-
-	// task keeps the three states R16 needs: nil = not configured, pointer to ""
-	// = empty on purpose, pointer to text = the template.
-	task     *string
-	taskLine int
-
-	// kinds is the stage-sequence whitelist (`flow.stages[].kinds`, §5.1): the
-	// business kind names this stage accepts. It is only meaningful once the
-	// document is read as a stage sequence; a v2 entry does not declare it.
+	// kinds is the whitelist: the business kind names this stage accepts.
 	kinds     []string
 	kindsSet  bool
 	kindsLine int
 
-	derive *deriveDoc
+	closing     bool
+	closingLine int
+
+	// description is the stage description: plain text, never a template (R15).
+	description string
 }
 
-// deriveDoc is one stage's derive block with its source lines.
-type deriveDoc struct {
-	line int
+// v2FlowFields are the flow-level keys config scheme 3 removed. They are reported
+// with a migration hint instead of a bare "unknown field" (R14).
+var v2FlowFields = []string{"auto", "default_description"}
 
-	auto     bool
-	autoSet  bool
-	autoLine int
+// v2StageFields are the stage-level keys config scheme 3 removed: the derivation
+// rule, the single-open cap and the two card templates (R13).
+var v2StageFields = []string{"derive", "open_cards", "title", "task"}
 
-	to     string
-	toSet  bool
-	toLine int
-
-	mode     DeriveMode
-	modeSet  bool
-	modeLine int
-
-	source     string
-	sourceLine int
-
-	format     string
-	formatLine int
-
-	items     []itemDoc
-	itemsLine int
-}
-
-// itemDoc is one fanout entry with its source lines.
-type itemDoc struct {
-	index int
-	line  int
-
-	key     string
-	keySet  bool
-	keyLine int
-
-	title     string
-	titleLine int
-
-	bodyMD   string
-	bodyLine int
-
-	priority     int
-	priorityLine int
-
-	dependsOn     []string
-	dependsOnLine int
-}
+// v3MigrationHint is appended to every rejection of a v2 key. It is the short
+// form of the migration table in docs/tech/flow-config-v3-195.md (§5.4 of the
+// tech design): the type fields move to flow.kinds[], the stages become
+// flow.stages[], and the derivation keys are deleted outright.
+const v3MigrationHint = "配置 v3 把「任务类型」与「阶段」拆成两个数组：把原 flow.stages[] 里的 id/name/label/material 搬进 flow.kinds[]，" +
+	"阶段改用 flow.stages[]（id/name/label/kinds/closing/description），derive/open_cards/title/task 与 flow.auto/flow.default_description 一律删除" +
+	"（对照说明见 docs/tech/flow-config-v3-195.md）"
 
 // parseFlowConfig parses and validates one flow document. path is used both as
 // the error path and as FlowConfig.Source, so a built-in flow passes its
@@ -278,8 +250,10 @@ func parseFlowConfig(path string, data []byte) (FlowConfig, error) {
 	return doc.flowConfig(path)
 }
 
-// parseFlowSection reads the flow mapping. Unknown fields are rejected (R14);
-// unknown fields outside the flow section are still ignored.
+// parseFlowSection reads the flow mapping. Only kinds and stages are accepted
+// (R14): the six keys config scheme 3 removed are rejected with a migration hint
+// and everything else as a plain unknown field, so a v2 file fails on the first
+// key it cannot honour instead of starting as something else.
 func parseFlowSection(path string, node *yaml.Node) (*flowDoc, error) {
 	pairs, err := yamlPairs(path, node, "flow")
 	if err != nil {
@@ -289,15 +263,12 @@ func parseFlowSection(path string, node *yaml.Node) (*flowDoc, error) {
 	for _, pair := range pairs {
 		key, value := pair[0], pair[1]
 		switch key.Value {
-		case "auto", "default_description":
-			// The two keys v2 removed are accepted and ignored: a v1 file that
-			// still carries them must start and behave exactly like a v2 file
-			// (the card's AC: "多写一个已删除的键也照样启动、行为不变"). They are
-			// not read, not validated, not logged, never enter a decision or the
-			// fingerprint — the master switch now lives on each stage and there is
-			// no flow-level fallback any more.
-			_ = value
-			continue
+		case "kinds":
+			kinds, err := parseKinds(path, value)
+			if err != nil {
+				return nil, err
+			}
+			doc.kinds, doc.kindsLine = kinds, value.Line
 		case "stages":
 			stages, err := parseStages(path, value)
 			if err != nil {
@@ -305,14 +276,81 @@ func parseFlowSection(path string, node *yaml.Node) (*flowDoc, error) {
 			}
 			doc.stages, doc.stagesLine = stages, value.Line
 		default:
+			if isV2Key(v2FlowFields, key.Value) {
+				return nil, configErrf(path, key.Line,
+					"flow.%s: 该键在配置 v3 中已删除 (R14)：v3 没有全局派生开关。%s",
+					key.Value, v3MigrationHint)
+			}
 			return nil, configErrf(path, key.Line,
-				"flow: unknown field %q (allowed: stages) (R14)", key.Value)
+				"flow: unknown field %q (allowed: kinds, stages) (R14)", key.Value)
 		}
 	}
 	return doc, nil
 }
 
-// parseStages reads the ordered stage list.
+// parseKinds reads the business kind catalog.
+func parseKinds(path string, node *yaml.Node) ([]kindDoc, error) {
+	if node.Kind != yaml.SequenceNode {
+		return nil, configErrf(path, node.Line, "flow.kinds: expected a list")
+	}
+	out := make([]kindDoc, 0, len(node.Content))
+	for i, item := range node.Content {
+		kind, err := parseKind(path, item, i+1)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, kind)
+	}
+	return out, nil
+}
+
+// parseKind reads one kind entry.
+func parseKind(path string, node *yaml.Node, index int) (kindDoc, error) {
+	field := fmt.Sprintf("flow.kinds[%d]", index)
+	pairs, err := yamlPairs(path, node, field)
+	if err != nil {
+		return kindDoc{}, err
+	}
+	kind := kindDoc{index: index, line: node.Line}
+	for _, pair := range pairs {
+		key, value := pair[0], pair[1]
+		switch key.Value {
+		case "id":
+			v, err := yamlInt(path, value, field+".id")
+			if err != nil {
+				return kindDoc{}, err
+			}
+			kind.id, kind.idSet, kind.idLine = v, true, key.Line
+		case "name":
+			v, err := yamlString(path, value, field+".name")
+			if err != nil {
+				return kindDoc{}, err
+			}
+			kind.name, kind.nameSet, kind.nameLine = v, true, key.Line
+		case "label":
+			if isNullNode(value) {
+				continue
+			}
+			v, err := yamlString(path, value, field+".label")
+			if err != nil {
+				return kindDoc{}, err
+			}
+			kind.label, kind.labelSet, kind.labelLine = v, true, key.Line
+		case "material":
+			v, err := yamlString(path, value, field+".material")
+			if err != nil {
+				return kindDoc{}, err
+			}
+			kind.material, kind.materialLine = v, key.Line
+		default:
+			return kindDoc{}, configErrf(path, key.Line,
+				"%s: unknown field %q (allowed: id, name, label, material) (R13)", field, key.Value)
+		}
+	}
+	return kind, nil
+}
+
+// parseStages reads the ordered stage sequence.
 func parseStages(path string, node *yaml.Node) ([]stageDoc, error) {
 	if node.Kind != yaml.SequenceNode {
 		return nil, configErrf(path, node.Line, "flow.stages: expected a list")
@@ -329,12 +367,26 @@ func parseStages(path string, node *yaml.Node) ([]stageDoc, error) {
 }
 
 // parseStage reads one stage entry.
+//
+// A v2 stage carries the type fields (material) *and* the derivation keys, so a
+// generic unknown-field error would point at material — which the operator would
+// then "fix" by moving it, leaving the derivation keys behind. The v2 keys are
+// therefore looked up first, so today's configuration fails on derive with the
+// migration table attached, which is the one message that helps.
 func parseStage(path string, node *yaml.Node, index int) (stageDoc, error) {
 	field := fmt.Sprintf("flow.stages[%d]", index)
 	pairs, err := yamlPairs(path, node, field)
 	if err != nil {
 		return stageDoc{}, err
 	}
+	for _, pair := range pairs {
+		if isV2Key(v2StageFields, pair[0].Value) {
+			return stageDoc{}, configErrf(path, pair[0].Line,
+				"%s.%s: 该字段在配置 v3 中已删除 (R13)。%s",
+				field, pair[0].Value, v3MigrationHint)
+		}
+	}
+
 	stage := stageDoc{index: index, line: node.Line}
 	for _, pair := range pairs {
 		key, value := pair[0], pair[1]
@@ -360,37 +412,21 @@ func parseStage(path string, node *yaml.Node, index int) (stageDoc, error) {
 				return stageDoc{}, err
 			}
 			stage.label, stage.labelSet, stage.labelLine = v, true, key.Line
-		case "material":
-			v, err := yamlString(path, value, field+".material")
+		case "kinds":
+			v, err := yamlStringList(path, value, field+".kinds")
 			if err != nil {
 				return stageDoc{}, err
 			}
-			stage.material, stage.materialLine = v, key.Line
-		case "open_cards":
-			v, err := yamlString(path, value, field+".open_cards")
-			if err != nil {
-				return stageDoc{}, err
-			}
-			stage.openCards, stage.openCardsSet, stage.openCardsLine = OpenCards(v), true, key.Line
+			stage.kinds, stage.kindsSet, stage.kindsLine = v, true, key.Line
 		case "closing":
 			v, err := yamlBool(path, value, field+".closing")
 			if err != nil {
 				return stageDoc{}, err
 			}
 			stage.closing, stage.closingLine = v, key.Line
-		case "title":
-			if isNullNode(value) {
-				continue
-			}
-			v, err := yamlString(path, value, field+".title")
-			if err != nil {
-				return stageDoc{}, err
-			}
-			stage.title, stage.titleLine = v, key.Line
 		case "description":
-			// D2: the stage description is plain text. null and "" mean the same
-			// thing (no description), because nothing falls back to it any more.
-			stage.descriptionLine = key.Line
+			// R15: the stage description is plain text. null and "" mean the same
+			// thing (no description); nothing falls back to it any more.
 			if isNullNode(value) {
 				continue
 			}
@@ -399,343 +435,69 @@ func parseStage(path string, node *yaml.Node, index int) (stageDoc, error) {
 				return stageDoc{}, err
 			}
 			stage.description = v
-		case "task":
-			// D3: the two states matter. A missing key means "not configured"
-			// (R16 then refuses to start for a single-derived stage); an explicit
-			// "" is a deliberate empty card body and satisfies R16.
-			stage.taskLine = key.Line
-			empty := ""
-			if isNullNode(value) {
-				stage.task = &empty
-				continue
-			}
-			v, err := yamlString(path, value, field+".task")
-			if err != nil {
-				return stageDoc{}, err
-			}
-			stage.task = &v
-		case "kinds":
-			// §5.1: a stage declares the business kinds it accepts. The v3 split
-			// (flow.kinds[] + the R-rules) is a separate card; this reader only
-			// needs the whitelist so a project can materialise its stage rows.
-			v, err := yamlStringList(path, value, field+".kinds")
-			if err != nil {
-				return stageDoc{}, err
-			}
-			stage.kinds, stage.kindsSet, stage.kindsLine = v, true, key.Line
-		case "derive":
-			derive, err := parseDerive(path, value, field)
-			if err != nil {
-				return stageDoc{}, err
-			}
-			stage.derive = derive
 		default:
 			return stageDoc{}, configErrf(path, key.Line,
-				"%s: unknown field %q (allowed: id, name, label, material, open_cards, closing, title, description, task, derive, kinds) (R14)",
+				"%s: unknown field %q (allowed: id, name, label, kinds, closing, description) (R13)",
 				field, key.Value)
 		}
 	}
 	return stage, nil
 }
 
-// parseDerive reads one derive block.
-func parseDerive(path string, node *yaml.Node, field string) (*deriveDoc, error) {
-	pairs, err := yamlPairs(path, node, field+".derive")
-	if err != nil {
-		return nil, err
-	}
-	derive := &deriveDoc{line: node.Line}
-	for _, pair := range pairs {
-		key, value := pair[0], pair[1]
-		switch key.Value {
-		case "auto":
-			v, err := yamlBool(path, value, field+".derive.auto")
-			if err != nil {
-				return nil, err
-			}
-			derive.auto, derive.autoSet, derive.autoLine = v, true, key.Line
-		case "to":
-			v, err := yamlString(path, value, field+".derive.to")
-			if err != nil {
-				return nil, err
-			}
-			derive.to, derive.toSet, derive.toLine = v, true, key.Line
-		case "mode":
-			v, err := yamlString(path, value, field+".derive.mode")
-			if err != nil {
-				return nil, err
-			}
-			derive.mode, derive.modeSet, derive.modeLine = DeriveMode(v), true, key.Line
-		case "source":
-			v, err := yamlString(path, value, field+".derive.source")
-			if err != nil {
-				return nil, err
-			}
-			derive.source, derive.sourceLine = v, key.Line
-		case "format":
-			v, err := yamlString(path, value, field+".derive.format")
-			if err != nil {
-				return nil, err
-			}
-			derive.format, derive.formatLine = v, key.Line
-		case "items":
-			items, err := parseItems(path, value, field+".derive")
-			if err != nil {
-				return nil, err
-			}
-			derive.items, derive.itemsLine = items, value.Line
-		default:
-			return nil, configErrf(path, key.Line,
-				"%s.derive: unknown field %q (allowed: auto, to, mode, source, format, items) (R14)", field, key.Value)
-		}
-	}
-	return derive, nil
-}
-
-// parseItems reads the fanout entry list.
-func parseItems(path string, node *yaml.Node, field string) ([]itemDoc, error) {
-	if node.Kind != yaml.SequenceNode {
-		return nil, configErrf(path, node.Line, "%s.items: expected a list", field)
-	}
-	out := make([]itemDoc, 0, len(node.Content))
-	for i, entry := range node.Content {
-		item, err := parseItem(path, entry, field, i+1)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, item)
-	}
-	return out, nil
-}
-
-// parseItem reads one fanout entry.
-func parseItem(path string, node *yaml.Node, field string, index int) (itemDoc, error) {
-	name := fmt.Sprintf("%s.items[%d]", field, index)
-	pairs, err := yamlPairs(path, node, name)
-	if err != nil {
-		return itemDoc{}, err
-	}
-	item := itemDoc{index: index, line: node.Line}
-	for _, pair := range pairs {
-		key, value := pair[0], pair[1]
-		switch key.Value {
-		case "key":
-			v, err := yamlString(path, value, name+".key")
-			if err != nil {
-				return itemDoc{}, err
-			}
-			item.key, item.keySet, item.keyLine = v, true, key.Line
-		case "title":
-			v, err := yamlString(path, value, name+".title")
-			if err != nil {
-				return itemDoc{}, err
-			}
-			item.title, item.titleLine = v, key.Line
-		case "body_md":
-			v, err := yamlString(path, value, name+".body_md")
-			if err != nil {
-				return itemDoc{}, err
-			}
-			item.bodyMD, item.bodyLine = v, key.Line
-		case "priority":
-			v, err := yamlInt(path, value, name+".priority")
-			if err != nil {
-				return itemDoc{}, err
-			}
-			item.priority, item.priorityLine = v, key.Line
-		case "depends_on":
-			v, err := yamlStringList(path, value, name+".depends_on")
-			if err != nil {
-				return itemDoc{}, err
-			}
-			item.dependsOn, item.dependsOnLine = v, key.Line
-		default:
-			return itemDoc{}, configErrf(path, key.Line,
-				"%s: unknown field %q (allowed: key, title, body_md, priority, depends_on) (R14)", name, key.Value)
-		}
-	}
-	return item, nil
-}
-
 // flowConfig builds the plain model from the parsed document.
 func (d *flowDoc) flowConfig(source string) (FlowConfig, error) {
 	flow := FlowConfig{Source: source}
+
+	flow.Kinds = make([]Kind, 0, len(d.kinds))
+	for i := range d.kinds {
+		kind := &d.kinds[i]
+		flow.Kinds = append(flow.Kinds, Kind{
+			ID:       kind.id,
+			Name:     strings.TrimSpace(kind.name),
+			Label:    strings.TrimSpace(kind.label),
+			Material: kind.material,
+		})
+	}
+
 	flow.Stages = make([]Stage, 0, len(d.stages))
 	for i := range d.stages {
-		flow.Stages = append(flow.Stages, d.stages[i].stage())
+		stageDoc := &d.stages[i]
+		stage := Stage{
+			ID:          stageDoc.id,
+			Name:        strings.TrimSpace(stageDoc.name),
+			Label:       strings.TrimSpace(stageDoc.label),
+			Closing:     stageDoc.closing,
+			Description: stageDoc.description,
+		}
+		names := make([]string, 0, len(stageDoc.kinds))
+		ids := make([]int, 0, len(stageDoc.kinds))
+		for _, raw := range stageDoc.kinds {
+			name := strings.TrimSpace(raw)
+			kind, ok := flow.KindByName(name)
+			if !ok {
+				// validate (R9) already rejected this; the guard keeps a caller
+				// that skips validation from materialising a stage row with an
+				// empty whitelist.
+				return FlowConfig{}, configErrf(d.path, lineOf(stageDoc.kindsLine, stageDoc.line),
+					"flow.stages[%d].kinds: unknown business kind %q (R9)", stageDoc.index, name)
+			}
+			names = append(names, name)
+			ids = append(ids, kind.ID)
+		}
+		stage.KindNames = names
+		stage.KindIDs = ids
+		flow.Stages = append(flow.Stages, stage)
 	}
-	sequence, err := d.stageSequence(source, flow.Stages)
-	if err != nil {
-		return FlowConfig{}, err
-	}
-	flow.StageSeq = sequence
+
 	return flow, nil
 }
 
-// stageSequence builds the stage sequence a project materialises (§5.1).
-//
-// A document whose entries declare `kinds` is read as a stage sequence, in
-// document order. A document that declares none (every v2 configuration, the
-// built-in flow) gets the built-in three stages, so the existing files keep
-// starting before the kinds/stages split lands (that split is a separate card).
-// Either way every kind name is resolved to its id here: kinds_json stores ids,
-// and a name the flow does not know is a configuration error rather than a stage
-// row with an empty whitelist.
-func (d *flowDoc) stageSequence(source string, kindTable []Stage) ([]FlowStage, error) {
-	declared := false
-	for i := range d.stages {
-		if d.stages[i].kindsSet {
-			declared = true
-			break
+// isV2Key reports whether value is one of the removed v2 keys.
+func isV2Key(keys []string, value string) bool {
+	for _, key := range keys {
+		if key == value {
+			return true
 		}
 	}
-
-	if !declared {
-		return transitionalStageSequence(source, kindTable)
-	}
-
-	sequence := make([]FlowStage, 0, len(d.stages))
-	lines := make([]int, 0, len(d.stages))
-	for i := range d.stages {
-		stage := &d.stages[i]
-		if len(stage.kinds) == 0 {
-			return nil, configErrf(d.path, stage.line,
-				"flow.stages[%d].kinds: must list at least one business kind", stage.index)
-		}
-		sequence = append(sequence, FlowStage{
-			ID:        stage.id,
-			Name:      strings.TrimSpace(stage.name),
-			Label:     strings.TrimSpace(stage.label),
-			KindNames: stage.kinds,
-		})
-		lines = append(lines, stage.kindsLine)
-	}
-	if err := resolveStageKindIDs(d.path, sequence, lines, kindTable); err != nil {
-		return nil, err
-	}
-	return sequence, nil
-}
-
-// transitionalStageSequence answers the stage sequence of a document that
-// declares none — i.e. every v2 configuration and the built-in flow.
-//
-// Two rules, both temporary until the v3 configuration split (flow.kinds[] +
-// flow.stages[], R1–R17) lands in its own card:
-//
-//   - no flow section at all (the built-in default flow) gets the three stages of
-//     the tech design's v3 sample (§5.1: 立项 / 方案 / 实施);
-//   - a flow *section* without a stage sequence gets one stage per configured
-//     kind, in configured order. That is what today's configuration actually
-//     describes — `flow.stages[]` is the chain of kind stages — so a project
-//     materialises exactly those stages instead of three stages naming kinds the
-//     file may not have.
-func transitionalStageSequence(source string, kindTable []Stage) ([]FlowStage, error) {
-	if source == BuiltinFlowSource {
-		sequence := builtinStageSequence()
-		if err := resolveStageKindIDs("", sequence, nil, kindTable); err != nil {
-			return nil, err
-		}
-		return sequence, nil
-	}
-
-	sequence := make([]FlowStage, 0, len(kindTable))
-	for _, kind := range kindTable {
-		sequence = append(sequence, FlowStage{
-			ID:        kind.ID,
-			Name:      kind.Name,
-			Label:     kind.LabelOrName(),
-			KindNames: []string{kind.Name},
-		})
-	}
-	if err := resolveStageKindIDs("", sequence, nil, kindTable); err != nil {
-		return nil, err
-	}
-	return sequence, nil
-}
-
-// resolveStageKindIDs fills KindIDs from the kind table. lines carries the
-// configuration line of each stage's kinds field so the error names the line to
-// fix; a nil entry falls back to the stage order only.
-func resolveStageKindIDs(path string, sequence []FlowStage, lines []int, kindTable []Stage) error {
-	for i := range sequence {
-		line := 0
-		if i < len(lines) {
-			line = lines[i]
-		}
-		ids := make([]int, 0, len(sequence[i].KindNames))
-		for _, raw := range sequence[i].KindNames {
-			name := strings.TrimSpace(raw)
-			id, ok := kindIDByName(kindTable, name)
-			if !ok {
-				return configErrf(path, line,
-					"flow.stages[%d].kinds: unknown business kind %q (configured kinds: %s)",
-					i+1, name, strings.Join(kindNames(kindTable), ", "))
-			}
-			ids = append(ids, id)
-		}
-		sequence[i].KindIDs = ids
-	}
-	return nil
-}
-
-// kindIDByName resolves a kind name against the kind table.
-func kindIDByName(kindTable []Stage, name string) (int, bool) {
-	for _, stage := range kindTable {
-		if stage.Name == name {
-			return stage.ID, true
-		}
-	}
-	return 0, false
-}
-
-// kindNames lists the kind names of the table, for the error message above.
-func kindNames(kindTable []Stage) []string {
-	out := make([]string, 0, len(kindTable))
-	for _, stage := range kindTable {
-		out = append(out, stage.Name)
-	}
-	return out
-}
-
-// stage builds the plain model of one stage.
-func (s *stageDoc) stage() Stage {
-	openCards := OpenCardsSingle
-	if s.openCardsSet {
-		openCards = s.openCards
-	}
-	out := Stage{
-		ID:          s.id,
-		Name:        strings.TrimSpace(s.name),
-		Label:       strings.TrimSpace(s.label),
-		Material:    s.material,
-		OpenCards:   openCards,
-		Closing:     s.closing,
-		Title:       s.title,
-		Description: s.description,
-		Task:        s.task,
-		Derive:      Derive{Mode: DeriveNone},
-	}
-	if s.derive != nil {
-		out.Derive = Derive{
-			Auto:   s.derive.auto,
-			To:     strings.TrimSpace(s.derive.to),
-			Mode:   s.derive.mode,
-			Source: s.derive.source,
-			Format: s.derive.format,
-		}
-		if out.Derive.Mode == "" {
-			out.Derive.Mode = DeriveNone
-		}
-		for i := range s.derive.items {
-			item := &s.derive.items[i]
-			out.Derive.Items = append(out.Derive.Items, DeriveItem{
-				Key:       strings.TrimSpace(item.key),
-				Title:     item.title,
-				BodyMD:    item.bodyMD,
-				Priority:  item.priority,
-				DependsOn: item.dependsOn,
-			})
-		}
-	}
-	return out
+	return false
 }

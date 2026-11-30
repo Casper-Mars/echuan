@@ -37,8 +37,9 @@ func CreateTask(ctx context.Context, s *storedb.Store, in CreateTaskInput) (Task
 	return out, err
 }
 
-// CreateTaskTx is CreateTask inside a caller-owned transaction. The flow hook
-// uses it to create successors atomically with the approval that triggers them.
+// CreateTaskTx is CreateTask inside a caller-owned transaction. It is the seam a
+// caller uses to create a task atomically with the state change that justifies it
+// (project creation, the stage gate), so the two can never disagree.
 func CreateTaskTx(ctx context.Context, tx *sql.Tx, in CreateTaskInput) (Task, error) {
 	// The attempt budget is resolved by the service layer
 	// (app/v3.Service.attemptLimit): the configured max_attempts for omitted or

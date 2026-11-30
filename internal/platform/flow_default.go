@@ -4,65 +4,32 @@ package platform
 // has no flow section and the built-in default flow takes over.
 const BuiltinFlowSource = "<builtin>"
 
-// builtinFlowYAML is the built-in default flow: the exact flow the platform ran
-// before the flow became configurable (§8.7), field for field.
+// builtinFlowYAML is the built-in default flow: the config scheme 3 sample of the
+// tech design (§5.1), field for field (R17).
 //
-// The stage names are deliberately requirement/design/breakdown/dev. They are
-// the audit rule strings (AC7 needs "requirement->design" verbatim) and the
-// keys kit's presetByKind already uses, so an existing agent configuration
-// keeps working; label carries the Chinese display name the board has always
-// shown.
+// The kind ids 1–4 keep their built-in names (R6): they are the ids the existing
+// database already uses for tasks.kind, and kit's presetByKind is keyed by them.
+// The stage names are the three phases of the documented sample — intake /
+// solution / delivery (立项 / 方案 / 实施), with the two middle task types
+// (design / breakdown) sharing one stage. The last stage is the closing one
+// (R12): finishing it completes the project.
 //
-// The explicit task: "" on design and breakdown is load-bearing (R-I): AC4
-// requires their description_md to stay exactly empty, and there is no flow-level
-// fallback to fill it in any more. An explicit empty string is also what satisfies
-// R16, which otherwise refuses to start when a single-derived stage has no task
-// template at all.
-//
-// Every stage that derives the next one has to say derive.auto: true: there is
-// no flow-level switch any more (D1), so a missing switch would silently break
-// the built-in chain (R-B). The requirement stage's description is what makes it
-// visible in the stage list that the entry is manual (D10).
-//
-// open_cards: multiple on dev reproduces "a project can run many cards in
-// parallel"; closing: true marks the stage whose settlement opens the project
-// merge PR.
-const builtinFlowYAML = `stages:
-  - id: 1
-    name: requirement
-    label: 需求
-    material: requirement
-    description: "人工建卡入口，不自动派生下游"
-    derive: { auto: true, to: design, mode: single }
-  - id: 2
-    name: design
-    label: 方案
-    material: design
-    title: "技术方案"
-    description: "把需求展开成技术方案：目标与范围、接口与数据、风险与验证方式"
-    task: ""
-    derive: { auto: true, to: breakdown, mode: single }
-  - id: 3
-    name: breakdown
-    label: 拆解
-    material: plan
-    title: "任务拆分"
-    description: "把方案拆成可独立验收的开发卡"
-    task: ""
-    derive: { auto: true, to: dev, mode: list, source: artifact, format: json }
-  - id: 4
-    name: dev
-    label: 开发
-    material: report
-    open_cards: multiple
-    closing: true
-    description: "实现与自测，交付物写入任务报告"
-    derive: { mode: none }
+// The platform task types (orchestrate 5, settle 6) are deliberately absent:
+// they are built in (§4.3) and may not be declared in flow.kinds (R2/R3).
+const builtinFlowYAML = `kinds:
+  - { id: 1, name: requirement, label: 需求, material: requirement }
+  - { id: 2, name: design, label: 方案, material: design }
+  - { id: 3, name: breakdown, label: 拆解, material: plan }
+  - { id: 4, name: dev, label: 开发, material: report }
+stages:
+  - { id: 1, name: intake, label: 立项, description: "需求与范围", kinds: [requirement] }
+  - { id: 2, name: solution, label: 方案, kinds: [design, breakdown] }
+  - { id: 3, name: delivery, label: 实施, kinds: [dev], closing: true }
 `
 
 // DefaultFlowProfile returns the built-in default flow. It runs the same parser
 // and the same R1–R17 validation as a configured flow: the default is not a
-// special case the rules may skip (R13).
+// special case the rules may skip.
 //
 // The returned value is re-parsed on every call, so callers own their copy.
 func DefaultFlowProfile() FlowConfig {

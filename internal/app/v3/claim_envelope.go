@@ -73,17 +73,24 @@ func (s *Service) ClaimEnvelope(ctx context.Context, task storev3.Task) (ClaimEn
 	}, nil
 }
 
-// hasDownstreamClosing reports whether a later card of a closing stage still
-// depends on this one. "Closing" is the stage whose settlement opens the project
-// merge PR, so this is the "is the project's last card" question the claim
-// envelope answers (§7.6). For the built-in default flow the closing stage is
-// dev, which is exactly the hard-coded question of the previous release.
+// hasDownstreamClosing reports whether a later task of a closing stage's *kinds*
+// still depends on this one. "Closing" marks the last stage of the sequence
+// (R12), so this is the "is the project's last task" question the claim envelope
+// answers (§7.6).
+//
+// The question is asked per business kind: since config scheme 3 a stage is a
+// phase of the project and no longer a task type, so the closing stage's id is
+// project_stages.flow_stage_id — not a tasks.kind. Its whitelist carries the kind
+// ids, and those are what HasDownstream compares against. For the built-in
+// default flow the closing stage is delivery, whose only kind is dev, which is
+// exactly the hard-coded question of the previous release.
 func (s *Service) hasDownstreamClosing(ctx context.Context, taskPK int64) (bool, error) {
-	for _, stage := range s.flow.Stages {
-		if !stage.Closing {
-			continue
-		}
-		has, err := storev3.HasDownstream(ctx, s.st.Read(), taskPK, enum.TaskKind(stage.ID))
+	stage, ok := s.flow.ClosingStage()
+	if !ok {
+		return false, nil
+	}
+	for _, kindID := range stage.KindIDs {
+		has, err := storev3.HasDownstream(ctx, s.st.Read(), taskPK, enum.TaskKind(kindID))
 		if err != nil {
 			return false, Translate(err)
 		}

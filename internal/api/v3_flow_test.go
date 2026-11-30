@@ -14,30 +14,22 @@ import (
 	storev3 "github.com/Casper-Mars/echuan/internal/store/v3"
 )
 
-// flowConfigYAML is the configured-flow fixture: the built-in chain with dev
-// handing over to a new stage, whose task template names the upstream card. Every
-// deriving stage spells out derive.auto: true and there is no flow-level switch.
+// flowConfigYAML is the configured-flow fixture: the documented sample plus one
+// extra business kind (id 7, safety_review) with a stage of its own. The extra kind
+// proves that the two segments are read from the file, not from the built-in
+// default, and that a configured id above 6 still works.
 const flowConfigYAML = `flow:
+  kinds:
+    - { id: 1, name: requirement, label: 需求, material: requirement }
+    - { id: 2, name: design, label: 方案, material: design }
+    - { id: 3, name: breakdown, label: 拆解, material: plan }
+    - { id: 4, name: dev, label: 开发, material: report }
+    - { id: 7, name: safety_review, label: 安全评审, material: report }
   stages:
-    - { id: 1, name: requirement, label: 需求, material: requirement, description: 人工建卡入口, derive: { auto: true, to: design, mode: single } }
-    - { id: 2, name: design, label: 方案, material: design, title: "技术方案", task: "", description: 把需求展开成技术方案, derive: { auto: true, to: breakdown, mode: single } }
-    - { id: 3, name: breakdown, label: 拆解, material: plan, title: "任务拆分", task: "", description: 把方案拆成可独立验收的开发卡, derive: { auto: true, to: dev, mode: list, source: artifact, format: json } }
-    - id: 4
-      name: dev
-      label: 开发
-      material: report
-      open_cards: multiple
-      closing: true
-      description: 实现与自测
-      derive: { auto: true, to: safety_review, mode: single }
-    - id: 5
-      name: safety_review
-      label: 安全评审
-      material: report
-      title: "安全评审：{上游卡标题}"
-      description: 安全评审环节的阶段描述
-      task: "针对 {上游卡号} 做安全评审"
-      derive: { mode: none }
+    - { id: 1, name: intake, label: 立项, kinds: [requirement] }
+    - { id: 2, name: solution, label: 方案, kinds: [design, breakdown] }
+    - { id: 3, name: delivery, label: 实施, kinds: [dev] }
+    - { id: 4, name: safety, label: 安全, kinds: [safety_review], closing: true }
 `
 
 // newAPIServerWithFlow builds the router from a flow parsed by the real startup
@@ -56,10 +48,19 @@ func newAPIServerWithFlow(t *testing.T, body string) (*apiServer, string) {
 	return newAPIServerWithConfig(t, cfg), path
 }
 
-// TestFlowEndpointMatchesConfig covers AC1/AC2 on the HTTP side: the effective
-// stage table is served in configured order, field by field, together with the
-// provenance of the configuration that produced it.
-func TestFlowEndpointMatchesConfig(t *testing.T) {
+// newAPIServerWithFlowServer is the flow-configured server plus the config body
+// this file always uses.
+func newAPIServerWithFlowServer(t *testing.T) *apiServer {
+	t.Helper()
+	server, _ := newAPIServerWithFlow(t, flowConfigYAML)
+	return server
+}
+
+// TestFlowEndpointServesBothSegments is the scheme-3 wire contract (§6.2): GET
+// /v1/flow answers kinds[] and stages[], the platform task types appear in
+// kinds[] with platform: true, and a stage whitelist only ever contains business
+// kind names.
+func TestFlowEndpointServesBothSegments(t *testing.T) {
 	a, path := newAPIServerWithFlow(t, flowConfigYAML)
 
 	resp, payload := a.do(t, http.MethodGet, "/v1/flow", nil)
@@ -74,72 +75,97 @@ func TestFlowEndpointMatchesConfig(t *testing.T) {
 	if flow.Source != path {
 		t.Errorf("source = %q, want %q", flow.Source, path)
 	}
+	if flow.Scheme != 3 {
+		t.Errorf("scheme = %d, want 3", flow.Scheme)
+	}
 	if len(flow.Fingerprint) != 12 {
 		t.Errorf("fingerprint = %q, want 12 characters", flow.Fingerprint)
 	}
 
-	// AC3/AC11 at the wire level: no flow-level "auto" any more, and every
-	// stage carries a "task" key next to its "description".
+	// kinds[]: the five configured business kinds, then the two platform types.
+	if len(flow.Kinds) != 7 {
+		t.Fatalf("kinds = %d (%+v), want 5 business + 2 platform", len(flow.Kinds), flow.Kinds)
+	}
+	business := flow.Kinds[:5]
+	wantBusiness := []struct {
+		id       int
+		name     string
+		label    string
+		material string
+	}{
+		{1, "requirement", "需求", "requirement"},
+		{2, "design", "方案", "design"},
+		{3, "breakdown", "拆解", "plan"},
+		{4, "dev", "开发", "report"},
+		{7, "safety_review", "安全评审", "report"},
+	}
+	for i, want := range wantBusiness {
+		got := business[i]
+		if got.ID != want.id || got.Name != want.name || got.Label != want.label || got.Material != want.material {
+			t.Errorf("kinds[%d] = %+v, want %+v", i, got, want)
+		}
+		if got.Platform {
+			t.Errorf("business kind %q is marked platform: true", got.Name)
+		}
+	}
+	platformKinds := flow.Kinds[5:]
+	wantPlatform := []struct {
+		id       int
+		name     string
+		label    string
+		material string
+	}{
+		{5, "orchestrate", "编排", "report"},
+		{6, "settle", "结算", "report"},
+	}
+	for i, want := range wantPlatform {
+		got := platformKinds[i]
+		if got.ID != want.id || got.Name != want.name || got.Label != want.label || got.Material != want.material {
+			t.Errorf("platform kind %d = %+v, want %+v", i, got, want)
+		}
+		if !got.Platform {
+			t.Errorf("platform kind %q is not marked platform: true", got.Name)
+		}
+	}
+
+	// stages[]: in configured order, with the business whitelist only.
+	if len(flow.Stages) != 4 {
+		t.Fatalf("stages = %d, want 4", len(flow.Stages))
+	}
+	wantStages := []struct {
+		name    string
+		label   string
+		kinds   string
+		closing bool
+	}{
+		{"intake", "立项", "requirement", false},
+		{"solution", "方案", "design,breakdown", false},
+		{"delivery", "实施", "dev", false},
+		{"safety", "安全", "safety_review", true},
+	}
+	for i, want := range wantStages {
+		got := flow.Stages[i]
+		if got.Name != want.name || got.Label != want.label || got.Closing != want.closing {
+			t.Errorf("stages[%d] = %+v, want %+v", i, got, want)
+		}
+		if gotKinds := strings.Join(got.Kinds, ","); gotKinds != want.kinds {
+			t.Errorf("stages[%d] kinds = %q, want %q", i, gotKinds, want.kinds)
+		}
+		for _, name := range got.Kinds {
+			if name == "orchestrate" || name == "settle" {
+				t.Errorf("stage %q whitelist contains the platform kind %q", got.Name, name)
+			}
+		}
+	}
+
+	// The wire shape itself: no v2 key survived anywhere in the payload.
 	var raw map[string]any
 	if err := json.Unmarshal(payload, &raw); err != nil {
 		t.Fatalf("decode payload: %v", err)
 	}
-	if _, ok := raw["auto"]; ok {
-		t.Error(`top-level "auto" is still served; the switch is per stage now`)
-	}
-	rawStages, ok := raw["stages"].([]any)
-	if !ok || len(rawStages) != 5 {
-		t.Fatalf("payload stages = %v, want 5 objects", raw["stages"])
-	}
-	for i, rawStage := range rawStages {
-		stage, ok := rawStage.(map[string]any)
-		if !ok {
-			t.Fatalf("stage %d = %v, want an object", i, rawStage)
-		}
-		if _, ok := stage["task"]; !ok {
-			t.Errorf("stage %d (%v) has no \"task\" key", i, stage["name"])
-		}
-	}
-
-	want := []struct {
-		id        int
-		name      string
-		label     string
-		material  string
-		openCards string
-		closing   bool
-		title     string
-		desc      string
-		task      string
-		mode      string
-		to        string
-	}{
-		{1, "requirement", "需求", "requirement", "single", false, "", "人工建卡入口", "", "single", "design"},
-		{2, "design", "方案", "design", "single", false, "技术方案", "把需求展开成技术方案", "", "single", "breakdown"},
-		{3, "breakdown", "拆解", "plan", "single", false, "任务拆分", "把方案拆成可独立验收的开发卡", "", "list", "dev"},
-		{4, "dev", "开发", "report", "multiple", true, "", "实现与自测", "", "single", "safety_review"},
-		{5, "safety_review", "安全评审", "report", "single", false, "安全评审：{上游卡标题}", "安全评审环节的阶段描述", "针对 {上游卡号} 做安全评审", "none", ""},
-	}
-	if len(flow.Stages) != len(want) {
-		t.Fatalf("stages = %d, want %d", len(flow.Stages), len(want))
-	}
-	for i, w := range want {
-		got := flow.Stages[i]
-		if got.ID != w.id || got.Name != w.name || got.Label != w.label || got.Material != w.material {
-			t.Errorf("stage %d = id=%d name=%q label=%q material=%q, want %d/%s/%s/%s",
-				i, got.ID, got.Name, got.Label, got.Material, w.id, w.name, w.label, w.material)
-		}
-		if got.OpenCards != w.openCards || got.Closing != w.closing {
-			t.Errorf("stage %s open_cards=%q closing=%t, want %q/%t",
-				got.Name, got.OpenCards, got.Closing, w.openCards, w.closing)
-		}
-		if got.Title != w.title || got.Description != w.desc || got.Task != w.task {
-			t.Errorf("stage %s title=%q description=%q task=%q, want %q/%q/%q",
-				got.Name, got.Title, got.Description, got.Task, w.title, w.desc, w.task)
-		}
-		if got.Derive.Mode != w.mode || got.Derive.To != w.to {
-			t.Errorf("stage %s derive=mode=%q to=%q, want %q/%q",
-				got.Name, got.Derive.Mode, got.Derive.To, w.mode, w.to)
+	for _, gone := range []string{"auto", "task", "derive", "open_cards", "title"} {
+		if _, ok := raw[gone]; ok {
+			t.Errorf("payload still carries the removed key %q", gone)
 		}
 	}
 }
@@ -156,53 +182,70 @@ func TestDefaultFlowEndpoint(t *testing.T) {
 	if !flow.Default || flow.Source != platform.BuiltinFlowSource {
 		t.Errorf("default=%t source=%q, want the built-in default", flow.Default, flow.Source)
 	}
+
 	names := make([]string, 0, len(flow.Stages))
 	for _, stage := range flow.Stages {
 		names = append(names, stage.Name)
 	}
-	if strings.Join(names, ",") != "requirement,design,breakdown,dev" {
-		t.Errorf("stage names = %v, want the built-in chain", names)
+	if strings.Join(names, ",") != "intake,solution,delivery" {
+		t.Errorf("stage names = %v, want the built-in three stages", names)
+	}
+
+	kindNames := make([]string, 0, len(flow.Kinds))
+	platformMarked := make(map[string]bool, len(flow.Kinds))
+	for _, kind := range flow.Kinds {
+		kindNames = append(kindNames, kind.Name)
+		platformMarked[kind.Name] = kind.Platform
+	}
+	if strings.Join(kindNames, ",") != "requirement,design,breakdown,dev,orchestrate,settle" {
+		t.Errorf("kind names = %v, want the four built-in kinds plus the two platform types", kindNames)
+	}
+	if !platformMarked["orchestrate"] || !platformMarked["settle"] {
+		t.Errorf("platform flags = %v, want orchestrate and settle marked", platformMarked)
+	}
+	if platformMarked["requirement"] || platformMarked["dev"] {
+		t.Errorf("platform flags = %v, a business kind is marked platform", platformMarked)
 	}
 }
 
-// TestCreateTaskByStageSpelling covers §7.3's three accepted spellings and the
-// outbound kind projection (§7.4): name, label and numeric id all land on the
-// same stage id, and the response carries kind/kind_id/kind_label/material_kind.
-func TestCreateTaskByStageSpelling(t *testing.T) {
+// TestCreateTaskByKindSpelling covers the three accepted spellings and the
+// outbound kind projection: name, label and numeric id all land on the same kind
+// id, and the response carries kind/kind_id/kind_label/material_kind.
+func TestCreateTaskByKindSpelling(t *testing.T) {
 	a := newAPIServerWithFlowServer(t)
 	a.seedProduct(t, "APP")
 	_, payload := a.do(t, http.MethodPost, "/v1/projects", map[string]any{"product_id": "APP", "name": "p"})
 	project := decodeBody[v3ProjectResponse](t, payload)
 
 	resp, payload := a.do(t, http.MethodPost, "/v1/tasks", map[string]any{
-		"project_id": project.ProjectID, "kind": "safety_review", "title": "安全评审卡",
+		"project_id": project.ProjectID, "kind": "safety_review", "title": "安全评审任务",
 	})
 	if resp.StatusCode != http.StatusCreated {
 		t.Fatalf("create by name = %d (%s)", resp.StatusCode, payload)
 	}
 	byName := decodeBody[v3TaskResponse](t, payload)
-	if byName.Kind != "safety_review" || byName.KindID != 5 || byName.KindLabel != "安全评审" || byName.MaterialKind != "report" {
+	if byName.Kind != "safety_review" || byName.KindID != 7 || byName.KindLabel != "安全评审" || byName.MaterialKind != "report" {
 		t.Errorf("create by name = kind=%q kind_id=%d kind_label=%q material_kind=%q",
 			byName.Kind, byName.KindID, byName.KindLabel, byName.MaterialKind)
 	}
 
-	// A second single-open card of the same stage is a 409 by design; use a
-	// fresh project for the label spelling.
 	_, payload = a.do(t, http.MethodPost, "/v1/projects", map[string]any{"product_id": "APP", "name": "p2"})
 	project2 := decodeBody[v3ProjectResponse](t, payload)
 	resp, payload = a.do(t, http.MethodPost, "/v1/tasks", map[string]any{
-		"project_id": project2.ProjectID, "kind": "安全评审", "title": "按显示名建卡",
+		"project_id": project2.ProjectID, "kind": "安全评审", "title": "按显示名建任务",
 	})
 	if resp.StatusCode != http.StatusCreated {
 		t.Fatalf("create by label = %d (%s)", resp.StatusCode, payload)
 	}
 	byLabel := decodeBody[v3TaskResponse](t, payload)
-	if byLabel.Kind != "safety_review" || byLabel.KindID != 5 {
-		t.Errorf("create by label = kind=%q kind_id=%d, want safety_review/5", byLabel.Kind, byLabel.KindID)
+	if byLabel.Kind != "safety_review" || byLabel.KindID != 7 {
+		t.Errorf("create by label = kind=%q kind_id=%d, want safety_review/7", byLabel.Kind, byLabel.KindID)
 	}
 
+	_, payload = a.do(t, http.MethodPost, "/v1/projects", map[string]any{"product_id": "APP", "name": "p3"})
+	project3 := decodeBody[v3ProjectResponse](t, payload)
 	resp, payload = a.do(t, http.MethodPost, "/v1/tasks", map[string]any{
-		"project_id": project.ProjectID, "kind": "4", "title": "按数字 id 建卡",
+		"project_id": project3.ProjectID, "kind": "4", "title": "按数字 id 建任务",
 	})
 	if resp.StatusCode != http.StatusCreated {
 		t.Fatalf("create by id = %d (%s)", resp.StatusCode, payload)
@@ -213,9 +256,11 @@ func TestCreateTaskByStageSpelling(t *testing.T) {
 	}
 }
 
-// TestUnknownStageNameListsAvailable covers the 400 of §7.1: a spelling the flow
-// does not know answers with the usable names, not a bare "invalid kind".
-func TestUnknownStageNameListsAvailable(t *testing.T) {
+// TestUnknownKindListsBusinessKindsOnly covers the 400 of the kind resolver: a
+// spelling the flow does not know answers with the configured business kinds, and
+// the platform task types are deliberately absent from that list (a client may not
+// create them).
+func TestUnknownKindListsBusinessKindsOnly(t *testing.T) {
 	a := newAPIServerWithFlowServer(t)
 	a.seedProduct(t, "APP")
 	_, payload := a.do(t, http.MethodPost, "/v1/projects", map[string]any{"product_id": "APP", "name": "p"})
@@ -236,60 +281,78 @@ func TestUnknownStageNameListsAvailable(t *testing.T) {
 			t.Errorf("error body does not list %q: %s", want, payload)
 		}
 	}
+	for _, unwanted := range []string{"orchestrate", "编排", "settle", "结算"} {
+		if strings.Contains(string(payload), unwanted) {
+			t.Errorf("error body offers the platform kind %q: %s", unwanted, payload)
+		}
+	}
 }
 
-// TestClaimAndHeartbeatByStageName covers AC5's platform half: the heartbeat
-// declares the new stage by name, and claim leases the card by the same name.
-func TestClaimAndHeartbeatByStageName(t *testing.T) {
+// TestPlatformKindNameResolvesOnTheWire covers the other half of ResolveKind: a
+// heartbeat and a claim written with "orchestrate" resolve to id 5 instead of
+// failing as "not in the flow". No task of that kind exists yet (creating one is
+// the stage-gate card), so the claim answers 204.
+func TestPlatformKindNameResolvesOnTheWire(t *testing.T) {
 	a := newAPIServerWithFlowServer(t)
 	a.seedProduct(t, "APP")
-	_, payload := a.do(t, http.MethodPost, "/v1/projects", map[string]any{"product_id": "APP", "name": "p"})
-	project := decodeBody[v3ProjectResponse](t, payload)
-	_, _ = a.do(t, http.MethodPost, "/v1/tasks", map[string]any{
-		"project_id": project.ProjectID, "kind": "safety_review", "title": "安全评审卡",
-	})
 
 	resp, payload := a.do(t, http.MethodPost, "/v1/workers/heartbeat", map[string]any{
-		"worker_id": "w_sec", "kinds": []string{"safety_review"},
+		"worker_id": "w_orch", "kinds": []string{"orchestrate", "settle"},
 	})
 	if resp.StatusCode != http.StatusNoContent {
 		t.Fatalf("heartbeat = %d (%s)", resp.StatusCode, payload)
 	}
-	resp, payload = a.do(t, http.MethodGet, "/v1/workers", nil)
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("list workers = %d (%s)", resp.StatusCode, payload)
-	}
-	workers := decodeBody[v3WorkerListResponse](t, payload)
-	if len(workers.Items) != 1 || len(workers.Items[0].Kinds) != 1 || workers.Items[0].Kinds[0] != "safety_review" {
-		t.Fatalf("worker kinds = %+v, want [safety_review]", workers.Items)
-	}
 
-	resp, payload = a.do(t, http.MethodPost, "/v1/tasks/claim", map[string]any{
-		"worker_id": "w_sec", "kind": "safety_review",
-	})
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("claim = %d (%s)", resp.StatusCode, payload)
-	}
-	envelope := decodeBody[v3ClaimResponse](t, payload)
-	if envelope.Task.Kind != "safety_review" || envelope.Task.KindID != 5 || envelope.Task.KindLabel != "安全评审" {
-		t.Errorf("claimed kind = %q/%d/%q, want safety_review/5/安全评审",
-			envelope.Task.Kind, envelope.Task.KindID, envelope.Task.KindLabel)
+	for _, name := range []string{"orchestrate", "编排", "5"} {
+		resp, payload = a.do(t, http.MethodPost, "/v1/tasks/claim", map[string]any{
+			"worker_id": "w_orch", "kind": name,
+		})
+		if resp.StatusCode != http.StatusNoContent {
+			t.Fatalf("claim %q = %d (%s), want 204 (kind resolved, no task waiting)", name, resp.StatusCode, payload)
+		}
 	}
 }
 
-// TestUnknownKindRendersAsNumber covers §7.4's history rule: a card whose stage
-// the configuration no longer has still lists, as kind(<id>).
+// TestPlatformTaskRendersItsOwnName covers the outbound projection of a platform
+// task: kind 5 renders as orchestrate/编排 with material report, not as kind(5).
+func TestPlatformTaskRendersItsOwnName(t *testing.T) {
+	a := newAPIServer(t)
+	a.seedProduct(t, "APP")
+	_, payload := a.do(t, http.MethodPost, "/v1/projects", map[string]any{"product_id": "APP", "name": "p"})
+	project := decodeBody[v3ProjectResponse](t, payload)
+
+	// Written through the store: the platform creates these tasks, not a client.
+	if _, err := storev3.CreateTask(context.Background(), a.store, storev3.CreateTaskInput{
+		ProjectID: project.ProjectID, TaskID: "t_orch", Kind: enum.Orchestrate,
+		Title: "阶段编排：立项", MaxAttempts: 3, Now: "2026-11-18T00:00:00.000Z",
+	}); err != nil {
+		t.Fatalf("seed platform task: %v", err)
+	}
+
+	resp, payload := a.do(t, http.MethodGet, "/v1/tasks?id=t_orch", nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("get task = %d (%s)", resp.StatusCode, payload)
+	}
+	task := decodeBody[v3TaskResponse](t, payload)
+	if task.Kind != "orchestrate" || task.KindLabel != "编排" || task.KindID != 5 || task.MaterialKind != "report" {
+		t.Errorf("platform task = kind=%q kind_label=%q kind_id=%d material_kind=%q",
+			task.Kind, task.KindLabel, task.KindID, task.MaterialKind)
+	}
+}
+
+// TestUnknownKindRendersAsNumber covers the history rule: a task whose kind the
+// configuration no longer has still lists, as kind(<id>).
 func TestUnknownKindRendersAsNumber(t *testing.T) {
 	a := newAPIServer(t)
 	a.seedProduct(t, "APP")
 	_, payload := a.do(t, http.MethodPost, "/v1/projects", map[string]any{"product_id": "APP", "name": "p"})
 	project := decodeBody[v3ProjectResponse](t, payload)
 
-	// Written through the store: the HTTP create path refuses stage ids the flow
-	// does not know, which is exactly why such a row can only be history.
+	// Written through the store: the HTTP create path refuses kinds the flow does
+	// not know, which is exactly why such a row can only be history.
 	if _, err := storev3.CreateTask(context.Background(), a.store, storev3.CreateTaskInput{
 		ProjectID: project.ProjectID, TaskID: "t_legacy", Kind: enum.TaskKind(9),
-		Title: "历史卡", MaxAttempts: 3, Now: "2026-11-18T00:00:00.000Z",
+		Title: "历史任务", MaxAttempts: 3, Now: "2026-11-18T00:00:00.000Z",
 	}); err != nil {
 		t.Fatalf("seed task: %v", err)
 	}
@@ -303,12 +366,4 @@ func TestUnknownKindRendersAsNumber(t *testing.T) {
 		t.Errorf("legacy task = kind=%q kind_label=%q kind_id=%d material_kind=%q",
 			task.Kind, task.KindLabel, task.KindID, task.MaterialKind)
 	}
-}
-
-// newAPIServerWithFlowServer is the flow-configured server plus the config body
-// this file always uses.
-func newAPIServerWithFlowServer(t *testing.T) *apiServer {
-	t.Helper()
-	server, _ := newAPIServerWithFlow(t, flowConfigYAML)
-	return server
 }
