@@ -1,0 +1,289 @@
+// lib/stage —— 阶段派生（唯一一份）：状态徽标、已退回判定、动作启用态与原因、时间线文案
+//
+// 为什么集中在 lib：
+//   * 「已退回」不是第四种数据库状态（方案 §7.6 只把下游置回 pending），它由 notes 里存在
+//     `action === 'suspended'` 派生——派生散落到页面里就会出现两处口径；
+//   * 决定区、桌面底栏、移动端底栏**共用同一组动作派生**（设计卡返工点 1）：同一屏不允许出现
+//     「决定区禁用、底栏可点」。所以 canAdvance / canRollback / canSettle 只从 `stageActions` 出。
+//   * 阶段状态色的语义映射（不许新增 token）：pending→border.subtle/text.muted、open→action.primary、
+//     done→feedback.success、已退回→feedback.warning。
+import type { Stage, StageNote, Task } from '../api/types'
+
+/** 阶段在界面上的四态（三种 status + 派生的「已退回」） */
+export type StageDisplayStatus = 'pending' | 'open' | 'done' | 'rolled-back'
+
+/** 徽标文案：任务状态有 7 态（lib/labels），阶段只有这 4 个文案，两套不共用 */
+export const STAGE_STATUS_LABEL: Record<StageDisplayStatus, string> = {
+  pending: '待开始',
+  open: '进行中',
+  done: '已完成',
+  'rolled-back': '已退回',
+}
+
+/** 徽标色调（与 ui/StatusPill 的 tone 同名，色板同源） */
+export type StageTone = 'neutral' | 'info' | 'success' | 'warning'
+
+export const STAGE_TONE: Record<StageDisplayStatus, StageTone> = {
+  pending: 'neutral',
+  open: 'info',
+  done: 'success',
+  'rolled-back': 'warning',
+}
+
+/** 一条 notes 是否代表「被上游回退让位」（§7.6 只对下游写 suspended） */
+export function isRolledBack(stage: Pick<Stage, 'status' | 'notes'>): boolean {
+  if (stage.status !== 'pending') return false
+  return (stage.notes ?? []).some((note) => note.action === 'suspended')
+}
+
+export function stageDisplayStatus(stage: Pick<Stage, 'status' | 'notes'>): StageDisplayStatus {
+  if (isRolledBack(stage)) return 'rolled-back'
+  return stage.status
+}
+
+export function stageTone(stage: Pick<Stage, 'status' | 'notes'>): StageTone {
+  return STAGE_TONE[stageDisplayStatus(stage)]
+}
+
+export function stageStatusLabel(stage: Pick<Stage, 'status' | 'notes'>): string {
+  return STAGE_STATUS_LABEL[stageDisplayStatus(stage)]
+}
+
+/** 按 ordinal 升序（服务端已排序，这里再兜一次：阶段条的「第 N / N 段」靠它） */
+export function sortedStages(stages: Stage[]): Stage[] {
+  return [...stages].sort((a, b) => a.ordinal - b.ordinal)
+}
+
+/**
+ * 当前阶段 = 那一条 status === 'open' 的阶段。
+ *
+ * 方案 §3.2 不存 `current_stage`：**高亮就是这一条**，没有第二条真相。
+ * 理论上一个项目恰好一条 open（唯一索引保证），脏数据下取 ordinal 最小的那条，不抛错。
+ */
+export function openStageOf(stages: Stage[]): Stage | null {
+  const open = stages.filter((stage) => stage.status === 'open')
+  if (open.length === 0) return null
+  return sortedStages(open)[0]
+}
+
+/** 下一个阶段（末段返回 null）：推进确认要说清「推进到哪」 */
+export function nextStageOf(stages: Stage[], stage: Stage): Stage | null {
+  return sortedStages(stages).find((item) => item.ordinal > stage.ordinal) ?? null
+}
+
+/** 已完成、可作为回退目标的阶段（后端只接受 done，前端不给非法选项） */
+export function rollbackTargetsOf(stages: Stage[]): Stage[] {
+  return sortedStages(stages).filter((stage) => stage.status === 'done')
+}
+
+/** 平台任务类型：编排（5）/ 结算（6）。它们不进业务任务分组，也不阻塞推进（§7.8） */
+export const PLATFORM_KINDS = ['orchestrate', 'settle'] as const
+
+export function isPlatformKind(kind: string): boolean {
+  return (PLATFORM_KINDS as readonly string[]).includes(kind)
+}
+
+/** 未完成 = 还在流里的四态（pending/ready/in_progress/in_review）。cancelled/done/failed 不算 */
+const UNFINISHED = new Set(['pending', 'ready', 'in_progress', 'in_review'])
+
+export function isUnfinishedTask(task: Pick<Task, 'status'>): boolean {
+  return UNFINISHED.has(task.status)
+}
+
+/** 业务任务分组顺序（面板「本阶段任务」与按阶段视图同一顺序） */
+export const TASK_GROUP_ORDER: Task['status'][] = [
+  'pending',
+  'ready',
+  'in_progress',
+  'in_review',
+  'done',
+  'failed',
+  'cancelled',
+]
+
+// —— 动作派生（决定区 + 桌面底栏 + 移动底栏共用） ————————————————————————
+
+export interface StageActionsInput {
+  /** 本阶段未完成的**业务**任务（平台任务不计，与 §7.8 同口径） */
+  openTasks: Pick<Task, 'task_id'>[]
+  /** 结算任务在跑：只看阶段 DTO 的 `settling_task_id` 是否非空，不从 notes 反推 */
+  settling?: boolean
+  /** 阶段数据没读全（GET /v1/stages 失败）：动作全禁用并共用一个原因 */
+  dataError?: boolean
+  /** 提交中（推进/回退/结算请求在飞）：全部禁用防重复 */
+  submitting?: boolean
+  /** 页头身份：为空时三个动作全部禁用（actor 是必填的自述字段） */
+  identity?: string
+}
+
+export interface StageActions {
+  display: StageDisplayStatus
+  isOpen: boolean
+  settled: boolean
+  /** 结算任务在跑（settling_task_id 非空且未结算） */
+  settling: boolean
+  canAdvance: boolean
+  canRollback: boolean
+  /** 派结算（仅在「open 且未结算且没有在跑的结算」时可点） */
+  canSettle: boolean
+  /** 重新结算（已结算、结算任务不在跑、阶段 open） */
+  canResettle: boolean
+  /** 启用态的总原因（禁用时就是它能解释为什么不能点）；决定区与底栏共用这一条 */
+  reason: string
+  /** ok = 可以动作（原因行用 ✓），warn = 被挡住（原因行用 !） */
+  reasonTone: 'ok' | 'warn'
+  /** 原因后面的出口链接：去结算 / 去处理未完成任务 */
+  reasonAction?: 'settle' | 'tasks'
+  openTaskIds: string[]
+}
+
+/**
+ * 阶段动作的**唯一**派生。
+ *
+ * 判定顺序即原因优先级：数据没读全 → 身份未设定 → 阶段不是 open（推进/结算不适用）→
+ * 结算没交回 → 还没结算 → 还有未完成业务任务 → 可以推进。
+ * 回退与推进分别判定：回退在 open / done 上都可用（§7.6 不要求先结算），但也要求身份已设定。
+ */
+export function stageActions(stage: Stage | null, input: StageActionsInput): StageActions {
+  const openTasks = input.openTasks ?? []
+  const openTaskIds = openTasks.map((task) => task.task_id)
+  const display = stage ? stageDisplayStatus(stage) : 'pending'
+  const isOpen = stage?.status === 'open'
+  const settled = Boolean(stage?.settled_at)
+  const settling = Boolean(input.settling) && !settled
+  const busy = Boolean(input.submitting)
+  const dataError = Boolean(input.dataError)
+  const identity = (input.identity ?? '').trim()
+  const hasIdentity = identity !== ''
+  const canOpenStage = isOpen && !dataError && !busy
+
+  const canRollback = (isOpen || stage?.status === 'done') && hasIdentity && !dataError && !busy
+  const canAdvance = canOpenStage && hasIdentity && settled && openTaskIds.length === 0
+  const canSettle = canOpenStage && hasIdentity && !settled && !settling
+  const canResettle = canOpenStage && hasIdentity && settled && !settling
+
+  let reason = ''
+  let reasonTone: StageActions['reasonTone'] = 'ok'
+  let reasonAction: StageActions['reasonAction']
+
+  if (!stage) {
+    reason = '还没有读到这一条阶段。'
+    reasonTone = 'warn'
+  } else if (dataError) {
+    reason = '阶段数据没读全：先重试，动作暂时全部禁用。'
+    reasonTone = 'warn'
+  } else if (!hasIdentity && (isOpen || stage.status === 'done')) {
+    reason = '还没有设定身份：推进 / 回退会记在这个名字下，先在页头设定一个名字。'
+    reasonTone = 'warn'
+  } else if (!isOpen) {
+    reason = '只有进行中的阶段能推进或结算。'
+    reasonTone = 'warn'
+  } else if (!settled && settling) {
+    reason = '结算任务在跑：等编排 agent 交回结果，再决定。'
+    reasonTone = 'warn'
+  } else if (!settled) {
+    reason = '先结算，再决定：推进要求这条阶段上已经有结算结果。'
+    reasonTone = 'warn'
+    reasonAction = 'settle'
+  } else if (openTaskIds.length > 0) {
+    reason = `还有 ${openTaskIds.length} 个未完成业务任务：${openTaskIds.join('、')}。平台任务（编排/结算）不算在内。`
+    reasonTone = 'warn'
+    reasonAction = 'tasks'
+  } else {
+    reason = '已结算、业务任务全部完成：可以推进。'
+  }
+
+  return {
+    display,
+    isOpen,
+    settled,
+    settling,
+    canAdvance,
+    canRollback,
+    canSettle,
+    canResettle,
+    reason,
+    reasonTone,
+    reasonAction,
+    openTaskIds,
+  }
+}
+
+// —— 时间线文案（notes[].action 全集，§8.2） ——————————————————————————
+
+export type NoteTone = 'primary' | 'muted' | 'success' | 'warning'
+
+export const NOTE_LABEL: Record<string, { text: string; tone: NoteTone }> = {
+  opened: { text: '进入阶段', tone: 'primary' },
+  settle: { text: '派结算', tone: 'muted' },
+  settled: { text: '结算已交付 · 写入阶段记录', tone: 'success' },
+  advance: { text: '推进 · 阶段完成', tone: 'primary' },
+  rollback: { text: '被回退到此', tone: 'warning' },
+  suspended: { text: '因上游回退退回待开始', tone: 'warning' },
+}
+
+/** 一条 notes 的动作文案：`suspended` 直接读 `notes.from`（不做 ordinal → label 映射） */
+export function noteText(note: StageNote): string {
+  if (note.action === 'suspended' && note.from) return `因「${note.from}」回退退回待开始`
+  return NOTE_LABEL[note.action ?? '']?.text ?? note.action ?? ''
+}
+
+export function noteTone(note: StageNote): NoteTone {
+  return NOTE_LABEL[note.action ?? '']?.tone ?? 'muted'
+}
+
+// —— 时间格式化 ————————————————————————————————————————————————
+//
+// 阶段 DTO 的时间字段是后端 `formatTime` 的原值（RFC3339）。设计里阶段条/时间线/结算副行
+// 一律是「MM-DD HH:mm」，比 lib/labels 的 formatTime（dateStyle: medium）短一档；
+// 格式化成 `Intl` 结果，解析失败时原样返回（脏数据不吞）。
+
+const SHORT_TIME = new Intl.DateTimeFormat('zh-CN', {
+  month: '2-digit',
+  day: '2-digit',
+  hour: '2-digit',
+  minute: '2-digit',
+  hour12: false,
+})
+
+export function stageTime(value?: string | null): string {
+  if (!value) return '—'
+  const date = new Date(value)
+  if (Number.isNaN(date.getTime())) return value
+  return SHORT_TIME.format(date).replace(/\//g, '-')
+}
+
+/** 时分（编排任务的派出时间只用时分：同一天内的相对时间） */
+const CLOCK = new Intl.DateTimeFormat('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false })
+
+export function stageClock(value?: string | null): string {
+  if (!value) return '—'
+  const date = new Date(value)
+  return Number.isNaN(date.getTime()) ? value : CLOCK.format(date)
+}
+
+/** 阶段头部的序号文案：`#2` */
+export function stageOrdinal(stage: Pick<Stage, 'ordinal'>): string {
+  return `#${stage.ordinal}`
+}
+
+/** 阶段全名文案：`#2 方案`（弹层标题、目标行、时间线归属都用这一种写法） */
+export function stageTitle(stage: Pick<Stage, 'ordinal' | 'label'>): string {
+  return `${stageOrdinal(stage)} ${stage.label}`
+}
+
+/**
+ * 把 `issues[].stage`（可能写 key / 写 label / 写序号）解析成阶段 DTO。
+ *
+ * 解析不到返回 null：界面显示原值，不猜、不隐藏（结算 JSON 是人/agent 写的，脏值是已知情况）。
+ */
+export function resolveIssueStage(issues: Stage[], ref?: string): Stage | null {
+  const key = (ref ?? '').trim()
+  if (key === '') return null
+  return (
+    issues.find((stage) => stage.key === key) ??
+    issues.find((stage) => stage.label === key) ??
+    issues.find((stage) => String(stage.ordinal) === key) ??
+    null
+  )
+}

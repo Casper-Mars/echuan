@@ -32,6 +32,11 @@ export interface DetailSheetProps {
    * 接管时——Esc 与焦点只归浮层，画面里没有右侧 720 抽屉（design/components.md §ui/DetailSheet）。
    */
   concealed?: boolean
+  /**
+   * 桌面宽度档位：md = 720（任务详情 / 只读详情，默认）；wide = 760（阶段面板，
+   * 要容纳 markdown 交接事项与问题清单两列信息）。两档都由令牌推导，不写裸 px。
+   */
+  width?: 'md' | 'wide'
   /** 正文加载中：正文区 Skeleton，头部与底部操作条保持稳定 */
   loading?: boolean
   /** 底部固定操作条（移动端必固定） */
@@ -47,6 +52,7 @@ export function DetailSheet({
   variant = 'detail',
   closeLabel = '关闭详情',
   concealed = false,
+  width = 'md',
   loading = false,
   footer,
   className,
@@ -54,7 +60,7 @@ export function DetailSheet({
 }: DetailSheetProps) {
   return (
     <Drawer
-      className={cx('ui-detail-sheet', `ui-detail-sheet--${variant}`, className)}
+      className={cx('ui-detail-sheet', `ui-detail-sheet--${variant}`, width === 'wide' && 'ui-detail-sheet--wide', className)}
       opened={opened}
       onClose={onClose}
       position="right"
@@ -72,7 +78,7 @@ export function DetailSheet({
       closeButtonProps={{ 'aria-label': closeLabel }}
       styles={{
         content: cssProps({
-          '--drawer-size': cssVar('ui-layout-sheet'),
+          '--drawer-size': width === 'wide' ? cssVar('ui-layout-sheet-wide') : cssVar('ui-layout-sheet'),
           // 详情面板底色（issue #89 D3）：抽屉是 overlay 表面 → --surface-overlay（ref #0f141e）；
           // 原先取 --surface-canvas(#070b14)，比 ref 深一档。颜色仍只来自令牌，不写死色值。
           backgroundColor: cssVar('surface-overlay'),

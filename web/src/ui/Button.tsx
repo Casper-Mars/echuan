@@ -28,6 +28,11 @@ export interface ButtonProps {
   /** 打开弹层时自动聚焦：同时给 Mantine FocusTrap 的 data-autofocus 目标 */
   autoFocus?: boolean
   title?: string
+  /**
+   * 指向禁用原因的 id（阶段决定区用 `decision-reason`）：禁用时读屏要能听到「为什么不能点」。
+   * 不叫 aria-describedby 是为了与现有 props 命名口径一致（本组件的属性都由自己转发）。
+   */
+  describedBy?: string
   onClick?: (event: MouseEvent<HTMLButtonElement>) => void
   className?: string
 }
@@ -52,6 +57,7 @@ export function Button({
   type = 'button',
   autoFocus,
   title,
+  describedBy,
   onClick,
   className,
 }: ButtonProps) {
@@ -66,6 +72,7 @@ export function Button({
       autoFocus={autoFocus}
       data-autofocus={autoFocus || undefined}
       title={title}
+      aria-describedby={describedBy}
       loading={loading}
       disabled={disabled}
       fullWidth={fullWidth}

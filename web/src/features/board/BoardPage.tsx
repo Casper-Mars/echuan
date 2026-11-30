@@ -10,18 +10,22 @@
 // 分层：本文件不直接 import Mantine 的包（红线，验收用 grep 查 features/pages/components）。
 // 错误条复用 features/shell/ErrorBar（T4），列表失败时保留上次数据、不整屏转空（AC4）。
 import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react'
-import { useNavigate, useParams } from 'react-router-dom'
+import { useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { api } from '../../api/client'
-import type { Project, Task, TaskStatus } from '../../api/types'
+import type { Project, Stage, Task, TaskStatus } from '../../api/types'
 import { useAutoRefresh } from '../../hooks/useAutoRefresh'
 import { kindLabelOf, stageLabel, useFlow } from '../../lib/flow'
+import { useIdentity } from '../../lib/identity'
 import { statusLabel } from '../../lib/labels'
 import { REFRESH_INTERVALS, isAutoRefreshEnabled, subscribeAutoRefresh, subscribeListWrite } from '../../lib/refresh'
-import { Alert, BoardColumn, Button, EmptyState, SelectField, StatusPill, TaskCard } from '../../ui'
+import { isPlatformKind, openStageOf, stageTitle } from '../../lib/stage'
+import { Alert, BoardColumn, Button, ConfirmModal, EmptyState, IdentityBadge, SelectField, StageBar, StatusPill, TaskCard } from '../../ui'
 import type { SelectOption } from '../../ui'
 import { ErrorBar } from '../shell/ErrorBar'
 import { BOARD_COLUMNS, readCollapsed, writeCollapsed } from './collapsed'
 import { CreateTaskSheet } from './CreateTaskSheet'
+import { IdentityDialog } from './IdentityDialog'
+import { StageDetailSheet } from './StageDetailSheet'
 import { useBoardFilters } from './use-board-filters'
 import { useColumnCursor } from './use-column-cursor'
 import './board.css'
@@ -45,6 +49,7 @@ function timeOf(value?: string | null): string | undefined {
 }
 
 const EMPTY_TASKS: Task[] = []
+const EMPTY_STAGES: Stage[] = []
 
 type BoardState = 'default' | 'empty' | 'loading' | 'error'
 
@@ -64,6 +69,34 @@ export function BoardPage() {
   const [project, setProject] = useState<Project | null>(null)
   const [collapsed, setCollapsed] = useState<TaskStatus[]>(readCollapsed)
   const [createOpen, setCreateOpen] = useState(false)
+  // 身份（自述，localStorage 记忆）：为空时阶段动作全部禁用并给原因——所以它同时是页头状态与动作开关
+  const identity = useIdentity()
+  const [identityOpen, setIdentityOpen] = useState(false)
+  const [projectActionError, setProjectActionError] = useState('')
+  const [closeOpen, setCloseOpen] = useState(false)
+
+  // 阶段条与看板列同一个刷新节拍（15s）：阶段条的数据源只有 GET /v1/stages 一份
+  const stagesAuto = useAutoRefresh({
+    intervalMs: REFRESH_INTERVALS.tasks,
+    scope: `${projectId}|stages`,
+    load: () => api.listStages(projectId),
+  })
+  const stages = stagesAuto.data?.items ?? EMPTY_STAGES
+  const stagesLoading = stagesAuto.data === undefined && stagesAuto.error === ''
+  const openStage = openStageOf(stages)
+
+  // 阶段面板落 URL（?stage=<stage_id>，可分享、可后退）：关闭 = 清掉该 query，不动 kind/status
+  const [searchParams, setSearchParams] = useSearchParams()
+  const stageId = searchParams.get('stage') ?? ''
+  const gotoStage = useCallback(
+    (nextStageId: string) => {
+      const next = new URLSearchParams(searchParams)
+      if (nextStageId === '') next.delete('stage')
+      else next.set('stage', nextStageId)
+      setSearchParams(next)
+    },
+    [searchParams, setSearchParams],
+  )
 
   // 15s 自动刷新：scope = 项目 + 筛选组合，任一变化即换代（清定时器、立即重拉、丢弃旧代响应）。
   const { data, error, refresh } = useAutoRefresh({
@@ -99,7 +132,10 @@ export function BoardPage() {
     }
   }, [projectId])
 
-  const tasks = data?.items ?? EMPTY_TASKS
+  // 平台任务（编排 / 结算）**不进看板列**：它们是平台自己派给自己的活，只在阶段面板的
+  // 「编排过程」栏与「按阶段」视图里出现（方案 §7.8 / design/screens/tasks.md）。
+  // 7 列只放业务任务，页头与看板条的总数也按业务任务算——否则「7 列 · 9 个业务任务」会对不上。
+  const tasks = useMemo(() => (data?.items ?? EMPTY_TASKS).filter((task) => !isPlatformKind(task.kind)), [data])
 
   // 只读口径（方案 §7.4 / E8·E9）：只有项目**确实取到且 status=closed** 才拦「新建任务」。
   // 项目还在取或取数失败（project === null）一律不禁用——不知道状态就不做假拦截，
@@ -107,6 +143,40 @@ export function BoardPage() {
   // 除新建任务外的写操作（评审/重置/删除）后端不拦，本页同样不拦（方案 U-02），避免假只读。
   const closed = project?.status === 'closed'
   const productId = project?.product_id ?? ''
+  // 末段完成：阶段都读到了但没有一条 open —— 那一刻「新建任务」必须置灰（后端会 409 no_open_stage），
+  // 阶段条尾部同时给「全部阶段已完成」提示与关闭项目出口（design/screens/stage-bar.md）。
+  const noOpenStage = stages.length > 0 && openStage === null
+  const createDisabled = closed || noOpenStage
+
+  /**
+   * 阶段条尾部的提示条：项目已关闭 / 全部阶段已完成。
+   *
+   * 两种情形都指向同一个出口（关闭项目 / 重开项目），所以做成一条而不是两条；
+   * 「按阶段查看」属下一张卡（?view=stages 的渲染分支），本卡不给一个点了没反应的按钮。
+   */
+  const stageNotice = closed ? (
+    <Alert
+      tone="info"
+      title="项目已关闭"
+      actionLabel="重开项目"
+      onAction={() => {
+        setProjectActionError('')
+        void api
+          .reopenProject(projectId)
+          .then(() => {
+            setProject((prev) => (prev ? { ...prev, status: 'open' } : prev))
+            stagesAuto.refresh('write')
+          })
+          .catch((cause: unknown) => setProjectActionError(cause instanceof Error ? cause.message : String(cause)))
+      }}
+    >
+      阶段条照常只读：要接着干，先重开这个项目。
+    </Alert>
+  ) : noOpenStage ? (
+    <Alert tone="info" title="全部阶段已完成" actionLabel="关闭项目" onAction={() => setCloseOpen(true)}>
+      这个项目没有进行中的阶段了。新建任务前请先关闭项目；要回到之前某一段改东西，就打开那段做回退。
+    </Alert>
+  ) : null
 
   // 归桶 + 列内排序（design/screens/board.md「数据来源」：7 列固定枚举，列内 priority 降序、update_time 降序）。
   // 关键点：status 不在 7 个枚举内的任务**不进任何列**，因此也不进页头/看板条的计数——
@@ -234,6 +304,12 @@ export function BoardPage() {
             </span>
             <span className="bp-head__refresh">{refreshLabel}</span>
           </p>
+          {/* 身份入口（G7 定案）：放在标题块而不是右侧动作区——右侧会被阶段面板抽屉盖住，
+              而「现在以谁的身份操作」必须始终可见。为空时三个阶段动作全部禁用并给原因。 */}
+          <div className="bp-head__identity">
+            <IdentityBadge identity={identity} onEdit={() => setIdentityOpen(true)} />
+            <span className="bp-head__identityHint">推进 / 回退会记在这个名字下（自述，不做校验）</span>
+          </div>
         </div>
         <div className="bp-head__actions">
           <SelectField
@@ -255,16 +331,42 @@ export function BoardPage() {
             clearable
           />
           {/* E8：closed 项目「新建任务」为原生 disabled（Tab 不可聚焦、点击无动作、零请求），
-              hover 用原生 title 说明为什么不能点以及去哪里重开。 */}
+              hover 用原生 title 说明为什么不能点以及去哪里重开；末段完成（没有 open 阶段）同理。 */}
           <Button
-            disabled={closed}
-            title={closed ? '项目已关闭，请先在项目列表重开' : undefined}
-            onClick={() => setCreateOpen(true)}
+            disabled={createDisabled}
+            title={
+              closed
+                ? '项目已关闭，请先在项目列表重开'
+                : noOpenStage
+                  ? '没有进行中的阶段：新建任务前请先关闭项目，或回退到某一段'
+                  : undefined
+            }
+            onClick={() => {
+              if (createDisabled) return
+              setCreateOpen(true)
+            }}
           >
             新建任务
           </Button>
         </div>
       </header>
+
+      {/* 阶段条（issue #195）：插在页头与看板列之间，7 列与筛选一概不动。
+          它是「这个项目走到第几段」的唯一入口，条上不做任何决定（推进/回退/结算都在面板里）。 */}
+      <StageBar
+        stages={stages}
+        loading={stagesLoading}
+        error={stagesAuto.error}
+        onRetry={() => stagesAuto.refresh()}
+        onOpenStage={(stage) => gotoStage(stage.stage_id)}
+        notice={stageNotice}
+      />
+
+      {projectActionError === '' ? null : (
+        <Alert tone="danger" title="项目操作失败">
+          {projectActionError}
+        </Alert>
+      )}
 
       {/* AC4：列表失败保留上次数据 + 错误条，不整屏转空。首拉失败时也没有上次数据，同样只多一条错误条。 */}
       {error === '' ? null : (
@@ -344,8 +446,65 @@ export function BoardPage() {
           setCreateOpen(false)
           // 写后补拉走 hook 的 'write'：在飞则排队，本轮收口补跑 1 次，不与自动刷新叠发。
           refresh('write')
+          stagesAuto.refresh('write')
         }}
       />
+
+      {/* 阶段详情面板（?stage= 驱动）：人的三个动作（结算 / 推进 / 回退）只在这里发生 */}
+      <StageDetailSheet
+        projectId={projectId}
+        stageId={stageId}
+        stages={stages}
+        identity={identity}
+        onClose={() => gotoStage('')}
+        onEditIdentity={() => setIdentityOpen(true)}
+        onStagesChanged={() => {
+          // 阶段与看板列一起刷新：推进/回退会同时改阶段状态与本阶段任务
+          stagesAuto.refresh('write')
+          refresh('write')
+        }}
+        onOpenStage={(nextStageId) => gotoStage(nextStageId)}
+        onOpenTask={openTask}
+        onCreateTask={() => {
+          if (createDisabled) return
+          setCreateOpen(true)
+        }}
+      />
+
+      <IdentityDialog opened={identityOpen} identity={identity} onClose={() => setIdentityOpen(false)} />
+
+      {/* 关闭项目（末段完成后的出口，走既有 F5 二次确认）：关闭不改阶段状态，重开时原样恢复 */}
+      <ConfirmModal
+        opened={closeOpen}
+        title="关闭这个项目？"
+        impact={
+          <span>
+            {'当前阶段：' + (openStage ? stageTitle(openStage) : '没有进行中的阶段') + '。关闭后不能再新建任务；重开时阶段与任务原样恢复。'}
+          </span>
+        }
+        confirmLabel="关闭项目"
+        cancelLabel="取消"
+        tone="danger"
+        onCancel={() => setCloseOpen(false)}
+        onConfirm={() => {
+          setProjectActionError('')
+          void api
+            .closeProject(projectId)
+            .then(() => {
+              setCloseOpen(false)
+              setProject((prev) => (prev ? { ...prev, status: 'closed' } : prev))
+              stagesAuto.refresh('write')
+            })
+            .catch((cause: unknown) => {
+              setCloseOpen(false)
+              setProjectActionError(cause instanceof Error ? cause.message : String(cause))
+            })
+        }}
+      >
+        <p className="bp-close__hint">
+          还有未完成任务时平台会拒绝关闭（409）：先处理完，或到项目列表强制关闭。
+        </p>
+      </ConfirmModal>
     </div>
   )
 }

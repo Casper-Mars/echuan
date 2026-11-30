@@ -22,6 +22,16 @@ export interface ConfirmModalProps {
   tone?: 'primary' | 'danger'
   /** 提交中：确认键 loading、遮罩不可关闭 */
   loading?: boolean
+  /**
+   * 自定义底栏：整套替换「取消 + 确认」。
+   *
+   * 阶段的两个弹层要用它——推进确认在 409 时的主按钮是「去结算 / 刷新阶段 / 去设定身份」，
+   * 回退弹层要「取消 + 回退」但正文是表单（目标列表 + 理由），都不是「一句话确认」。
+   * 不传时行为与原来完全一致。
+   */
+  footer?: ReactNode
+  /** 弹层宽度档位：sm = 480（推进确认）/ md = 默认（回退弹层 560 走 md 的 max-width） */
+  size?: 'sm' | 'md'
   onConfirm: () => void
   onCancel: () => void
   className?: string
@@ -36,6 +46,8 @@ export function ConfirmModal({
   cancelLabel = '取消',
   tone = 'danger',
   loading = false,
+  footer,
+  size = 'sm',
   onConfirm,
   onCancel,
   className,
@@ -48,6 +60,7 @@ export function ConfirmModal({
       title={title}
       centered
       radius="lg"
+      size={size}
       closeOnClickOutside={!loading}
       closeOnEscape={!loading}
       withCloseButton={!loading}
@@ -67,20 +80,22 @@ export function ConfirmModal({
       <div className="ui-confirm-modal__body">
         {impact ? <div className="ui-confirm-modal__impact">{impact}</div> : null}
         {children}
-        <div className="ui-confirm-modal__actions">
-          <Button variant="default" size="md" autoFocus={!loading} onClick={onCancel}>
-            {cancelLabel}
-          </Button>
-          <Button
-            variant={tone === 'danger' ? 'danger' : 'primary'}
-            size="md"
-            loading={loading}
-            disabled={loading}
-            onClick={onConfirm}
-          >
-            {confirmLabel}
-          </Button>
-        </div>
+        {footer ?? (
+          <div className="ui-confirm-modal__actions">
+            <Button variant="default" size="md" autoFocus={!loading} onClick={onCancel}>
+              {cancelLabel}
+            </Button>
+            <Button
+              variant={tone === 'danger' ? 'danger' : 'primary'}
+              size="md"
+              loading={loading}
+              disabled={loading}
+              onClick={onConfirm}
+            >
+              {confirmLabel}
+            </Button>
+          </div>
+        )}
       </div>
     </Modal>
   )

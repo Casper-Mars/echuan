@@ -284,3 +284,109 @@
     grid-template-columns: 1fr 1fr;
   }
 }
+
+/* ===== 阶段交互（issue #195）在看板页头与两个弹层里的补充样式 ===================
+ * 阶段条与阶段面板本体在 ui/stage.css（组件层）；这里只放页面层的身份入口与弹层正文。
+ */
+.bp-head__identity {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-3);
+  margin-block-start: var(--space-2);
+}
+
+.bp-head__identityHint {
+  color: var(--text-muted);
+  font-size: var(--text-caption-size);
+}
+
+/* 移动端隐藏说明句：身份 chip 本身已在，说明句只占高度 */
+@media (max-width: 47.99em) {
+  .bp-head__identityHint {
+    display: none;
+  }
+}
+
+.bp-identity {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.bp-identity__hint {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: var(--text-caption-size);
+}
+
+.bp-identity__actions {
+  display: flex;
+  gap: var(--space-3);
+}
+
+/* 推进确认 / 回退弹层的正文（弹层底座是 ui/ConfirmModal） */
+.bp-advance {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.bp-advance__gate {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.bp-advance__ids {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.bp-precheck {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  color: var(--text-muted);
+  font-size: var(--text-caption-size);
+}
+
+.bp-precheck li::before {
+  content: '✓ ';
+  color: var(--feedback-success);
+}
+
+.bp-rollback {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.bp-rollback__field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.bp-rollback__label {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: var(--text-caption-size);
+}
+
+.bp-rollback__hint {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: var(--text-caption-size);
+}
+
+.bp-close__hint {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: var(--text-small-size);
+}
+
