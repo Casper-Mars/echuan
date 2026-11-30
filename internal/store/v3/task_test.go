@@ -88,7 +88,7 @@ func TestDecidePromotesDependent(t *testing.T) {
 		t.Error("promoted event missing")
 	}
 
-	seedWorker(t, st, "w_design", testNow)
+	seedWorkerKinds(t, st, "w_design", testNow, enum.Design)
 	if _, err := ClaimTask(ctx, st, ClaimInput{
 		Kind: enum.Design, WorkerID: "w_design", LeaseID: "l_design", Now: testNow, LeaseUntil: testUntil,
 	}); err != nil {
@@ -174,7 +174,7 @@ func TestRejectReturnsToReady(t *testing.T) {
 	}
 
 	// The rework must be claimable immediately, without an operator touch.
-	seedWorker(t, st, "w_rework", testNow)
+	seedWorkerKinds(t, st, "w_rework", testNow, enum.Requirement)
 	if _, err := ClaimTask(ctx, st, ClaimInput{
 		Kind: enum.Requirement, WorkerID: "w_rework", LeaseID: "l_rework",
 		Now: testNow, LeaseUntil: testUntil,
@@ -200,7 +200,7 @@ func TestClaimRespectsDependencies(t *testing.T) {
 		t.Fatalf("CreateTask B: %v", err)
 	}
 
-	seedWorker(t, st, "w1", testNow)
+	seedWorkerKinds(t, st, "w1", testNow, enum.Design)
 	if _, err := ClaimTask(ctx, st, ClaimInput{
 		Kind: enum.Design, WorkerID: "w1", LeaseID: "l1", Now: testNow, LeaseUntil: testUntil,
 	}); !errors.Is(err, ErrNoWork) {
@@ -344,6 +344,9 @@ func TestWorkerBinding(t *testing.T) {
 
 	if err := UpsertWorker(ctx, st, "w1", `{"host":"mac"}`, testNow); err != nil {
 		t.Fatalf("UpsertWorker: %v", err)
+	}
+	if err := SetWorkerKinds(ctx, st, "w1", []enum.TaskKind{enum.Dev}); err != nil {
+		t.Fatalf("SetWorkerKinds: %v", err)
 	}
 	task, err := ClaimTask(ctx, st, ClaimInput{
 		Kind: enum.Dev, WorkerID: "w1", LeaseID: "l1", Now: testNow, LeaseUntil: testUntil,
@@ -516,6 +519,9 @@ func claimOneTask(t *testing.T, st *storedb.Store, taskID string, kind enum.Task
 	if err := UpsertWorker(ctx, st, workerID, "{}", testNow); err != nil {
 		t.Fatalf("UpsertWorker %s: %v", workerID, err)
 	}
+	if err := SetWorkerKinds(ctx, st, workerID, []enum.TaskKind{kind}); err != nil {
+		t.Fatalf("SetWorkerKinds %s: %v", workerID, err)
+	}
 	task, err := ClaimTask(ctx, st, ClaimInput{
 		Kind: kind, WorkerID: workerID, LeaseID: "l_" + taskID, Now: testNow, LeaseUntil: testUntil,
 	})
@@ -588,6 +594,9 @@ func TestCancelTaskReleasesOnlyItsHolder(t *testing.T) {
 	for _, workerID := range []string{"w_a", "w_b"} {
 		if err := UpsertWorker(ctx, st, workerID, "{}", testNow); err != nil {
 			t.Fatalf("UpsertWorker %s: %v", workerID, err)
+		}
+		if err := SetWorkerKinds(ctx, st, workerID, []enum.TaskKind{enum.Dev}); err != nil {
+			t.Fatalf("SetWorkerKinds %s: %v", workerID, err)
 		}
 	}
 	if _, err := ClaimTask(ctx, st, ClaimInput{

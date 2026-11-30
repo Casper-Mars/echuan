@@ -162,7 +162,10 @@ type TaskFilter struct {
 	ProjectID string
 	Kind      *enum.TaskKind
 	Status    *enum.TaskStatus
-	Limit     int
+	// StageID is the stage business id (ps_...): the stage panel asks for the
+	// cards of one stage instead of the whole project (§6.1).
+	StageID string
+	Limit   int
 }
 
 // Attachment is one row of attachments.
@@ -245,6 +248,10 @@ type CreateProjectInput struct {
 	// slice creates no stage rows: the caller owns the sequence (the application
 	// layer reads it from the flow configuration).
 	Stages []NewStage
+	// OpenCard is the orchestration card the first stage opens with (§7.1 step 3).
+	// The application layer renders the text; nil means "open the stage without a
+	// card", which only a caller that is not the project creation path wants.
+	OpenCard *PlatformCard
 }
 
 // CreateTaskInput is the write model for CreateTask.

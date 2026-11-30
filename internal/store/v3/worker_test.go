@@ -288,3 +288,17 @@ func TestClearStaleWorkerPointersKeepsLiveTaskRow(t *testing.T) {
 		t.Errorf("deleted = %d, want 0 while the card is still in_progress", deleted)
 	}
 }
+
+// seedWorkerKinds registers one idle worker that declares exactly the given kinds.
+// Claim only dispatches a kind the worker declared for itself (§10.1), so a claim
+// test declares what it is about to claim instead of inheriting an unrelated list.
+func seedWorkerKinds(t *testing.T, st *storedb.Store, workerID, lastSeen string, kinds ...enum.TaskKind) {
+	t.Helper()
+	ctx := context.Background()
+	if err := UpsertWorker(ctx, st, workerID, "{}", lastSeen); err != nil {
+		t.Fatalf("upsert worker %s: %v", workerID, err)
+	}
+	if err := SetWorkerKinds(ctx, st, workerID, kinds); err != nil {
+		t.Fatalf("set kinds %s: %v", workerID, err)
+	}
+}

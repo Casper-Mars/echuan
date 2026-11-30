@@ -108,4 +108,3 @@ type MaterialVersion struct {
 	Material           domain.Material
 	PreviousMaterialID string
 }
-

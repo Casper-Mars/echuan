@@ -215,6 +215,10 @@ func ListTasks(ctx context.Context, q storedb.Querier, filter TaskFilter) ([]Tas
 		where = append(where, "t.status = ?")
 		args = append(args, *filter.Status)
 	}
+	if strings.TrimSpace(filter.StageID) != "" {
+		where = append(where, "ps.stage_id = ?")
+		args = append(args, strings.TrimSpace(filter.StageID))
+	}
 	args = append(args, filter.Limit)
 
 	return storedb.All[Task](ctx, q,
@@ -228,18 +232,39 @@ func ListTasks(ctx context.Context, q storedb.Querier, filter TaskFilter) ([]Tas
 func ClaimTask(ctx context.Context, s *storedb.Store, in ClaimInput) (Task, error) {
 	var out Task
 	err := s.Tx(ctx, func(tx *sql.Tx) error {
+		// Dispatch isolation (§10.1): a worker only ever receives a kind it declared
+		// for itself. The registry row comes first — an unregistered worker keeps its
+		// 409 ("send a heartbeat first") — and a registered worker that never declared
+		// this kind simply has no work, which is the ordinary 204. Without this, a
+		// worker that only declared business kinds would be dispatched the platform
+		// cards (orchestrate / settle) the flow engine creates.
+		declared, err := workerDeclaresTx(ctx, tx, in.WorkerID, in.Kind)
+		if err != nil {
+			return err
+		}
+		if !declared {
+			return ErrNoWork
+		}
+
 		var pk int64
-		err := tx.QueryRowContext(ctx, `
+		// Only an open stage is dispatched (§6.4 / §7.9): a card whose stage is
+		// still pending (a rollback pushed it back) or already done is not claimable.
+		// The LEFT JOIN keeps a card written before the stage layer (nullable
+		// project_stage_id, §4.5) dispatchable — the deployment clears those rows,
+		// and a NULL stage must not silently strand a card the operator can see.
+		err = tx.QueryRowContext(ctx, `
 			SELECT t.id
 			  FROM tasks t JOIN projects p ON p.id = t.project_id
+			  LEFT JOIN project_stages ps ON ps.id = t.project_stage_id
 			 WHERE t.kind = ? AND t.status = ? AND p.status = ?
+			   AND (t.project_stage_id IS NULL OR ps.status = ?)
 			   AND (t.not_before IS NULL OR t.not_before <= ?)
 			   AND NOT EXISTS (
 			         SELECT 1 FROM task_deps d JOIN tasks u ON u.id = d.depends_on_task_id
 			          WHERE d.task_id = t.id AND u.status <> ?)
 			 ORDER BY t.priority DESC, t.id ASC
 			 LIMIT 1`,
-			in.Kind, enum.Ready, enum.ProjectOpen, in.Now, enum.Done).Scan(&pk)
+			in.Kind, enum.Ready, enum.ProjectOpen, enum.StageOpen, in.Now, enum.Done).Scan(&pk)
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrNoWork
 		}
@@ -400,6 +425,12 @@ func DecideTask(ctx context.Context, s *storedb.Store, in DecideInput) (Task, er
 				return fmt.Errorf("%w: %s", ErrTaskNotFound, in.TaskID)
 			}
 			return fmt.Errorf("v3: decide task %s: %w", in.TaskID, err)
+		}
+		// A settlement card is not a review (§7.7): it is delivered as done, so a
+		// decide on it can only be a client mistake and answers 409
+		// settle_no_review rather than "not in review".
+		if kind == settleKind {
+			return fmt.Errorf("%w: %s", ErrSettleNoReview, in.TaskID)
 		}
 		if status != enum.InReview {
 			return fmt.Errorf("%w: task %s is %s", ErrInvalidTransition, in.TaskID, status)
@@ -716,4 +747,25 @@ func isUniqueViolation(err error) bool {
 	msg := strings.ToLower(err.Error())
 	return strings.Contains(msg, "unique constraint failed") ||
 		strings.Contains(msg, "constraint failed: tasks.task_id")
+}
+
+// workerDeclaresTx reports whether one worker declared one kind for itself.
+// A worker_id with no registry row is the dedicated sentinel: the recovery is a
+// heartbeat, not a retry (§2 of issue #165).
+func workerDeclaresTx(ctx context.Context, tx *sql.Tx, workerID string, kind enum.TaskKind) (bool, error) {
+	var registered int
+	if err := tx.QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM workers WHERE worker_id = ?`, workerID).Scan(&registered); err != nil {
+		return false, fmt.Errorf("v3: check worker %s: %w", workerID, err)
+	}
+	if registered == 0 {
+		return false, fmt.Errorf("%w: %s", ErrWorkerNotRegistered, workerID)
+	}
+	var declared int
+	if err := tx.QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM worker_kinds WHERE worker_id = ? AND kind = ?`,
+		workerID, int(kind)).Scan(&declared); err != nil {
+		return false, fmt.Errorf("v3: check kinds of worker %s: %w", workerID, err)
+	}
+	return declared > 0, nil
 }

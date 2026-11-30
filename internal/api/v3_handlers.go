@@ -229,14 +229,22 @@ func (h *v3Handler) fail(w http.ResponseWriter, r *http.Request, err error) {
 		return
 	}
 	status := appv3.StatusOf(err)
-	code := "internal"
-	switch status {
-	case http.StatusBadRequest:
-		code = "invalid_argument"
-	case http.StatusNotFound:
-		code = "not_found"
-	case http.StatusConflict:
-		code = "conflict"
+	// The application error carries the documented code (§6.6): the stage gate
+	// answers stage_not_open, settle_required, settle_invalid and friends, and a
+	// client branches on that code instead of on the message. The status-derived
+	// fallback keeps the pre-gate answers unchanged.
+	code := appv3.CodeOf(err)
+	if code == "" {
+		switch status {
+		case http.StatusBadRequest:
+			code = "invalid_argument"
+		case http.StatusNotFound:
+			code = "not_found"
+		case http.StatusConflict:
+			code = "conflict"
+		default:
+			code = "internal"
+		}
 	}
 	if status == http.StatusInternalServerError && h.logger != nil {
 		h.logger.Error("v3 request failed",
@@ -464,7 +472,10 @@ func (h *v3Handler) listOrGetTask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	filter := storev3.TaskFilter{ProjectID: strings.TrimSpace(r.URL.Query().Get("project_id"))}
+	filter := storev3.TaskFilter{
+		ProjectID: strings.TrimSpace(r.URL.Query().Get("project_id")),
+		StageID:   strings.TrimSpace(r.URL.Query().Get("stage_id")),
+	}
 	if raw := strings.TrimSpace(r.URL.Query().Get("kind")); raw != "" {
 		kind, ok := h.resolveKind(w, r, "kind", raw)
 		if !ok {

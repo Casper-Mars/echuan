@@ -1,10 +1,14 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"strings"
 
+	"github.com/Casper-Mars/echuan/internal/app"
+	appv3 "github.com/Casper-Mars/echuan/internal/app/v3"
 	"github.com/Casper-Mars/echuan/internal/domain/enum"
 	storev3 "github.com/Casper-Mars/echuan/internal/store/v3"
 )
@@ -142,4 +146,132 @@ func (h *v3Handler) listOrGetStage(w http.ResponseWriter, r *http.Request) {
 		items = append(items, h.stageDTO(stage))
 	}
 	writeJSON(w, http.StatusOK, v3StageListResponse{Items: items})
+}
+
+// ── stage actions (§6.1) ────────────────────────────────────────────────
+//
+// The three write paths of the stage gate. None of them takes a verdict on a
+// settlement card: the settlement result is already on the stage row, and these
+// are the human decisions that read it.
+
+type v3SettleRequest struct {
+	StageID string `json:"stage_id"`
+	Actor   string `json:"actor"`
+}
+
+type v3SettleResponse struct {
+	SettleTaskID string `json:"settle_task_id"`
+	// Reused is true when a settlement was already running: the answer is that
+	// card, not a new one (§6.7).
+	Reused bool `json:"reused"`
+}
+
+// settleStage answers POST /v1/stages/settle: dispatch (or re-dispatch) the
+// settlement card of one stage. 201 for a new card, 200 when the running one is
+// reused — the client learns from the code that nothing new was created.
+func (h *v3Handler) settleStage(w http.ResponseWriter, r *http.Request) {
+	var body v3SettleRequest
+	if err := decodeJSONBody(w, r, &body); err != nil {
+		writeDomainError(w, r, h.logger, err)
+		return
+	}
+	result, err := h.tasks.SettleStage(r.Context(), body.StageID, body.Actor)
+	if err != nil {
+		h.fail(w, r, err)
+		return
+	}
+	status := http.StatusCreated
+	if result.Reused {
+		status = http.StatusOK
+	}
+	writeJSON(w, status, v3SettleResponse{SettleTaskID: result.TaskID, Reused: result.Reused})
+}
+
+type v3AdvanceRequest struct {
+	StageID string `json:"stage_id"`
+	Actor   string `json:"actor"`
+}
+
+type v3AdvanceResponse struct {
+	Stage v3StageResponse `json:"stage"`
+	// NextStage is null on the last stage: the project stays open without an open
+	// stage, and creating a task answers 409 no_open_stage (§7.10).
+	NextStage     *v3StageResponse `json:"next_stage"`
+	CreatedTaskID string           `json:"created_task_id"`
+}
+
+// advanceStage answers POST /v1/stages/advance: complete the open stage and open
+// the next one, creating its orchestration card in the same transaction.
+func (h *v3Handler) advanceStage(w http.ResponseWriter, r *http.Request) {
+	var body v3AdvanceRequest
+	if err := decodeJSONBody(w, r, &body); err != nil {
+		writeDomainError(w, r, h.logger, err)
+		return
+	}
+	result, err := h.tasks.AdvanceStage(r.Context(), body.StageID, body.Actor)
+	if err != nil {
+		h.fail(w, r, err)
+		return
+	}
+	response := v3AdvanceResponse{
+		Stage:         h.stageDTO(result.Stage),
+		CreatedTaskID: result.CreatedTaskID,
+	}
+	if result.NextStage != nil {
+		next := h.stageDTO(*result.NextStage)
+		response.NextStage = &next
+	}
+	writeJSON(w, http.StatusOK, response)
+}
+
+type v3RollbackRequest struct {
+	TargetStageID string `json:"target_stage_id"`
+	Actor         string `json:"actor"`
+	Reason        string `json:"reason"`
+}
+
+type v3RollbackResponse struct {
+	Stage v3StageResponse `json:"stage"`
+	// Suspended lists every downstream stage that had moved, in ordinal order.
+	Suspended     []v3StageResponse `json:"suspended"`
+	CreatedTaskID string            `json:"created_task_id"`
+}
+
+// rollbackStage answers POST /v1/stages/rollback: re-open a done stage and put
+// every downstream stage that had moved back to pending.
+func (h *v3Handler) rollbackStage(w http.ResponseWriter, r *http.Request) {
+	var body v3RollbackRequest
+	if err := decodeJSONBody(w, r, &body); err != nil {
+		writeDomainError(w, r, h.logger, err)
+		return
+	}
+	result, err := h.tasks.RollbackStage(r.Context(), body.TargetStageID, body.Actor, body.Reason)
+	if err != nil {
+		h.fail(w, r, err)
+		return
+	}
+	response := v3RollbackResponse{
+		Stage:         h.stageDTO(result.Stage),
+		CreatedTaskID: result.CreatedTaskID,
+		Suspended:     make([]v3StageResponse, 0, len(result.Suspended)),
+	}
+	for _, stage := range result.Suspended {
+		response.Suspended = append(response.Suspended, h.stageDTO(stage))
+	}
+	writeJSON(w, http.StatusOK, response)
+}
+
+// MaterialBodyReader adapts the material service to the reader the V3 settlement
+// path needs: the delivery body is a material, and the gate parses it as JSON
+// (§7.4 step 3). The reader is bounded by material_max_bytes because Download
+// refuses anything larger.
+func MaterialBodyReader(materials *app.MaterialService) appv3.MaterialBodyFunc {
+	return func(ctx context.Context, materialID string) ([]byte, error) {
+		download, err := materials.Download(ctx, materialID)
+		if err != nil {
+			return nil, err
+		}
+		defer download.Content.Close()
+		return io.ReadAll(download.Content)
+	}
 }

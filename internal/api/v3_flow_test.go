@@ -26,10 +26,9 @@ const flowConfigYAML = `flow:
     - { id: 4, name: dev, label: 开发, material: report }
     - { id: 7, name: safety_review, label: 安全评审, material: report }
   stages:
-    - { id: 1, name: intake, label: 立项, kinds: [requirement] }
-    - { id: 2, name: solution, label: 方案, kinds: [design, breakdown] }
-    - { id: 3, name: delivery, label: 实施, kinds: [dev] }
-    - { id: 4, name: safety, label: 安全, kinds: [safety_review], closing: true }
+    - { id: 1, name: intake, label: 立项, kinds: [safety_review, dev] }
+    - { id: 2, name: solution, label: 方案, kinds: [requirement, design] }
+    - { id: 3, name: delivery, label: 实施, kinds: [breakdown], closing: true }
 `
 
 // newAPIServerWithFlow builds the router from a flow parsed by the real startup
@@ -129,8 +128,8 @@ func TestFlowEndpointServesBothSegments(t *testing.T) {
 	}
 
 	// stages[]: in configured order, with the business whitelist only.
-	if len(flow.Stages) != 4 {
-		t.Fatalf("stages = %d, want 4", len(flow.Stages))
+	if len(flow.Stages) != 3 {
+		t.Fatalf("stages = %d, want 3", len(flow.Stages))
 	}
 	wantStages := []struct {
 		name    string
@@ -138,10 +137,9 @@ func TestFlowEndpointServesBothSegments(t *testing.T) {
 		kinds   string
 		closing bool
 	}{
-		{"intake", "立项", "requirement", false},
-		{"solution", "方案", "design,breakdown", false},
-		{"delivery", "实施", "dev", false},
-		{"safety", "安全", "safety_review", true},
+		{"intake", "立项", "safety_review,dev", false},
+		{"solution", "方案", "requirement,design", false},
+		{"delivery", "实施", "breakdown", true},
 	}
 	for i, want := range wantStages {
 		got := flow.Stages[i]
@@ -173,7 +171,9 @@ func TestFlowEndpointServesBothSegments(t *testing.T) {
 // TestDefaultFlowEndpoint serves the built-in flow when the configuration has no
 // flow section, and marks it as the default (the web picker's fallback).
 func TestDefaultFlowEndpoint(t *testing.T) {
-	a := newAPIServer(t)
+	// The built-in default flow, not the harness flow: this test is about the
+	// configuration fallback.
+	a := newAPIServerWithConfig(t, platform.DefaultConfig())
 	resp, payload := a.do(t, http.MethodGet, "/v1/flow", nil)
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("GET /v1/flow = %d (%s)", resp.StatusCode, payload)

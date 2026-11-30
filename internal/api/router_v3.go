@@ -54,6 +54,9 @@ var routeSpecsV3 = []routeSpec{
 	{http.MethodGet, "/v1/decisions", "tasks"},
 	{http.MethodGet, "/v1/flow", "tasks"},
 	{http.MethodGet, "/v1/stages", "stages"},
+	{http.MethodPost, "/v1/stages/settle", "stages"},
+	{http.MethodPost, "/v1/stages/advance", "stages"},
+	{http.MethodPost, "/v1/stages/rollback", "stages"},
 	{http.MethodGet, "/v1/inbox", "tasks"},
 
 	{http.MethodPost, "/v1/workers/heartbeat", "workers"},
@@ -98,9 +101,14 @@ func NewRouterV3(logger *slog.Logger, fallback http.Handler, checks []HealthChec
 		materialsHandler := newMaterialsHandler(services.Materials, logger)
 		handlers["GET /v1/materials"] = materialsHandler.download
 	}
+	if services.Projects != nil || services.Tasks != nil {
+		// The stage read model is served by the project service (a stage row is
+		// materialised with its project); the three stage actions are task
+		// use-cases (dispatch a settlement, complete a stage, roll a stage back).
+		enabled["stages"] = true
+	}
 	if services.Projects != nil {
 		enabled["projects"] = true
-		enabled["stages"] = true
 	}
 	if services.Workers != nil {
 		enabled["workers"] = true
@@ -136,6 +144,11 @@ func NewRouterV3(logger *slog.Logger, fallback http.Handler, checks []HealthChec
 			handlers["GET /v1/decisions"] = v3Handler.decisions
 			handlers["GET /v1/flow"] = v3Handler.flowDoc
 			handlers["GET /v1/inbox"] = v3Handler.inbox
+			// Stage actions (§6.1): each one is a task use-case, because the
+			// platform cards and the stage row move in one transaction.
+			handlers["POST /v1/stages/settle"] = v3Handler.settleStage
+			handlers["POST /v1/stages/advance"] = v3Handler.advanceStage
+			handlers["POST /v1/stages/rollback"] = v3Handler.rollbackStage
 		}
 		if services.Workers != nil {
 			handlers["POST /v1/workers/heartbeat"] = v3Handler.heartbeat

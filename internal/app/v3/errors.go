@@ -11,11 +11,18 @@ import (
 	storev3 "github.com/Casper-Mars/echuan/internal/store/v3"
 )
 
-// Error is an application error with an HTTP status attached. The API layer
-// only has to read Status and Message; the persistence layer never knows about
-// HTTP.
+// Error is an application error with an HTTP status and a machine-readable code
+// attached. The API layer only has to read Status / Code / Message; the
+// persistence layer never knows about HTTP.
+//
+// The code is part of the contract (tech design flow-stage-refactor-195 §6.6):
+// a stage gate answers 409 with stage_has_open_cards, settle_required,
+// settle_invalid, settle_no_review, stage_not_done, no_open_stage,
+// kind_not_in_stage or stage_not_open, and a client decides what to do from that
+// code rather than from prose.
 type Error struct {
 	Status  int
+	Code    string
 	Message string
 }
 
@@ -35,20 +42,43 @@ func StatusOf(err error) int {
 	return 500
 }
 
+// CodeOf returns the machine-readable code carried by err ("" when err is not an
+// application error). The API layer falls back to a status-derived code when it
+// is empty.
+func CodeOf(err error) string {
+	var appErr *Error
+	if errors.As(err, &appErr) {
+		return appErr.Code
+	}
+	return ""
+}
+
 func invalid(format string, args ...any) *Error {
-	return &Error{Status: 400, Message: fmt.Sprintf(format, args...)}
+	return &Error{Status: 400, Code: "invalid_argument", Message: fmt.Sprintf(format, args...)}
+}
+
+// invalidCode is the 400 with a documented code of its own (platform_kind,
+// settle_invalid, ...).
+func invalidCode(code, format string, args ...any) *Error {
+	return &Error{Status: 400, Code: code, Message: fmt.Sprintf(format, args...)}
 }
 
 func notFound(format string, args ...any) *Error {
-	return &Error{Status: 404, Message: fmt.Sprintf(format, args...)}
+	return &Error{Status: 404, Code: "not_found", Message: fmt.Sprintf(format, args...)}
 }
 
 func conflict(format string, args ...any) *Error {
-	return &Error{Status: 409, Message: fmt.Sprintf(format, args...)}
+	return &Error{Status: 409, Code: "conflict", Message: fmt.Sprintf(format, args...)}
+}
+
+// conflictCode is the 409 with a documented code of its own (§6.6): the stage
+// gate answers one code per situation so a client never has to parse a message.
+func conflictCode(code, format string, args ...any) *Error {
+	return &Error{Status: 409, Code: code, Message: fmt.Sprintf(format, args...)}
 }
 
 // workerNotRegistered is the single message both claim checks answer with: the
-// pre-check (before taking a card) and the transaction's own guard (a row that
+// pre-check (before taking a card) and the transaction own guard (a row that
 // vanished between the two). The worker_id is the recovery instruction — a
 // client that never sent a heartbeat is one heartbeat away from claiming.
 func workerNotRegistered(workerID string) *Error {
@@ -90,6 +120,25 @@ func Translate(err error) error {
 		return notFound("%s", err.Error())
 	case errors.Is(err, storedb.ErrUniqueViolation):
 		return conflict("%s", err.Error())
+	// Stage-gate answers (§6.6): one code per situation.
+	case errors.Is(err, storev3.ErrStageNotOpen):
+		return conflictCode("stage_not_open", "%s", err.Error())
+	case errors.Is(err, storev3.ErrStageHasOpenCards):
+		return conflictCode("stage_has_open_cards", "%s", err.Error())
+	case errors.Is(err, storev3.ErrSettleRequired):
+		return conflictCode("settle_required", "%s", err.Error())
+	case errors.Is(err, storev3.ErrSettleInvalid):
+		return conflictCode("settle_invalid", "%s", err.Error())
+	case errors.Is(err, storev3.ErrSettleNoReview):
+		return conflictCode("settle_no_review", "%s", err.Error())
+	case errors.Is(err, storev3.ErrStageNotDone):
+		return conflictCode("stage_not_done", "%s", err.Error())
+	case errors.Is(err, storev3.ErrNoOpenStage):
+		return conflictCode("no_open_stage", "%s", err.Error())
+	case errors.Is(err, storev3.ErrKindNotInStage):
+		return conflictCode("kind_not_in_stage", "%s", err.Error())
+	case errors.Is(err, storev3.ErrPlatformKind):
+		return invalidCode("platform_kind", "%s", err.Error())
 	case errors.Is(err, storev3.ErrProjectClosed),
 		errors.Is(err, storev3.ErrProjectNotEmpty),
 		errors.Is(err, storev3.ErrInvalidTransition),

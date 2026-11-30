@@ -93,11 +93,14 @@ func run() error {
 	// cmd/echuan/maxattempts_test.go).
 	// The project service owns the stage sequence a new project materialises, so
 	// it reads the same flow snapshot the task service derives cards from.
-	projectService := appv3.NewProjectService(st).WithFlow(cfg.Flow)
+	projectService := appv3.NewProjectService(st).WithFlow(cfg.Flow).WithMaxAttempts(cfg.MaxAttempts)
 	// The logger is chained here rather than inside newTaskService so the
 	// derivation warnings ("flow derivation skipped(...)") and the post-commit
 	// derivation line land in the process log, naming stages instead of ids.
-	taskService := newTaskService(st, cfg).WithLogger(logger)
+	// The settlement half of the report path parses the delivered material body as
+	// JSON (§7.4), so the task service reads materials through the same service the
+	// download endpoint uses.
+	taskService := newTaskService(st, cfg).WithLogger(logger).WithMaterialBody(api.MaterialBodyReader(materialService))
 	// The worker service derives presence from worker_ttl and publishes the
 	// heartbeat/lease rhythm on the detail endpoint, so it must share the same
 	// configuration the rest of the server validates (issue #165 §2).
