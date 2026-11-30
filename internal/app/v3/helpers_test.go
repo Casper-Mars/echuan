@@ -116,13 +116,23 @@ func createMaterial(t *testing.T, svc *Service, materialID string) string {
 	return got
 }
 
-// seedWorker registers a worker so Claim accepts it: Claim checks the registry
-// first and answers 409 otherwise (issue #165 §2). Registering before claiming is
-// what a real client does (one heartbeat, then claim).
-func seedWorker(t *testing.T, st *storedb.Store, workerID string) {
+// seedWorker registers an idle worker so Claim accepts it: Claim checks the
+// registry first and answers 409 otherwise (issue #165 §2).
+//
+// With no kinds it declares every kind, business and platform: the fixtures in this
+// package are about occupancy, reporting and deciding, and a claim only dispatches a
+// declared kind (§10.1). Callers that care pass an explicit list.
+func seedWorker(t *testing.T, st *storedb.Store, workerID string, kinds ...enum.TaskKind) {
 	t.Helper()
-	if err := storev3.UpsertWorker(context.Background(), st, workerID, "{}", formatTime(testClock)); err != nil {
+	if len(kinds) == 0 {
+		kinds = append(enum.TaskKinds(), enum.PlatformTaskKinds()...)
+	}
+	ctx := context.Background()
+	if err := storev3.UpsertWorker(ctx, st, workerID, "{}", formatTime(testClock)); err != nil {
 		t.Fatalf("UpsertWorker %s: %v", workerID, err)
+	}
+	if err := storev3.SetWorkerKinds(ctx, st, workerID, kinds); err != nil {
+		t.Fatalf("SetWorkerKinds %s: %v", workerID, err)
 	}
 }
 

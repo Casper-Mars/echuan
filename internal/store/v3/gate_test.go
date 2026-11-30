@@ -255,7 +255,7 @@ func TestCompleteSettleRollsBackOnWriteFailure(t *testing.T) {
 	if err != nil {
 		t.Fatalf("settle: %v", err)
 	}
-	seedWorker(t, st, "w_settle", testNow)
+	seedWorkerKinds(t, st, "w_settle", testNow, enum.Settle)
 	claimed, err := ClaimTask(ctx, st, ClaimInput{
 		Kind: enum.Settle, WorkerID: "w_settle", LeaseID: "l_settle",
 		Now: testNow, LeaseUntil: testUntil,
@@ -313,7 +313,7 @@ func TestClaimOnlyDispatchesOpenStages(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("create card of a pending stage: %v", err)
 	}
-	seedWorker(t, st, "w1", testNow)
+	seedWorkerKinds(t, st, "w1", testNow, enum.Design, enum.Orchestrate)
 
 	if _, err := ClaimTask(ctx, st, ClaimInput{
 		Kind: enum.Design, WorkerID: "w1", LeaseID: "l_design", Now: testNow, LeaseUntil: testUntil,
@@ -422,4 +422,43 @@ func containsAll(haystack string, needles ...string) bool {
 		}
 	}
 	return true
+}
+
+// TestClaimRequiresDeclaredKind pins the dispatch isolation of §10.1: a worker only
+// receives a kind it declared for itself. The platform cards are the case that
+// matters — a worker that declared business kinds must not be handed the stage
+// orchestration card, while the orchestration worker is.
+func TestClaimRequiresDeclaredKind(t *testing.T) {
+	st := testStore(t)
+	ctx := context.Background()
+	gateProjectWithStages(t, st)
+
+	seedWorkerKinds(t, st, "w_biz", testNow,
+		enum.Requirement, enum.Design, enum.Breakdown, enum.Dev)
+	if _, err := ClaimTask(ctx, st, ClaimInput{
+		Kind: enum.Orchestrate, WorkerID: "w_biz", LeaseID: "l_biz",
+		Now: testNow, LeaseUntil: testUntil,
+	}); !errors.Is(err, ErrNoWork) {
+		t.Fatalf("claim orchestrate by a business-only worker = %v, want ErrNoWork", err)
+	}
+	untouched, err := GetTask(ctx, st.Read(), "t_orch_intake")
+	if err != nil {
+		t.Fatalf("get orchestration card: %v", err)
+	}
+	if untouched.Status != enum.Ready || untouched.WorkerID != nil || untouched.LeaseID != nil {
+		t.Errorf("card after the refused claim = %s worker=%v lease=%v, want ready/unleased",
+			untouched.Status, untouched.WorkerID, untouched.LeaseID)
+	}
+
+	seedWorkerKinds(t, st, "w_orch", testNow, enum.Orchestrate, enum.Settle)
+	claimed, err := ClaimTask(ctx, st, ClaimInput{
+		Kind: enum.Orchestrate, WorkerID: "w_orch", LeaseID: "l_orch",
+		Now: testNow, LeaseUntil: testUntil,
+	})
+	if err != nil {
+		t.Fatalf("claim orchestrate by the orchestration worker: %v", err)
+	}
+	if claimed.TaskID != "t_orch_intake" || claimed.Status != enum.InProgress {
+		t.Errorf("claimed %s (%s), want t_orch_intake in_progress", claimed.TaskID, claimed.Status)
+	}
 }

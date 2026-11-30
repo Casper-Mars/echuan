@@ -200,6 +200,24 @@ func TestGateProjectOpensWithOrchestrationCard(t *testing.T) {
 	if resp.StatusCode != http.StatusNoContent {
 		t.Fatalf("claim by a business worker = %d (%s), want 204", resp.StatusCode, payload)
 	}
+	// §10.1 dispatch isolation: declaring business kinds is not enough to be handed
+	// the stage orchestration card — the claim answers 204 and leaves it ready.
+	resp, payload = a.do(t, http.MethodPost, "/v1/tasks/claim", map[string]any{
+		"worker_id": "w_biz", "kind": "orchestrate",
+	})
+	if resp.StatusCode != http.StatusNoContent {
+		t.Fatalf("orchestrate claim by a business worker = %d (%s), want 204", resp.StatusCode, payload)
+	}
+	if got := stageCards(t, a, stages[0].StageID); len(got) != 1 || got[0].Status != enum.Ready || got[0].WorkerID != nil {
+		t.Fatalf("orchestration card after the refused claim = %+v, want it still ready and unleased", got)
+	}
+
+	// A worker that declared the kind gets the card.
+	heartbeat(t, a, "w_orch", "orchestrate", "settle")
+	claimed := claimCard(t, a, "w_orch", "orchestrate")
+	if claimed.TaskID != orch.TaskID {
+		t.Errorf("claimed %s, want the stage orchestration card %s", claimed.TaskID, orch.TaskID)
+	}
 }
 
 // ── §7.2 / §7.4 / §7.5: 白名单、结算落阶段、推进 ─────────────────────────

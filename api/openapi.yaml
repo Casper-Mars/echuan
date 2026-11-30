@@ -242,6 +242,12 @@ paths:
         first lease is still live is also a 409, and the queued card is left
         untouched. Both 409s carry `code=conflict`; the reason is in `message`
         (「未注册」/「已持卡」), not in a separate code.
+
+        Dispatch isolation (tech design §10.1): a worker only receives a kind it
+        declared in its heartbeat. A worker that only declared business kinds and
+        asks for `orchestrate` (or the opposite) is answered 204 — no work — even
+        when such a card is waiting; the card is neither leased nor touched. A
+        card is also only dispatched while its stage is open (§6.4 / §7.9).
       tags: [tasks]
       responses:
         '200': { description: leased task (dispatch envelope) }

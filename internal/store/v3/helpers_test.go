@@ -68,7 +68,7 @@ func claimAndReport(t *testing.T, st *storedb.Store, taskID string, kind enum.Ta
 	t.Helper()
 	ctx := context.Background()
 	leaseID := "l_" + taskID
-	seedWorker(t, st, "w_"+taskID, testNow)
+	seedWorkerKinds(t, st, "w_"+taskID, testNow, kind)
 	if _, err := ClaimTask(ctx, st, ClaimInput{
 		Kind:       kind,
 		WorkerID:   "w_" + taskID,
