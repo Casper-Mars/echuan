@@ -193,8 +193,22 @@
   color: var(--text-muted);
 }
 
+/* 同一行的两句提示按断点二选一：桌面/平板说「平台任务不在看板列里」，
+ * 移动端换回横向滑动提示（两档都要，但一屏只出现一句）。 */
+.bp-bar__hint--scroll {
+  display: none;
+}
+
 @media (max-width: 47.99em) {
   .bp-bar__cursor {
+    display: inline;
+  }
+
+  .bp-bar__hint--platform {
+    display: none;
+  }
+
+  .bp-bar__hint--scroll {
     display: inline;
   }
 }

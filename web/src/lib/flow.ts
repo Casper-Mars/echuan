@@ -37,7 +37,7 @@ export function kindLabelOf(task: Pick<Task, 'kind'> & Partial<Pick<Task, 'kind_
   return FALLBACK_KIND_LABEL[task.kind] ?? task.kind
 }
 
-/** 环节/阶段的显示名：label 优先（后端已保证「未配置 = name」，这里再兜一次空白） */
+/** 阶段（或任务类型）的显示名：label 优先（后端已保证「未配置 = name」，这里再兜一次空白） */
 export function stageLabel(stage: Pick<FlowStage, 'label' | 'name'>): string {
   const given = (stage.label ?? '').trim()
   return given !== '' ? given : stage.name

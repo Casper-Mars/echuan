@@ -181,7 +181,9 @@ export function CreateTaskSheet({
     <span className="bp-create__head">
       <span className="bp-create__title">新建任务</span>
       <span className="bp-create__belong" data-ui="create-task-belong">
-        {'归属：' + (openStage ? stageTitle(openStage) + '（进行中）' : '没有进行中的阶段')}
+        {/* 没有进行中的阶段（含「并发被抢」切进来的那一瞬）时不许再写旧阶段名：
+            同一屏里「归属：#2 方案」与「没有进行中的阶段」会自相矛盾（design ref 该态是「归属：没有进行中的阶段」）。 */}
+        {'归属：' + (noOpenStage || openStage === null ? '没有进行中的阶段' : stageTitle(openStage) + '（进行中）')}
       </span>
     </span>
   )

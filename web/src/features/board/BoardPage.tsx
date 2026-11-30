@@ -427,13 +427,16 @@ export function BoardPage() {
       {view === 'stages' || (isEmpty && !loading) ? null : (
         <div className="bp-bar" data-ui="board-bar">
           <span className="bp-bar__total">
-            {BOARD_COLUMNS.length} 列 · {data === undefined ? '—' : `${bucketed} 个任务`}
+            {BOARD_COLUMNS.length} 列 · {data === undefined ? '—' : `${bucketed} 个业务任务`}
             {' '}
           </span>
           <span className="bp-bar__cursor" data-ui="board-cursor">
             第 {cursor.index + 1} / {BOARD_COLUMNS.length} 列 · {BOARD_COLUMNS[cursor.index]}
           </span>
-          <span className="bp-bar__hint">横向滑动查看后续列</span>
+          {/* 口径对齐 design/stage-ui-195：7 列只放业务任务，平台任务去「按阶段」看。
+              移动端空间不够，换成横向滑动提示（design/refs 的 board 移动端原文），见 board.css 的断点块。 */}
+          <span className="bp-bar__hint bp-bar__hint--platform">平台任务不在看板列里（去「按阶段」看）</span>
+          <span className="bp-bar__hint bp-bar__hint--scroll">横向滑动查看后续列</span>
         </div>
       )}
 
