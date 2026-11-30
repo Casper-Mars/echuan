@@ -1,0 +1,1045 @@
+/* ui/stage.css —— 阶段相关组件（issue #195 阶段交互）
+ *
+ * 覆盖：StageBar / StageChip / StageStatusPill / IdentityBadge / StageDetailPanel /
+ *       StageSettlement / StageDecision / StageTimeline / StageTargetList /
+ *       PlatformTaskBadge / PlatformTaskRow（规格见 design/stage-ui-195/components.md）。
+ *
+ * 口径（与 ui.css 同一套）：
+ *   * 只消费 theme 令牌 var(--…)，不出现 hex 与 px 字面量；
+ *   * 几何量由 --space-* 推导，注释里写目标像素值（值本身不写 px）；
+ *   * 媒体查询只有两档（与全站同一套断点）：47.99em = 768 移动端、63.99em = 1024 平板；
+ *   * 阶段状态色只映射既有 semantic 角色：open→action-primary、done→feedback-success、
+ *     已退回→feedback-warning、pending→text-muted + border-subtle（不新增 token）。
+ */
+
+/* ===== 阶段条 ============================================================ */
+.ui-stage-bar {
+  display: flex;
+  flex: 0 0 auto;
+  flex-direction: column;
+  gap: var(--space-2);
+  min-inline-size: 0;
+}
+
+/* 移动端上方的「第 2 / 3 段 · 方案」指示器：桌面/平板不需要（chip 全在视线内） */
+.ui-stage-bar__indicator {
+  display: none;
+  margin: 0;
+  color: var(--text-muted);
+  font-size: var(--text-caption-size);
+  line-height: var(--text-caption-line-height);
+}
+
+.ui-stage-bar__row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  min-inline-size: 0;
+}
+
+/* 滚动容器必须是「被子项撑不开的定宽槽」：min-inline-size/size 归零 + max-inline-size 100%。
+ * 早期版本只写了 flex: 1 1 auto，在 ≤1023 的纵向 flex（align-items: flex-start）下会被
+ * 内容撑成 max-content —— clientWidth == scrollWidth，overflow-x: auto 永不生效，
+ * 390 上第三段直接掉到视口外且滑不到（F1）。 */
+.ui-stage-bar__scroll {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: stretch;
+  gap: var(--space-2);
+  min-inline-size: 0;
+  inline-size: 100%;
+  max-inline-size: 100%;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scroll-snap-type: x mandatory;
+  scrollbar-width: none;
+}
+
+.ui-stage-bar__scroll::-webkit-scrollbar {
+  display: none;
+}
+
+.ui-stage-bar__cell {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  scroll-snap-align: start;
+}
+
+/* 连接符「→」：表达阶段是串行的，不是并列的 */
+.ui-stage-bar__arrow {
+  color: var(--text-muted);
+  font-size: var(--text-caption-size);
+}
+
+/* 末段提示条（全部阶段已完成 / 项目已关闭）：桌面与条同行右侧，移动端换行到条下 */
+.ui-stage-bar__notice {
+  display: flex;
+  flex: 1 1 calc(var(--space-11) * 4);
+  min-inline-size: 0;
+}
+
+.ui-stage-bar__notice .ui-alert {
+  inline-size: 100%;
+}
+
+.ui-stage-bar__skeleton {
+  display: flex;
+  flex: 0 0 auto;
+  flex-direction: column;
+  gap: var(--space-3);
+  /* 骨架 chip 的最小宽 = 阶段 chip 的 desktop 最小宽（156 = space-12 + space-6 + space-4 + space-3） */
+  inline-size: calc(var(--space-12) + var(--space-6) + var(--space-4) + var(--space-3));
+  padding: var(--space-3) var(--space-4);
+  border: var(--border-width) solid var(--border-subtle);
+  border-radius: var(--radius-12);
+  background: var(--surface-overlay);
+}
+
+.ui-stage-bar__skeletonLine {
+  block-size: var(--space-3);
+  border-radius: var(--radius-4);
+  background: var(--surface-raised);
+}
+
+.ui-stage-bar__skeletonLine--short {
+  inline-size: 60%;
+}
+
+/* 读屏播报的「当前阶段」，视觉上不占位 */
+.ui-stage-bar__sr {
+  position: absolute;
+  inline-size: var(--space-1);
+  block-size: var(--space-1);
+  margin: calc(var(--space-1) * -1);
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+/* ===== 阶段 chip ======================================================== */
+.ui-stage-chip.ui-stage-chip {
+  display: flex;
+  flex: 0 0 auto;
+  flex-direction: column;
+  gap: var(--space-2);
+  /* 桌面：N ≤ 5 时等分铺满；窄屏不压缩到读不出来 */
+  min-inline-size: calc(var(--space-12) + var(--space-6) + var(--space-4) + var(--space-3));
+  padding: var(--space-3) var(--space-4);
+  border: var(--border-width) solid var(--border-subtle);
+  border-radius: var(--radius-12);
+  background: var(--surface-raised);
+  color: var(--text-primary);
+  text-align: start;
+  transition: border-color var(--duration-fast) var(--easing-standard);
+  scroll-snap-align: start;
+}
+
+.ui-stage-chip:hover {
+  border-color: var(--border-default);
+}
+
+.ui-stage-chip:focus-visible {
+  outline: calc(var(--border-width) * 2) solid var(--focus-ring);
+  outline-offset: calc(var(--border-width) * 2);
+}
+
+/* 当前阶段：品牌描边 + 左侧竖条 + 阴影 + 顶线渐光（design/screens/stage-bar.md「状态 → 视觉」） */
+.ui-stage-chip[data-state='open'] {
+  position: relative;
+  border-color: var(--action-primary);
+  box-shadow: var(--shadow-e2);
+}
+
+.ui-stage-chip[data-state='open']::before {
+  content: '';
+  position: absolute;
+  inset-block: var(--space-2);
+  inset-inline-start: 0;
+  inline-size: var(--space-1);
+  border-start-end-radius: var(--radius-4);
+  border-end-end-radius: var(--radius-4);
+  background: var(--action-primary);
+}
+
+.ui-stage-chip[data-state='done']::before {
+  content: '';
+  position: absolute;
+  inset-block: var(--space-2);
+  inset-inline-start: 0;
+  inline-size: var(--space-1);
+  border-start-end-radius: var(--radius-4);
+  border-end-end-radius: var(--radius-4);
+  background: var(--feedback-success);
+}
+
+.ui-stage-chip[data-state='done'] {
+  position: relative;
+}
+
+/* 未到：降透明度 + subtle 描边，无阴影 */
+.ui-stage-chip[data-state='pending'] {
+  opacity: 0.72;
+}
+
+/* 已退回：pending 底 + warning 虚线描边（「被上游让位」是可逆的，不是失败） */
+.ui-stage-chip[data-state='rolled-back'] {
+  border-style: dashed;
+  border-color: var(--feedback-warning);
+}
+
+.ui-stage-chip__head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-inline-size: 0;
+}
+
+.ui-stage-chip__ordinal {
+  flex: 0 0 auto;
+  color: var(--text-muted);
+  font-family: var(--text-mono-font-family);
+  font-size: var(--text-caption-size);
+}
+
+.ui-stage-chip__label {
+  flex: 1 1 auto;
+  overflow: hidden;
+  font-size: var(--text-small-size);
+  font-weight: var(--text-body-strong-weight);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ui-stage-chip__meta {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  min-block-size: var(--text-caption-size);
+  color: var(--text-muted);
+  font-size: var(--text-caption-size);
+}
+
+.ui-stage-chip__flag {
+  color: var(--feedback-warning);
+}
+
+.ui-stage-chip__count,
+.ui-stage-chip__doneAt {
+  font-variant-numeric: tabular-nums;
+}
+
+/* ===== 阶段状态徽标 ==================================================== */
+.ui-stage-pill.ui-stage-pill {
+  flex: 0 0 auto;
+  border: 0;
+}
+
+.ui-stage-pill .ui-stage-pill__dot {
+  display: inline-block;
+  inline-size: var(--space-3);
+  block-size: var(--space-3);
+  border-radius: var(--radius-pill);
+  background: currentcolor;
+}
+
+/* ===== 身份（页头 chip / 弹层只读行） ================================== */
+.ui-identity.ui-identity--chip {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-1) var(--space-3);
+  border: var(--border-width) solid var(--border-subtle);
+  border-radius: var(--radius-pill);
+  background: var(--surface-overlay);
+  color: var(--text-primary);
+  font-size: var(--text-caption-size);
+  transition: border-color var(--duration-fast) var(--easing-standard);
+}
+
+.ui-identity--chip:hover {
+  border-color: var(--border-default);
+}
+
+.ui-identity--chip:focus-visible {
+  outline: calc(var(--border-width) * 2) solid var(--focus-ring);
+  outline-offset: calc(var(--border-width) * 2);
+}
+
+.ui-identity__dot {
+  display: inline-block;
+  flex: 0 0 auto;
+  inline-size: var(--space-3);
+  block-size: var(--space-3);
+  border-radius: var(--radius-pill);
+  background: var(--feedback-success);
+}
+
+.ui-identity__label {
+  color: var(--text-muted);
+}
+
+.ui-identity__name {
+  font-weight: var(--text-body-strong-weight);
+}
+
+/* 未设定：warning 底 + 黄点，页头一眼能看出「现在没有身份，动作会禁用」 */
+.ui-identity[data-state='unset'] {
+  border-color: var(--feedback-warning);
+  background: color-mix(in srgb, var(--feedback-warning) 12%, var(--surface-overlay));
+}
+
+.ui-identity[data-state='unset'] .ui-identity__dot {
+  background: var(--feedback-warning);
+}
+
+.ui-identity[data-state='unset'] .ui-identity__name {
+  color: var(--feedback-warning);
+}
+
+.ui-identity.ui-identity--line {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  padding: var(--space-2) var(--space-3);
+  border: var(--border-width) solid var(--border-subtle);
+  border-radius: var(--radius-8);
+  background: var(--surface-overlay);
+  font-size: var(--text-caption-size);
+}
+
+.ui-identity__line {
+  margin: 0;
+  min-inline-size: 0;
+  flex: 1 1 auto;
+  color: var(--text-primary);
+}
+
+.ui-identity__link {
+  flex: 0 0 auto;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--action-primary-text);
+  font-size: var(--text-caption-size);
+  cursor: pointer;
+}
+
+.ui-identity__link:hover {
+  text-decoration: underline;
+}
+
+.ui-identity__link:focus-visible {
+  outline: calc(var(--border-width) * 2) solid var(--focus-ring);
+  outline-offset: var(--space-1);
+}
+
+/* ===== 阶段面板（DetailSheet 的 wide 档 + 面板内部分区） ==================== */
+/* 阶段面板宽度 760：space-12(96) × 7 + space-10(64) + space-6(24) */
+.ui-detail-sheet--wide {
+  --ui-layout-sheet-wide: calc(var(--space-12) * 7 + var(--space-10) + var(--space-6));
+}
+
+.ui-stage-panel__head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  min-inline-size: 0;
+}
+
+.ui-stage-panel__ordinal {
+  color: var(--text-muted);
+  font-family: var(--text-mono-font-family);
+  font-size: var(--text-small-size);
+}
+
+.ui-stage-panel__label {
+  font-size: var(--text-h3-size);
+  font-weight: var(--text-h3-weight);
+}
+
+.ui-stage-panel__note {
+  margin-inline-start: auto;
+  color: var(--text-muted);
+  font-size: var(--text-caption-size);
+  white-space: nowrap;
+}
+
+.ui-stage-panel__body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-5);
+  padding: var(--space-5);
+  overflow-y: auto;
+}
+
+.ui-stage-panel__notice {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.ui-stage-panel__section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  padding-block-start: var(--space-5);
+  border-block-start: var(--border-width) solid var(--border-subtle);
+}
+
+.ui-stage-panel__sectionHead {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-3);
+}
+
+.ui-stage-panel__sectionTitle {
+  font-size: var(--text-h3-size);
+  font-weight: var(--text-h3-weight);
+}
+.ui-stage-panel__sectionCount {
+  color: var(--text-muted);
+  font-size: var(--text-caption-size);
+}
+
+.ui-stage-panel__spacer {
+  flex: 1 1 auto;
+}
+
+.ui-stage-panel__muted {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: var(--text-small-size);
+}
+
+.ui-stage-panel__group {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.ui-stage-panel__groupHead {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin: 0;
+  color: var(--text-muted);
+  font-size: var(--text-caption-size);
+  text-transform: none;
+}
+
+.ui-stage-panel__groupCount {
+  font-variant-numeric: tabular-nums;
+}
+
+.ui-stage-panel__taskList {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.ui-stage-panel__task {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  inline-size: 100%;
+  padding: var(--space-3) var(--space-4);
+  border: var(--border-width) solid var(--border-subtle);
+  border-radius: var(--radius-8);
+  background: var(--surface-raised);
+  color: var(--text-primary);
+  text-align: start;
+  cursor: pointer;
+}
+
+.ui-stage-panel__task:hover {
+  border-color: var(--border-default);
+}
+
+.ui-stage-panel__task:focus-visible {
+  outline: calc(var(--border-width) * 2) solid var(--focus-ring);
+  outline-offset: var(--space-1);
+}
+
+.ui-stage-panel__taskTitle {
+  overflow: hidden;
+  font-size: var(--text-small-size);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ui-stage-panel__taskId {
+  color: var(--text-muted);
+  font-family: var(--text-mono-font-family);
+  font-size: var(--text-caption-size);
+}
+
+.ui-stage-panel__lane {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-3);
+  border: var(--border-width) solid var(--border-subtle);
+  border-radius: var(--radius-12);
+  background: var(--surface-overlay);
+}
+
+.ui-stage-panel__platform {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+/* 桌面底栏按 dark ref：关闭 / 回退 / 推进 三个。结算入口只在结算区（空态的「结算」与
+ * 标题行的「重新结算」），底栏不再重复一个结算键（M2）。移动端才把它放进底栏，见 47.99em 块。 */
+/* 两段类名（不是单个类）：Mantine 的 .mantine-Button-root 也声明 display，
+ * 同权重的单类选择器会输给库里的样式，按钮就还在桌面上露出来（M2 返工时实测过）。 */
+.ui-stage-panel__footer .ui-stage-panel__footSettle {
+  display: none;
+}
+
+.ui-stage-panel__footer {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  inline-size: 100%;
+}
+
+/* ===== 结算结果 ======================================================== */
+.ui-stage-settlement {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.ui-stage-settlement[data-highlight] {
+  animation: ui-stage-settlement-flash var(--duration-slow) var(--easing-standard) 1;
+}
+
+@keyframes ui-stage-settlement-flash {
+  from {
+    outline: calc(var(--border-width) * 2) solid var(--feedback-warning);
+    outline-offset: var(--space-2);
+  }
+  to {
+    outline: calc(var(--border-width) * 2) solid transparent;
+    outline-offset: var(--space-2);
+  }
+}
+
+.ui-stage-settlement__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--space-3);
+}
+
+.ui-stage-settlement__title {
+  font-size: var(--text-h3-size);
+  font-weight: var(--text-h3-weight);
+}
+
+.ui-stage-settlement__sub {
+  color: var(--text-muted);
+  font-size: var(--text-caption-size);
+}
+
+.ui-stage-settlement__muted {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: var(--text-caption-size);
+}
+
+.ui-stage-settlement__running {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-4);
+  border: var(--border-width) solid var(--border-subtle);
+  border-radius: var(--radius-12);
+  background: var(--surface-raised);
+}
+
+.ui-stage-settlement__line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  margin: 0;
+  font-size: var(--text-small-size);
+}
+
+.ui-stage-settlement__handoff {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-4);
+  border: var(--border-width) solid var(--border-subtle);
+  border-radius: var(--radius-12);
+  background: var(--surface-raised);
+}
+
+.ui-stage-settlement__label {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-3);
+  margin: 0;
+  color: var(--text-muted);
+  font-size: var(--text-caption-size);
+}
+
+.ui-stage-settlement__count {
+  margin-inline-start: auto;
+  font-size: var(--text-caption-size);
+}
+
+.ui-stage-settlement__issues {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.ui-stage-settlement__list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.ui-stage-settlement__issue {
+  display: flex;
+  gap: var(--space-3);
+  padding: var(--space-3) var(--space-4);
+  border: var(--border-width) solid var(--border-subtle);
+  border-radius: var(--radius-8);
+  background: var(--surface-raised);
+}
+
+.ui-stage-settlement__index {
+  flex: 0 0 auto;
+  color: var(--text-muted);
+  font-family: var(--text-mono-font-family);
+  font-size: var(--text-caption-size);
+}
+
+.ui-stage-settlement__issueBody {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  min-inline-size: 0;
+}
+
+.ui-stage-settlement__owner {
+  color: var(--feedback-info);
+  font-size: var(--text-caption-size);
+}
+
+.ui-stage-settlement__detail {
+  font-size: var(--text-small-size);
+  white-space: pre-wrap;
+}
+
+.ui-stage-settlement__state {
+  margin: 0;
+}
+
+/* ===== 决定区 ========================================================== */
+.ui-stage-decision {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  padding: var(--space-4);
+  border: var(--border-width) solid var(--border-subtle);
+  border-radius: var(--radius-12);
+  background: var(--surface-raised);
+}
+
+/* 能动作的区域（open）与只读区域在视觉上可分辨：顶部一条品牌渐变线 */
+.ui-stage-decision[data-live] {
+  border-color: var(--border-default);
+  background-image: linear-gradient(180deg, color-mix(in srgb, var(--action-primary) 10%, transparent), transparent);
+}
+
+.ui-stage-decision__hint {
+  margin: 0;
+  font-size: var(--text-body-size);
+}
+
+.ui-stage-decision__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+}
+
+/* 禁用的主按钮用中性底（不只靠透明度）：与设计卡「返工点 1」一致 */
+.ui-stage-decision__actions .ui-button--primary:disabled,
+.ui-stage-panel__footer .ui-button--primary:disabled {
+  border: var(--border-width) solid var(--border-subtle);
+  background: var(--surface-overlay);
+  color: var(--text-muted);
+}
+
+.ui-stage-decision__note {
+  display: flex;
+  gap: var(--space-2);
+  margin: 0;
+  color: var(--text-muted);
+  font-size: var(--text-small-size);
+}
+
+.ui-stage-decision__note--warn {
+  color: var(--feedback-warning);
+}
+
+.ui-stage-decision__mark {
+  flex: 0 0 auto;
+}
+
+.ui-stage-decision__link {
+  margin-inline-start: var(--space-2);
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--action-primary-text);
+  font-size: inherit;
+  cursor: pointer;
+}
+
+.ui-stage-decision__link:hover {
+  text-decoration: underline;
+}
+
+.ui-stage-decision__status {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: var(--text-caption-size);
+}
+
+
+/* ===== 时间线 ========================================================== */
+.ui-stage-timeline {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.ui-stage-timeline__empty {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: var(--text-small-size);
+}
+
+.ui-stage-timeline__row {
+  display: grid;
+  grid-template-columns: auto var(--space-3) 1fr;
+  align-items: start;
+  gap: var(--space-2);
+}
+
+.ui-stage-timeline__time {
+  color: var(--text-muted);
+  font-family: var(--text-mono-font-family);
+  font-size: var(--text-caption-size);
+  white-space: nowrap;
+}
+
+.ui-stage-timeline__dot {
+  inline-size: var(--space-3);
+  block-size: var(--space-3);
+  margin-block-start: var(--space-1);
+  border-radius: var(--radius-pill);
+  background: var(--text-muted);
+}
+
+.ui-stage-timeline__row[data-tone='primary'] .ui-stage-timeline__dot {
+  background: var(--action-primary);
+}
+
+.ui-stage-timeline__row[data-tone='success'] .ui-stage-timeline__dot {
+  background: var(--feedback-success);
+}
+
+.ui-stage-timeline__row[data-tone='warning'] .ui-stage-timeline__dot {
+  background: var(--feedback-warning);
+}
+
+.ui-stage-timeline__body {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  min-inline-size: 0;
+  font-size: var(--text-small-size);
+}
+
+.ui-stage-timeline__action {
+  color: var(--text-primary);
+}
+
+.ui-stage-timeline__by,
+.ui-stage-timeline__note {
+  color: var(--text-muted);
+  font-size: var(--text-caption-size);
+}
+
+/* ===== 回退目标列表 ==================================================== */
+.ui-stage-targets {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.ui-stage-targets__empty {
+  margin: 0;
+  padding: var(--space-4);
+  border: var(--border-width) dashed var(--border-subtle);
+  border-radius: var(--radius-8);
+  color: var(--text-muted);
+  font-size: var(--text-small-size);
+}
+
+.ui-stage-targets__row.ui-stage-targets__row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  padding: var(--space-3) var(--space-4);
+  border: var(--border-width) solid var(--border-subtle);
+  border-radius: var(--radius-8);
+  background: var(--surface-raised);
+  cursor: pointer;
+}
+
+.ui-stage-targets__row:hover {
+  border-color: var(--border-default);
+}
+
+.ui-stage-targets__row:focus-visible,
+.ui-stage-targets__row[data-checked] {
+  border-color: var(--action-primary);
+}
+
+.ui-stage-targets__row[data-checked] {
+  background: color-mix(in srgb, var(--action-primary) 10%, var(--surface-raised));
+}
+
+.ui-stage-targets__row[data-stale] {
+  opacity: 0.6;
+  border-style: dashed;
+  border-color: var(--feedback-warning);
+}
+
+.ui-stage-targets__main {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: var(--space-1);
+  min-inline-size: 0;
+}
+
+.ui-stage-targets__title {
+  font-size: var(--text-small-size);
+  font-weight: var(--text-body-strong-weight);
+}
+
+.ui-stage-targets__meta {
+  color: var(--text-muted);
+  font-size: var(--text-caption-size);
+}
+
+.ui-stage-targets__flag {
+  flex: 0 0 auto;
+  padding: var(--space-1) var(--space-2);
+  border: var(--border-width) solid var(--feedback-success);
+  border-radius: var(--radius-4);
+  color: var(--feedback-success);
+  font-size: var(--text-caption-size);
+}
+
+/* ===== 平台任务（徽标 + 行） ========================================== */
+.ui-platform-badge.ui-platform-badge {
+  flex: 0 0 auto;
+}
+
+.ui-platform-badge__icon {
+  display: inline-block;
+  inline-size: var(--space-2);
+  block-size: var(--space-2);
+  border-radius: var(--radius-pill);
+  background: var(--feedback-info);
+}
+
+.ui-platform-row.ui-platform-row {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  inline-size: 100%;
+  padding: var(--space-3) var(--space-4);
+  border: var(--border-width) solid var(--border-subtle);
+  border-radius: var(--radius-8);
+  background: var(--surface-canvas);
+  color: var(--text-primary);
+  text-align: start;
+  cursor: pointer;
+}
+
+.ui-platform-row:hover {
+  border-color: var(--border-default);
+}
+
+.ui-platform-row:focus-visible {
+  outline: calc(var(--border-width) * 2) solid var(--focus-ring);
+  outline-offset: var(--space-1);
+}
+
+.ui-platform-row[data-highlighted] {
+  border-color: var(--action-primary);
+}
+
+.ui-platform-row__line {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-inline-size: 0;
+}
+
+.ui-platform-row__title {
+  overflow: hidden;
+  font-size: var(--text-small-size);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ui-platform-row__meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-3);
+  color: var(--text-muted);
+  font-size: var(--text-caption-size);
+}
+
+.ui-platform-row__id {
+  max-inline-size: calc(var(--space-11) + var(--space-10));
+  overflow: hidden;
+  font-family: var(--text-mono-font-family);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ui-platform-row__time {
+  font-variant-numeric: tabular-nums;
+}
+
+/* ===== 断点 ============================================================ */
+/* 平板（≤1023）：chip 等固定宽横向滚动；面板全宽吃满右侧 */
+@media (max-width: 63.99em) {
+  .ui-stage-chip.ui-stage-chip {
+    flex: 0 0 calc(var(--space-12) + var(--space-6) + var(--space-6));
+  }
+
+  /* 纵向排布时用 stretch（不是 flex-start）：flex-start 会让滚动子项按 max-content 撑开，
+   * 横向滚动随即失效（F1 的根因）。提示条自己声明 inline-size: 100% 就够了。 */
+  .ui-stage-bar__row {
+    align-items: stretch;
+    flex-direction: column;
+  }
+
+  .ui-stage-bar__notice {
+    flex: 0 0 auto;
+    inline-size: 100%;
+  }
+
+  .ui-stage-panel__label {
+    font-size: var(--text-body-size);
+  }
+
+  .ui-stage-panel__note {
+    display: none;
+  }
+}
+
+/* 移动端（≤767）：阶段条横向切段 + 上方指示器；面板底部三按钮固定条（DetailSheet 提供） */
+@media (max-width: 47.99em) {
+  .ui-stage-bar__indicator {
+    display: block;
+  }
+
+  .ui-stage-chip.ui-stage-chip {
+    flex: 0 0 min(64vw, calc(var(--space-10) * 3 + var(--space-7)));
+  }
+
+  .ui-stage-chip__doneAt {
+    display: none;
+  }
+
+  .ui-stage-bar__notice {
+    flex: 0 0 auto;
+    inline-size: 100%;
+  }
+
+  .ui-stage-panel__body {
+    gap: var(--space-4);
+    padding: var(--space-4);
+  }
+
+  /* 固定底栏：三个动作都留在条上（不藏进「更多」菜单），文字不截断。
+   * 关闭 / 结算按内容宽（0 0 auto），回退 1 份、推进 1.2 份吃剩余宽度——
+   * 若让四个按钮等分，「重新结算」会在 390 下被压掉半个字。 */
+  .ui-stage-panel__footer {
+    flex-wrap: nowrap;
+    gap: var(--space-2);
+  }
+
+  .ui-stage-panel__footer .ui-button {
+    min-block-size: var(--ui-control-height-touch);
+    min-inline-size: 0;
+    padding-inline: var(--space-3);
+    white-space: nowrap;
+  }
+
+  .ui-stage-panel__footer .ui-button:first-child,
+  .ui-stage-panel__footer .ui-stage-panel__footSettle {
+    flex: 0 0 auto;
+  }
+
+  /* 移动端：结算必须一屏可达（它是推进的前置，不藏进「更多」） */
+  .ui-stage-panel__footer .ui-stage-panel__footSettle {
+    display: inline-flex;
+  }
+
+
+  .ui-stage-panel__footer .ui-button--default {
+    flex: 1 1 0;
+  }
+
+  .ui-stage-panel__footer .ui-button--primary {
+    flex: 1.2 1 0;
+  }
+
+  .ui-stage-timeline__row {
+    grid-template-columns: auto var(--space-3) 1fr;
+  }
+}
+
+/* 降低动效：settle_required 的高亮不做闪烁（设计口径：prefers-reduced-motion 下不动） */
+@media (prefers-reduced-motion: reduce) {
+  .ui-stage-settlement[data-highlight] {
+    animation: none;
+    outline: calc(var(--border-width) * 2) solid var(--feedback-warning);
+    outline-offset: var(--space-2);
+  }
+
+  .ui-stage-chip {
+    transition: none;
+  }
+}
+

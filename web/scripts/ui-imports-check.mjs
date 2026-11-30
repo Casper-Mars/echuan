@@ -50,6 +50,18 @@ const EXPECTED = [
   'AttachmentRow',
   'Segmented',
   'Chip',
+  // issue #195 阶段交互：本卡交付的 11 个（ui/StageGroup 属下一张卡，届时总数 34）
+  'StageBar',
+  'StageChip',
+  'StageStatusPill',
+  'StageDetailPanel',
+  'StageSettlement',
+  'StageDecision',
+  'StageTimeline',
+  'PlatformTaskBadge',
+  'PlatformTaskRow',
+  'StageTargetList',
+  'IdentityBadge',
 ]
 
 const EXTERNAL = [

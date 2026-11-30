@@ -60,6 +60,15 @@ export interface Task {
   lease_until?: string | null
   worker_id?: string | null
   reason?: string | null
+  /**
+   * 任务挂在哪一条阶段上（方案 §4.2 `tasks.project_stage_id`）：阶段业务号 `ps_…`。
+   * 旧任务是 NULL——它们不参与阶段闸门，界面上按「无阶段」渲染。
+   */
+  project_stage_id?: string | null
+  /** 阶段 key 快照（与 `Stage.key` 同源）；平台任务与旧任务可能为空 */
+  stage_key?: string | null
+  /** 阶段显示名快照；徽标/详情用这个，不走配置反查 */
+  stage_label?: string | null
   create_time: string
   update_time: string
 }
@@ -74,6 +83,78 @@ export interface AttachmentRef {
    * `lib/current-versions` 的「简报跟随正文」（R-e）需要它。
    */
   source_material_id?: string
+}
+
+/**
+ * 阶段的三态（方案 §3.2）：未到 / 进行中 / 已完成。
+ *
+ * 「已退回」**不是**第四种状态：回退把下游一律置回 `pending`（§7.6），界面上那个徽标由
+ * `status === 'pending'` 且 `notes` 里存在 `action === 'suspended'` 派生（`lib/stage.ts`）。
+ */
+export type StageStatus = 'pending' | 'open' | 'done'
+
+/** `GET /v1/stages` 的 `kinds[]`：阶段白名单快照（只含业务任务类型，平台类型由 R9 挡在配置期） */
+export interface StageKind {
+  id: number
+  name: string
+  label: string
+  material: string
+}
+
+/** `issues_json` 的一条：`{stage, detail}`（方案 §7.4），`stage` 写 key 或 label 都算命中 */
+export interface StageIssue {
+  stage?: string
+  detail?: string
+}
+
+/**
+ * `notes_json` 的一条（阶段动作流水，方案 §8.2）。
+ *
+ * 字段都是 omitempty：一个结构承载全部动作，缺键表示「这个动作与任务无关」，
+ * 而不是「这个动作的任务是空串」。`action` 的 6 个取值见 `lib/stage.ts` 的 `NOTE_LABEL`。
+ */
+export interface StageNote {
+  at?: string
+  action?: string
+  by?: string
+  task?: string
+  settle?: string
+  reason?: string
+  /** `suspended` 专用：退回来源阶段的显示名（时间线直接渲染，不做 ordinal → label 映射） */
+  from?: string
+  from_key?: string
+  suspended?: number[]
+}
+
+/**
+ * `GET /v1/stages` 的一行（阶段读模型，方案 §6.3）。
+ *
+ * **没有 `current_stage`**：一个项目恰好一行 `status = open`，客户端自己挑那一条。
+ * 两个派生字段由后端从任务表查出来，客户端**不从 `notes` 反推**：
+ * `settling_task_id` 非空 = 结算任务在跑；`last_settle_task_id` = 上次结算任务号。
+ */
+export interface Stage {
+  stage_id: string
+  /** 阶段 key（= 配置里的 `stages[].name`），任务 DTO 的 `stage_key` 指向它 */
+  key: string
+  /** 显示名快照：配置改了不影响在跑项目 */
+  label: string
+  ordinal: number
+  status: StageStatus
+  kinds?: StageKind[]
+  /** 结算交接事项（markdown，标题层级从 h3 起） */
+  handoff_md?: string
+  issues?: StageIssue[]
+  settled_at?: string | null
+  settled_by?: string | null
+  decided_by?: string | null
+  done_at?: string | null
+  /** 未完成**业务**任务数（平台任务不计，与 §7.8 同口径） */
+  open_tasks: number
+  done_tasks: number
+  notes?: StageNote[]
+  settling_task_id?: string | null
+  last_settle_task_id?: string | null
 }
 
 /**
