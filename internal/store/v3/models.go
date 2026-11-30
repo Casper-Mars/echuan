@@ -37,6 +37,10 @@ var (
 	// matched no row), so the lease is rolled back and the caller answers 409 —
 	// the recovery is "send a heartbeat first", not "retry the claim".
 	ErrWorkerNotRegistered = errors.New("v3: worker not registered")
+	// ErrStageNotFound reports an unknown stage business id. The stage endpoints
+	// answer 404 not_found; task creation answers the same when a caller names a
+	// stage that is not this project's.
+	ErrStageNotFound = errors.New("v3: stage not found")
 	// ErrWorkerBusy reports a claim from a worker that still holds a card. One
 	// worker, one lease (ux_tasks_worker_lease), so the second claim has to be
 	// answered 409 rather than letting the unique index fail the transaction and
@@ -64,17 +68,12 @@ type Project struct {
 
 // Task is one row of tasks.
 type Task struct {
-	ID           int64         `db:"id"`
-	TaskID       string        `db:"task_id"`
-	ProjectID    int64         `db:"project_id"`
-	ParentTaskID *int64        `db:"parent_task_id"`
-	ParentCode   *string       `db:"parent_code"`
-	Kind         enum.TaskKind `db:"kind"`
-	// KindParallel is the "unfinished cards of this kind in one project" budget
-	// snapshotted when the card was created (ADR-0003 D4"): 0 = at most one open
-	// card per (project, kind), 1 = several may coexist. The partial unique index
-	// ux_tasks_open_per_kind only covers kind_parallel = 0.
-	KindParallel  int             `db:"kind_parallel"`
+	ID            int64           `db:"id"`
+	TaskID        string          `db:"task_id"`
+	ProjectID     int64           `db:"project_id"`
+	ParentTaskID  *int64          `db:"parent_task_id"`
+	ParentCode    *string         `db:"parent_code"`
+	Kind          enum.TaskKind   `db:"kind"`
 	Title         string          `db:"title"`
 	DescriptionMD string          `db:"description_md"`
 	ContextMD     string          `db:"context_md"`
@@ -90,6 +89,72 @@ type Task struct {
 	CreateTime    string          `db:"create_time"`
 	UpdateTime    string          `db:"update_time"`
 	ProjectCode   string          `db:"project_code"`
+
+	// ProjectStage is the stage this card belongs to (§4.2 tasks.project_stage_id).
+	// It is the stage's business id (`ps_...`), not the row id: clients hand it
+	// back to GET /v1/stages?id=. The column is nullable by design (§4.5): a card
+	// written before the stage layer belongs to no stage.
+	ProjectStage *string `db:"project_stage_id"`
+	// StageKey and StageLabel are the stage's snapshots (stage_key/stage_label),
+	// read through the stage row so a card never re-derives them from the
+	// configuration it was created under.
+	StageKey   *string `db:"stage_key"`
+	StageLabel *string `db:"stage_label"`
+}
+
+// ProjectStage is one row of project_stages: a stage of one project.
+//
+// The stage is an entity, not a project column (ADR-0004): it has its own
+// status, its whitelist snapshot and the settlement result a human decides on.
+// The four fields at the end are *derived* (queried, never stored, §6.3).
+type ProjectStage struct {
+	ID          int64            `db:"id"`
+	StageID     string           `db:"stage_id"`
+	ProjectID   int64            `db:"project_id"`
+	ProjectCode string           `db:"project_code"`
+	FlowStageID int              `db:"flow_stage_id"`
+	Key         string           `db:"stage_key"`
+	Label       string           `db:"stage_label"`
+	Ordinal     int              `db:"ordinal"`
+	Status      enum.StageStatus `db:"status"`
+	// KindsJSON is the whitelist snapshot: the business kind ids this stage
+	// accepts, as a JSON array.
+	KindsJSON  string  `db:"kinds_json"`
+	HandoffMD  string  `db:"handoff_md"`
+	IssuesJSON string  `db:"issues_json"`
+	SettledAt  *string `db:"settled_at"`
+	SettledBy  *string `db:"settled_by"`
+	NotesJSON  string  `db:"notes_json"`
+	DecidedBy  *string `db:"decided_by"`
+	DoneAt     *string `db:"done_at"`
+	CreateTime string  `db:"create_time"`
+	UpdateTime string  `db:"update_time"`
+
+	// OpenTasks / DoneTasks count this stage's business cards. Platform cards
+	// (orchestrate / settle) are excluded: they are the platform's own work and
+	// never make a stage "unfinished" (§7.8).
+	OpenTasks int `db:"open_tasks"`
+	DoneTasks int `db:"done_tasks"`
+	// SettlingTaskID is the stage's unsettled settlement card (non-empty means
+	// "settlement is running", which disables re-settling); LastSettleTaskID is
+	// the last delivered one. Both are derived — the client must not reverse
+	// engineer them from the notes timeline (§6.3).
+	SettlingTaskID   *string `db:"settling_task_id"`
+	LastSettleTaskID *string `db:"last_settle_task_id"`
+}
+
+// NewStage is one stage row CreateProject materialises (§7.1). The ids are
+// resolved by the caller: the store layer never reads the flow configuration.
+type NewStage struct {
+	// StageID is the business id (ps_<ULID>), generated once and never reused.
+	StageID string
+	// FlowStageID is the configured stage id (flow_stages.flow_stage_id).
+	FlowStageID int
+	// Key is the stage name snapshot; Label the display name snapshot.
+	Key   string
+	Label string
+	// KindIDs is the whitelist snapshot stored as kinds_json.
+	KindIDs []int
 }
 
 // TaskFilter narrows ListTasks. Empty values mean "no filter".
@@ -175,6 +240,11 @@ type CreateProjectInput struct {
 	ContextMD string
 	Actor     string
 	Now       string
+	// Stages is the stage sequence materialised in the same transaction
+	// (§7.1). The first entry opens (status = open), the rest wait. An empty
+	// slice creates no stage rows: the caller owns the sequence (the application
+	// layer reads it from the flow configuration).
+	Stages []NewStage
 }
 
 // CreateTaskInput is the write model for CreateTask.
@@ -183,18 +253,17 @@ type CreateTaskInput struct {
 	TaskID       string
 	ParentTaskID string
 	Kind         enum.TaskKind
-	// KindParallel is the open_cards snapshot for this new card: 0 = single,
-	// 1 = multiple. Nil means "the derive engine did not decide" and falls back
-	// to the built-in default flow, where only dev is multiple (exactly the
-	// migration's backfill). The flow-config derivation card sets it explicitly.
-	KindParallel  *int
-	Title         string
-	DescriptionMD string
-	ContextMD     string
-	Priority      int
-	MaxAttempts   int
-	DependsOn     []string
-	Now           string
+	// ProjectStageID is the stage this card belongs to, as the stage's business
+	// id (`ps_...`). Empty means "no stage": the store then leaves the column
+	// NULL instead of guessing one.
+	ProjectStageID string
+	Title          string
+	DescriptionMD  string
+	ContextMD      string
+	Priority       int
+	MaxAttempts    int
+	DependsOn      []string
+	Now            string
 }
 
 // ClaimInput is the write model for ClaimTask.

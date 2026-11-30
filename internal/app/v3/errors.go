@@ -86,7 +86,7 @@ func Translate(err error) error {
 		return &NoWorkError{}
 	case errors.Is(err, storev3.ErrProjectNotFound), errors.Is(err, storev3.ErrProductNotFound),
 		errors.Is(err, storev3.ErrTaskNotFound), errors.Is(err, storev3.ErrMaterialNotFound),
-		errors.Is(err, storev3.ErrWorkerNotFound):
+		errors.Is(err, storev3.ErrWorkerNotFound), errors.Is(err, storev3.ErrStageNotFound):
 		return notFound("%s", err.Error())
 	case errors.Is(err, storedb.ErrUniqueViolation):
 		return conflict("%s", err.Error())

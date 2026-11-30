@@ -236,7 +236,11 @@ func (c *Config) applyYAMLFile(path string) error {
 			if err := flow.validate(); err != nil {
 				return err
 			}
-			c.Flow = flow.flowConfig(path)
+			resolved, err := flow.flowConfig(path)
+			if err != nil {
+				return err
+			}
+			c.Flow = resolved
 		case "im":
 			if err := c.applyIMSection(path, value); err != nil {
 				return err

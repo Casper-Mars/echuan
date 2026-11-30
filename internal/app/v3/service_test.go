@@ -52,17 +52,17 @@ func TestCreateTaskBoundaries(t *testing.T) {
 		})
 	}
 
-	// Two active requirement tasks in one project hit the doc uniqueness index.
+	// Two unfinished cards of one kind are allowed since 0004 (ADR-0004 dropped
+	// the per-kind cap); the stage layer, not the kind, is what serialises work.
 	if _, err := svc.CreateTask(context.Background(), CreateTaskRequest{
 		ProjectID: projectID, TaskID: "t_req_1", Kind: enum.Requirement, Title: "需求 1",
 	}); err != nil {
 		t.Fatalf("create first requirement: %v", err)
 	}
-	_, err := svc.CreateTask(context.Background(), CreateTaskRequest{
+	if _, err := svc.CreateTask(context.Background(), CreateTaskRequest{
 		ProjectID: projectID, TaskID: "t_req_2", Kind: enum.Requirement, Title: "需求 2",
-	})
-	if got := StatusOf(err); got != 409 {
-		t.Fatalf("duplicate requirement status = %d (%v), want 409", got, err)
+	}); err != nil {
+		t.Fatalf("second requirement card: %v", err)
 	}
 }
 

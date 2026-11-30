@@ -19,6 +19,7 @@ recreated from scratch.
 | 1 | `0001_init.sql` | complete V3 schema |
 | 2 | `0002_material_source.sql` | `materials.source_material_id` + `ux_materials_source` |
 | 3 | `0003_kind_from_config.sql` | stage ids (kind/gate) become `> 0`; `tasks.kind_parallel`; `ux_tasks_open_per_kind` replaces `ux_tasks_active_doc` |
+| 4 | `0004_stage_layer.sql` | `project_stages` + `ux_project_stages_open` + `ix_project_stages_project`; `tasks.project_stage_id` + `ix_tasks_stage`; **drops** `ux_tasks_open_per_kind` and `tasks.kind_parallel` |
 
 `0003` is a **structural** migration (ADR-0003 D6″): it rebuilds `tasks`,
 `gate_decisions` and `worker_kinds` to widen their CHECK from `IN (1,2,3,4)` to
@@ -28,6 +29,13 @@ else `0`). It has **no down SQL**: rolling back means restoring the pre-upgrade
 database snapshot together with the previous binary, because the old code would
 insert dev cards with the default `kind_parallel = 0` and hit the new index.
 
+`0004` is the stage layer (ADR-0004 / tech design flow-stage-refactor-195 §4.4):
+a stage becomes an entity of its own, tasks hang off it, and the per-kind card
+budget disappears. It is purely structural — it writes no data (the stage rows are
+written when a project is created), drops no table and has **no down SQL**: the
+dropped column cannot come back, so rolling back means restoring the pre-upgrade
+database snapshot together with the previous binary.
+
 ## Tables
 
 | Table | Purpose |
@@ -35,7 +43,8 @@ insert dev cards with the default `kind_parallel = 0` and hit the new index.
 | `products` | 产品 |
 | `materials` | 资料内容与版本链（`previous_material_id`） |
 | `projects` | 项目容器：名称、产品、背景上下文、`open/closed` |
-| `tasks` | 唯一执行与派单单元；环节 id（`kind > 0`，词汇由流程配置裁决）、`kind_parallel` 快照、七态 status |
+| `project_stages` | 阶段行：状态（pending/open/done）、白名单快照 `kinds_json`、结算结果（`handoff_md`/`issues_json`/`settled_at`）、动作流水 `notes_json`；一个项目至多一个 open 阶段 |
+| `tasks` | 唯一执行与派单单元；环节 id（`kind > 0`，词汇由流程配置裁决）、所属阶段 `project_stage_id`（可空＝防御）、七态 status |
 | `task_deps` | 任务依赖 DAG（上游 `done` 才算满足） |
 | `attachments` | 任务/项目的输入与交付物，必须且只能挂一个属主 |
 | `gate_decisions` | 任务级评审决策（只追加，精确指向 material 版本） |
@@ -55,6 +64,7 @@ All enums are `INTEGER` and start at 1; 0 is invalid and is rejected by CHECK.
 | `projects.status` | 1=open, 2=closed |
 | `tasks.kind` / `worker_kinds.kind` / `gate_decisions.gate` | 正整数（`> 0`）；内置默认流程 1=requirement, 2=design, 3=breakdown, 4=dev，其余 id 由 `flow.stages` 配置定义（ADR-0003 D2″） |
 | `tasks.status` | 1=pending, 2=ready, 3=in_progress, 4=in_review, 5=done, 6=failed, 7=cancelled |
+| `project_stages.status` | 1=pending, 2=open, 3=done（「已退回」是前端派生，不落值） |
 | `materials.kind` | 1=requirement, 2=design, 3=plan, 4=report, 5=context, 6=other |
 | `attachments.role` | 1=input, 2=output |
 | `gate_decisions.decision` | 1=approve, 2=reject |
@@ -69,8 +79,10 @@ All enums are `INTEGER` and start at 1; 0 is invalid and is rejected by CHECK.
 | `ix_tasks_queue` | `tasks(kind, status, priority DESC, id)` |
 | `ix_tasks_lease` | `tasks(status, lease_until)` |
 | `ix_tasks_project` | `tasks(project_id, kind, id)` |
-| `ux_tasks_open_per_kind` | 唯一，`tasks(project_id, kind)`，仅 `kind_parallel = 0` 的活跃态（pending/ready/in_progress/in_review）；`kind_parallel = 1` 的环节可并存多张 |
 | `ux_tasks_worker_lease` | 唯一，`tasks(worker_id)`，仅 `status = 3` |
+| `ix_tasks_stage` | `tasks(project_stage_id, status, priority DESC, id)`：按阶段取任务 |
+| `ux_project_stages_open` | 唯一，`project_stages(project_id)`，仅 `status = 2`：一个项目至多一个 open 阶段（串行不变量） |
+| `ix_project_stages_project` | `project_stages(project_id, ordinal)`：按项目取阶段序列 |
 | `ix_task_deps_upstream` | `task_deps(depends_on_task_id)` |
 | `ix_task_events_task` | `task_events(task_id, id)` |
 | `ix_gate_decisions_task` | `gate_decisions(task_id, id)` |
