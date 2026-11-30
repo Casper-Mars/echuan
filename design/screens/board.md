@@ -2,6 +2,8 @@
 
 > 主题：**暗色为默认**（验收基准 `refs/<screen>__<viewport>__dark__<state>.png`）；亮色同套保留，见同名 `__light__` 文件。
 
+> **阶段条（issue #195）**：看板页头新增阶段条与身份入口，规格与图在 `design/stage-ui-195/screens/stage-bar.md`、`design/stage-ui-195/refs/stage-bar__*` / `stage-panel__*`。本文件描述的是 7 列看板本身；已有 `refs/board__*`（36 张）是**阶段条引入之前**的历史参考，不再重出——看板列部分照旧对照这些图，阶段条部分对照上面那份规格，两者不冲突。摊平进本实例后删除本行。
+
 - 目标：一眼看清 7 个状态列，找到要推进的任务并进入详情；移动端靠横向切列看完整个看板。
 - 断点：≥1280 桌面（左栏 240px 有文字 + 列 280px 横向排布）/ 768–1279 平板（左栏收 64px 图标栏）/ <768 移动（无侧栏，底部 TabBar，列宽 min(86vw,320px)）。
 - 结构：页头（项目名 · 已关闭标识（closed 项目）· 任务数 · 自动刷新提示 · 类型/状态筛选 · 新建任务）→ 看板条（列数 · 列指示器 · 滑动提示）→ 7 列（`pending ready in_progress in_review done failed cancelled`），列头 sticky + 计数，列内卡片栈。
