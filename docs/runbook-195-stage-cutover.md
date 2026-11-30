@@ -93,6 +93,7 @@ docker compose stop echuan                     # 确保进程已停，SQLite 不
 ls -l ~/echuan-v2-data/                        # 期望：state.db / state.db-wal / state.db-shm / objects/ / tmp/
 # 非优雅停机会留下 -wal/-shm（见 9.3）：三个一起删，别只删 state.db 把旧日志留在目录里
 rm -f ~/echuan-v2-data/state.db ~/echuan-v2-data/state.db-wal ~/echuan-v2-data/state.db-shm
+# 目录里若还有 state.db-journal（回滚日志模式残留）也一并删：rm -f ~/echuan-v2-data/state.db-journal
 
 # objects/ 是可选项：库清空后素材元数据没了，对象文件成为孤儿（方案 §10.5）
 # 只在确认不要旧素材时执行：
@@ -372,13 +373,18 @@ git checkout -            # 回到当前分支，别把工作区留在 detached 
 docker compose stop echuan
 scripts/restore.sh "$HOME/echuan-v2-backups/echuan-<升级前时间>"
 
-#    手工等价路径（restore.sh 不可用时）——三个文件先一起删，再放快照，顺序不能省：
+#    手工等价路径（restore.sh 不可用时）——库的三个伴生文件 + journal 先一起删，再放快照，顺序不能省：
 DATA=~/echuan-v2-data
 BK="$HOME/echuan-v2-backups/echuan-<升级前时间>"
-rm -f "$DATA/state.db" "$DATA/state.db-wal" "$DATA/state.db-shm"
+rm -f "$DATA/state.db" "$DATA/state.db-wal" "$DATA/state.db-shm" "$DATA/state.db-journal"
 cp "$BK/state.db" "$DATA/state.db"
-rsync -a "$BK/objects/" "$DATA/objects/"
-ls -l "$DATA" | grep state        # 期望：只有 state.db，没有 -wal/-shm
+# objects/：有 rsync 就用 rsync（= restore.sh 的做法）；宿主没有 rsync 就用 cp -a 等价替代
+if command -v rsync >/dev/null 2>&1; then
+  rsync -a --delete "$BK/objects/" "$DATA/objects/"
+else
+  rm -rf "$DATA/objects" && mkdir -p "$DATA/objects" && cp -a "$BK/objects/." "$DATA/objects/"
+fi
+ls -l "$DATA" | grep state        # 期望：只有 state.db，没有 -wal/-shm/-journal
 
 # 3) 配置回退：换回 v2 那份 YAML（两份都要回：宿主 + 容器挂载的那份）
 git revert --no-edit <配置 v3 的提交>       # 配置是单独提交时用 revert，保留审计痕迹
@@ -409,6 +415,24 @@ SQLite 的 WAL 是**数据的一部分**，不是附属垃圾：最后一次 che
 
 1. 三张表行数与备份前记录的一致（上面第 4 步的 `SELECT … projects/project_stages/tasks`）；
 2. `GET /v1/projects` 返回非空，且随便挑一个项目 `GET /v1/stages?project_id=` 有阶段行。
+
+`state.db-journal` 也一并删（第 2 步的 `rm` 已经带上它）。它只在**回滚日志模式**
+（`journal_mode=DELETE` 等）下产生，本服务实测是 WAL 模式（`PRAGMA journal_mode` → `wal`），
+所以正常情况下目录里根本不会有它——**命中概率极低，但仍应删**：残留的热日志与新库同样是致命的，
+会让 SQLite 拿旧内容回滚到刚恢复的主库上。`scripts/restore.sh:128` 删的正是这三个伴生文件的全集
+（`-wal` / `-shm` / `-journal`），手工路径照它对齐。
+
+#### 宿主需要自备 `rsync`（缺了用 `cp -a` 等价替代）
+
+`scripts/restore.sh:131/135` 与 `scripts/backup.sh:174`（`objects/`、`workspaces/` 两侧）都调 `rsync`；
+**精简镜像里不一定有它**（本验证容器：`command -v rsync` → 退出码 1，不存在，Tester 是用 `cp -a` 等价替代才跑通的）。
+别在切换窗口里才发现命令不在，所以：
+
+- 切之前先 `command -v rsync` 确认；没有就装（`apk add rsync` / `apt-get install -y rsync`），
+  或全程用上面的 `cp -a` 分支；
+- 语义差异要记住：`rsync -a --delete` 会**删掉目标目录里多出来的文件**，而 `cp -a "$BK/objects/." "$DATA/objects/"`
+  是**叠加**、不删多余文件。所以用 `cp -a` 替代时，先 `rm -rf` 再重建目标目录（上面脚本里就是这么写的），
+  否则回滚后的 `objects/` 会混进升级后产生的孤儿对象。
 
 ### 9.1 组合矩阵（谁能起、谁起不来）
 
@@ -479,7 +503,7 @@ GET /v1/stages?project_id=RB2-1 -> ["open","pending","pending"]
 |---|---|---|---|
 | 1 | 启动 WARN **`orchestrator worker missing` 尚未在二进制里落地** | 方案 §8.3 与 §10.2 R1 都把它当唯一单点告警；`grep -rn 'orchestrator worker missing' --include=*.go .` **无命中**（退出码 1）；`docs/worker-ops.md` §2.5 也写明「该行尚未在当前二进制里落地」。**这是缺口，不是没做**：判定流程、处置步骤、kit 侧两条 preset 都已写好，缺的只是这行日志 | **两条一起看**：① `GET /v1/workers` 里没有任何 worker 的 `kinds` 同时含 `orchestrate` 与 `settle`（6.8）；② 对账 SQL C 里 `kind IN (5,6)` 的 `ready` 计数只增不减（6.7）。两条都成立 = 编排 agent 缺席 |
 | 2 | 启动日志 `stage rows ready` 与 `stage entered/settling/settled/advanced/rolled back` 结构化日志同样未落地 | `grep -rn '"stage rows ready"' --include=*.go .` **无命中**；`docs/worker-ops.md` 末尾已声明「排查阶段问题以 `notes_json` 与阶段行为准」 | 用阶段行的 `settled_at`/`decided_by`/`done_at`/`notes_json` + 对账 SQL D/E/F 判定 |
-| 3 | `scripts/reset-data.sh` **不存在** | 方案 §4.5 / §9.2 / §10.5 三处引用它；仓库 `scripts/` 只有 backup / e2e-worker / restore | 手工 `rm -f <data_dir>/state.db`（+ 需要时删 `objects/`），见步骤 3 |
+| 3 | `scripts/reset-data.sh` **不存在** | 方案 §4.5 / §9.2 / §10.5 三处引用它；仓库 `scripts/` 只有 backup / e2e-worker / restore | 手工删库，**与步骤 3 一字不差**：`rm -f <data_dir>/state.db <data_dir>/state.db-wal <data_dir>/state.db-shm`（目录里若还有 `state.db-journal` 一并删；`objects/` 按需删）。只删 `state.db` 会把旧 WAL 留在原地——那正是 9.3 里「空库」的成因 |
 | 4 | `scripts/backup.sh` 的默认容器名是 `echuan-v2`，compose 起的容器默认叫 `echuan` | `backup.sh:59` `CONTAINER="${ECHUAN_CONTAINER_NAME:-echuan-v2}"`（`:15` 只是说明该变量的注释行）vs `docker-compose.yml` `container_name: ${ECHUAN_CONTAINER_NAME:-echuan}` | 调用时显式传 `ECHUAN_CONTAINER_NAME=echuan`（步骤 2 已写在命令里），否则宿主机无 sqlite3 时会误报「容器未运行」 |
 | 5 | `docs/worker-ops.md` §5 仍把 `make e2e` 描述成「v2 断言、当前为红」 | 实测本分支 `make e2e` **退出码 0、九步全 PASS**（脚本已阶段化）；该段文字过期 | 以本文 6.1 为准；文档修订另开卡（本卡只出 runbook，不改既有文档口径） |
 | 6 | `docs/deploy.md` §7「升级流程」仍是 v2 口径 | 里面的 `/v1/work-items/review`、`blocked`/`queued` 语义在 V3 已删除（未注册的 `/v1` 路径统一 404） | 本版切换按本文执行，不要照 deploy.md §7 的升级段操作 |
