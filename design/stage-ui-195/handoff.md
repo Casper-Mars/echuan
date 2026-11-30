@@ -17,8 +17,8 @@ v2 = 按 CTO 裁决（G1–G13）与返工 6 条更新：修正「同一屏两�
   - `tasks`：default / empty / loading / error / no-open-stage
   - `task-detail`：default / stage-record / orchestrate / settle / loading / error
   - `create-task`：default / no-open-stage / loading / error
-- 三视口：`desktop 1440×900` / `tablet 1024×768` / `mobile 390×844`；双主题 `light`（验收基准）+ `dark`（对照）
-- 验收方式：对照 `refs/<screen>__<viewport>__light__<state>.png`（与 `shots/` 逐字节相同）
+- 三视口：`desktop 1440×900` / `tablet 1024×768` / `mobile 390×844`；双主题 **`dark`（默认与验收基准）** + `light`（对照）——沿用既有 `design/README.md`「B 暗色仪表盘」与 `web/src/theme` 的 `DEFAULT_THEME_MODE = 'dark'`
+- 验收方式：对照 **`refs/<screen>__<viewport>__dark__<state>.png`**（与 `shots/` 逐字节相同）；`__light__` 同名文件是同状态的亮色对照，不进验收基准。`check.mjs` 只校验「亮色命名的 252 张都在」，不改变验收基准口径
 - 契约校验：`node <design-kit>/scripts/check.mjs /workspace/design-195` → **通过（0 错误 0 警告）**
 - 截图总量：42 态 × 3 视口 × 2 主题 = **252 张**（`refs/` 与 `shots/` 各 252）；v2.1 只重出 `stage-panel` 54 张，**数量不变**
 - 未覆盖（本期不做）：阶段类型/任务类型配置界面；账号、登录、权限（§6.5）；阶段级评论留言（§3.5）；`settle_invalid`（只发生在 agent 交付路径，人看不到）；阶段流水与任务事件合并展示。
@@ -60,7 +60,7 @@ v2 = 按 CTO 裁决（G1–G13）与返工 6 条更新：修正「同一屏两�
 | D2 | 页头身份 + 阶段条 + 阶段面板（4 接口、409 内联、底栏与决定区共用派生） | `stage-bar` 8 态、`stage-panel` 9 态 |
 | D3 | 回退弹层 + 推进确认（身份只读行） | `rollback-dialog` 4 态、`advance-confirm` 6 态 |
 | D4 | 任务详情阶段记录页签 + 平台任务分支 + 新建任务白名单 + 「按阶段」渲染分支 | `task-detail` 6 态、`create-task` 4 态、`tasks` 5 态 |
-| D5 | 移动端收口（阶段条滚动、面板底栏、弹层贴底、身份 chip）+ 暗色对照 | 全部屏 `mobile` 列 + `dark` 对照 |
+| D5 | 移动端收口（阶段条滚动、面板底栏、弹层贴底、身份 chip）+ 亮色对照 | 全部屏 `mobile` 列 + `light` 对照 |
 
 ## 4. 状态清单（42 个，`refs/` 与 `shots/` 各 252 张 = 42 × 3 视口 × 2 主题）
 
@@ -122,6 +122,7 @@ v2 = 按 CTO 裁决（G1–G13）与返工 6 条更新：修正「同一屏两�
 | `handoff.md`、`README.md` | G 清单状态、42 态、252 张、变更表、board.md 处置说明 | — |
 | `mock/src/mock.js`、`screens/stage-panel.md`、`components.md` | **v2.1 文案收尾**：`suspended` 时间线行按 `notes.from` 渲染「因「方案」回退退回待开始」（原来写死「上游回退」，与规格第 32 行不一致）；状态矩阵行与 §ui/StageTimeline 的动作文案同步 | 重出 `stage-panel` 全 9 态 54 张；**内容变化的只有 `rolled-back` 6 张**（desktop/tablet/mobile × light/dark），其余 48 张逐字节不变（已用 md5 对比确认） |
 | `MANIFEST.sha256` | 重算 | — |
+| **v2.2（口径修正，无图变化）** `README.md`、`handoff.md`、7 份 `screens/*.md`、`mock/shoot.sh` 注释 | 验收基准方向纠正：**`dark` = 默认与验收基准、`light` = 对照**（与既有 `design/README` 与 `web/src/theme` 的 `DEFAULT_THEME_MODE = 'dark'` 一致）；状态矩阵第三列的路径由 `__light__` 改指 `__dark__`；并写明 `check.mjs` 只按亮色命名校验「252 张都在」，不代表验收基准。另删除出图时的开发残留 `.tmp/probe*.mjs` | **不重出图**（252 张两套都在，未增删；`refs/` 未变） |
 
 ### 可直接粘进 `design/screens/board.md` 的说明（返工点 6）
 
@@ -179,11 +180,11 @@ v2 = 按 CTO 裁决（G1–G13）与返工 6 条更新：修正「同一屏两�
 
 ### dev 自查（提 PR 前）
 
-1. 对照 `refs/<screen>__<viewport>__light__<state>.png` 逐屏实现；暗色用 `__dark__` 对照。
+1. 对照 **`refs/<screen>__<viewport>__dark__<state>.png`** 逐屏实现（暗色是默认与验收基准）；亮色 `__light__` 是同一套 CSS 换 `data-theme` 的对照，用来抓对比度与硬编码颜色。
 2. `grep -r "@mantine/core" web/src/features` 必须为空；页面只用 `web/src/ui/index.ts`。
 3. 不出现 hex / px 字面量（`ui.css` 也只允许 `var(--*)` 与 `calc`）。
 4. 42 个状态都要能出现，且**禁用都带原因**（`role="note"` + `aria-describedby`）。
-5. **同一屏不允许两个结论**：`lib/stage.ts` 的 `stageActions` 是唯一派生，决定区与桌面/移动底栏都读它（返工点 1；`stage-panel__*__settled-open` 是验收基准图）。
+5. **同一屏不允许两个结论**：`lib/stage.ts` 的 `stageActions` 是唯一派生，决定区与桌面/移动底栏都读它（返工点 1；验收基准图 `stage-panel__*__dark__settled-open`，亮色同名文件作对照）。
 6. 409/400 的落地位置与文案按 §4 与各屏规格，**不允许降级成 toast**。
 7. 界面里**不出现**「审核结算 / 通过结算 / 驳回结算」，也不出现「环节」。
 8. 不新增 token、不改 17 个 semantic 角色、不引新 UI 库。
@@ -201,7 +202,7 @@ v2 = 按 CTO 裁决（G1–G13）与返工 6 条更新：修正「同一屏两�
    - 身份未设定时推进不可点，给出 `去设定身份`；
    - `done` / `pending` 上**没有**推进按钮（G12：有意偏离，不报缺陷）。
 4. 移动端 390：阶段条可切到第 3 段、面板底栏按钮可达、身份 chip 可点、结算结果与问题清单可读、无横向溢出。
-5. 暗色：`refs/*__dark__*` 对照，重点看 open chip 高亮、已退回虚线、禁用主按钮的中性底。
+5. 亮色对照：`refs/*__light__*` 看对比度与硬编码颜色（重点：禁用主按钮的中性底、已退回虚线与警告色在浅底上的可读性）；暗色为验收基准，逐屏按 `__dark__` 判。
 
 ## 9. 取舍风险（v2，按风险排序）
 
@@ -215,9 +216,9 @@ v2 = 按 CTO 裁决（G1–G13）与返工 6 条更新：修正「同一屏两�
 |---|---|
 | 契约校验通过 | `node <kit>/scripts/check.mjs /workspace/design-195` → `[check] 通过（0 个警告）` |
 | 截图总数 | `ls refs \| wc -l` → `252`；`ls shots \| wc -l` → `252` |
-| 命名规则 | `<screen>__<desktop\|tablet\|mobile>__<light\|dark>__<state>.png` |
+| 命名规则 | `<screen>__<desktop\|tablet\|mobile>__<light\|dark>__<state>.png`；**`__dark__` = 验收基准**，`__light__` = 对照 |
 | 复现命令 | `README.md` §复现命令（`mock/build-mocks.mjs` → `mock/shoot.sh both`） |
 | 物料哈希 | `MANIFEST.sha256`（`node manifest.mjs`） |
-| v2.1 文案收尾的证据图 | `refs/stage-panel__*__*__rolled-back.png`（时间线末条「因「方案」回退退回待开始」） |
-| 返工点 1 的证据图 | `refs/stage-panel__desktop__light__settled-open.png`（决定区与底栏同时禁用） |
-| 身份态证据图 | `refs/advance-confirm__desktop__light__identity-unset.png`、`refs/stage-bar__desktop__light__default.png`（页头 chip） |
+| v2.1 文案收尾的证据图 | `refs/stage-panel__*__dark__rolled-back.png`（时间线末条「因「方案」回退退回待开始」；亮色同名文件为对照） |
+| 返工点 1 的证据图 | `refs/stage-panel__desktop__dark__settled-open.png`（决定区与底栏同时禁用；亮色对照 `__light__`） |
+| 身份态证据图 | `refs/advance-confirm__desktop__dark__identity-unset.png`、`refs/stage-bar__desktop__dark__default.png`（页头 chip） |

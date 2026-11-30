@@ -32,7 +32,7 @@
 | `mock/<screen>/` | 每屏一个可截图目录（`index.html` 里 `window.__SCREEN__`），文件由脚本从 `mock/src` 复制，md5 全等 |
 | `mock/build-mocks.mjs` | 生成 `mock/<screen>/` |
 | `mock/shoot.sh` | 截图脚本（三视口 × 状态矩阵 × light/dark），产出 `refs/` 并同步 `shots/` |
-| `refs/` | 252 张截图 = 7 屏 × 42 个状态 × 3 视口 × 2 主题（`<screen>__<viewport>__<theme>__<state>.png`）。**`refs/` 是 `check.mjs` 的硬路径** |
+| `refs/` | 252 张截图 = 7 屏 × 42 个状态 × 3 视口 × 2 主题（`<screen>__<viewport>__<theme>__<state>.png`）。**验收基准 = `__dark__`**（沿用既有 design 的暗色默认）；`__light__` 为对照，两套都在，`check.mjs` 按亮色命名逐张校验存在性 |
 | `shots/` | 与 `refs/` 逐字节相同的副本（本卡交付口径要求 `shots/`，命名完全一致） |
 | `handoff.md` | 交接单 v2：design_ref、屏/状态清单（42 态）、文件落点、验收口径、G 清单裁决、缺口与风险 |
 | `handoff.md` | 交接单：design_ref、屏/状态清单、文件落点、验收口径、缺口 |
@@ -49,11 +49,11 @@ node $KIT/scripts/tokens-to-css.mjs tokens.json mock/src/tokens.css
 # 2) 生成每屏截图目录（mock/src → mock/<screen>/）
 node mock/build-mocks.mjs
 
-# 3) 出图：7 屏 × 状态矩阵 × desktop/tablet/mobile × light+dark，并同步 shots/
+# 3) 出图：7 屏 × 状态矩阵 × desktop/tablet/mobile × dark（验收基准）+ light（对照），并同步 shots/
 bash mock/shoot.sh both
-# 单主题 / 单屏：
-bash mock/shoot.sh light
-bash mock/shoot.sh light tasks
+# 单主题 / 单屏（dark = 验收基准；light 只出对照图）：
+bash mock/shoot.sh dark
+bash mock/shoot.sh dark tasks
 
 # 4) 契约校验（必须 0 错误）
 node $KIT/scripts/check.mjs .

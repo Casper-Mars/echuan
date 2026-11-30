@@ -3,6 +3,8 @@
 > 出处：技术方案 §7.6「回退：人看完结算后做另一个决定」+ §6.6 错误码 `stage_not_done`。
 > 承载：`web/src/features/board/RollbackDialog.tsx`（新增），复用 `ui/ConfirmModal` 的底座（`Modal`），但内容不是一句话确认，而是「选目标 + 理由 + 影响提示」。
 
+> 主题：**暗色 = 默认与验收基准**（`refs/<screen>__<viewport>__dark__<state>.png`），亮色 `__light__` 为对照；两套都在 `refs/`（`check.mjs` 按亮色命名校验存在性）。
+
 ## 目标
 
 让人在**知道后果**的前提下把某条已完成阶段重新打开：它能退到哪些段、退下去以后下游怎么办、已有任务会不会丢。
@@ -41,10 +43,10 @@
 
 | 状态 | 内容 | 截图 |
 |---|---|---|
-| `default` | 两条 done 阶段可选（立项、方案），选中「方案」；理由已填一句；提示「`#2 方案` 重新开始，下游 `#3 实施` 退回待开始」；`回退` 可用 | refs/rollback-dialog__{desktop,tablet,mobile}__light__default.png |
-| `empty` | 没有 done 阶段（项目刚开始 / 只有一条 open 阶段）：列表位置空态「还没有已完成的阶段，暂时没有可以回退的目标」+ 说明「阶段完成之后才能回退」；`回退` 禁用；`取消` 为唯一动作 | refs/rollback-dialog__{desktop,tablet,mobile}__light__empty.png |
-| `submitting` | 提交中：`回退` 变 loading + 禁用、`取消` 禁用、列表与理由只读（防重复提交）；浮层不关闭 | refs/rollback-dialog__{desktop,tablet,mobile}__light__submitting.png |
-| `error` | 409 `stage_not_done`（另一处已把它退掉或推进了）：顶部错误条「目标阶段已经不是已完成了，可能刚被回退」+ `刷新可回退阶段`；已选目标被标灰并取消选中 | refs/rollback-dialog__{desktop,tablet,mobile}__light__error.png |
+| `default` | 两条 done 阶段可选（立项、方案），选中「方案」；理由已填一句；提示「`#2 方案` 重新开始，下游 `#3 实施` 退回待开始」；`回退` 可用 | refs/rollback-dialog__{desktop,tablet,mobile}__dark__default.png |
+| `empty` | 没有 done 阶段（项目刚开始 / 只有一条 open 阶段）：列表位置空态「还没有已完成的阶段，暂时没有可以回退的目标」+ 说明「阶段完成之后才能回退」；`回退` 禁用；`取消` 为唯一动作 | refs/rollback-dialog__{desktop,tablet,mobile}__dark__empty.png |
+| `submitting` | 提交中：`回退` 变 loading + 禁用、`取消` 禁用、列表与理由只读（防重复提交）；浮层不关闭 | refs/rollback-dialog__{desktop,tablet,mobile}__dark__submitting.png |
+| `error` | 409 `stage_not_done`（另一处已把它退掉或推进了）：顶部错误条「目标阶段已经不是已完成了，可能刚被回退」+ `刷新可回退阶段`；已选目标被标灰并取消选中 | refs/rollback-dialog__{desktop,tablet,mobile}__dark__error.png |
 
 ## 交互
 

@@ -163,4 +163,4 @@ v2 视觉规则（氛围光/网格/渐变/玻璃/状态条/数字对齐）写在
 - 为什么不直接摊平进本实例：这套增量改了看板页头结构（阶段条 + 身份入口）与任务详情（阶段元信息 + 阶段记录页签），会把 `refs/board__*`、`refs/task-detail__*` 的同名状态从「阶段条之前」变成「阶段条之后」。先按子包入库，等 web 实现落地时再一次性摊平并重出受影响的历史图；摊平前旧图仍是看板列行为与任务详情结构的有效参考。
 - `shots/` 不入库：它与 `refs/` 逐字节相同，可由 `node design/stage-ui-195/mock/build-mocks.mjs && design/stage-ui-195/mock/shoot.sh both` 重新生成。
 - 校验：`node <design-kit>/scripts/check.mjs design/stage-ui-195` → 0 错误 0 警告；本实例 `design/` 的校验不受影响。
-- **已知口径冲突（待修）**：本包 `README`/`handoff` 把 `light` 写成验收基准，与本文件「暗色为默认 / 验收基准」以及 `web/src/theme/tokens.ts` 的 `DEFAULT_THEME_MODE = 'dark'` 不一致。**修正 commit 落地前，一律以 `refs/<screen>__<viewport>__dark__<state>.png` 为验收基准，light 当对照**——两套图都在，不需要重出。
+- 验收基准：与本节「暗色为默认」一致——`refs/<screen>__<viewport>__dark__<state>.png` 是验收基准，`__light__` 为对照。这条已经写进该包自己的 `README` / `handoff` 与 7 份屏规格（v2.2 口径修正），也写明了 `check.mjs` 只按亮色命名校验「252 张都在」、不代表基准。

@@ -3,6 +3,8 @@
 > 出处：技术方案 §8.5「阶段详情面板」+ §3.4 结算与决定 + §7.4/7.5/7.6。**人的三个动作只在这里发生**（结算 / 推进 / 回退），任务详情里没有这三个按钮。
 > 承载：`web/src/features/board/StageDetailPanel.tsx`（新增），复用 `ui/DetailSheet`。
 
+> 主题：**暗色 = 默认与验收基准**（`refs/<screen>__<viewport>__dark__<state>.png`），亮色 `__light__` 为对照；两套都在 `refs/`（`check.mjs` 按亮色命名校验存在性）。
+
 ## 目标
 
 让人在**一条阶段**上把三件事做完：看到这一段产出了什么（结算结果）、决定往下走还是回去改（推进/回退）、看谁在什么时候动过这一段（时间线），并顺手处理这一段的任务。
@@ -66,15 +68,15 @@
 
 | 状态 | 内容 | 截图 |
 |---|---|---|
-| `default` | open 未结算、编排任务 `in_progress`、3 个未完成业务任务、无结算空态、时间线 2 条（进入阶段 / 派编排）、推进禁用（先结算） | refs/stage-panel__{desktop,tablet,mobile}__light__default.png |
-| `settling` | 结算任务在跑：`重新结算` 禁用 + 原因；结算任务 chip；推进仍禁用（`settled_at` 空） | refs/stage-panel__{desktop,tablet,mobile}__light__settling.png |
-| `settled-open` | 已结算（交接事项 + 3 条问题清单，其中 1 条归属「实施」）、仍有 2 个未完成业务任务 → 推进禁用 + 原因列任务号 + 「去取消任务」 | refs/stage-panel__{desktop,tablet,mobile}__light__settled-open.png |
-| `settled-clear` | 已结算、业务任务全完成 → 推进可点（primary 实心）+ 回退可点；平台任务 `done` | refs/stage-panel__{desktop,tablet,mobile}__light__settled-clear.png |
-| `done` | 已完成阶段：决定区只剩 `回退`（推进与结算都不渲染）＋「决定人 / 完成时间」只读行；结算结果照常可读（历史结算结果不因完成而消失）；时间线含「推进」；任务全 done | refs/stage-panel__{desktop,tablet,mobile}__light__done.png |
-| `rolled-back` | 被上游回退的 pending 阶段：徽标「已退回」+ 决定区说明「上游回退后这一阶段退回待开始，历史任务原样保留、暂不派单」+ 时间线末条「因「方案」回退退回待开始」（`notes.from` = 方案）；**不给动作按钮**（没有可推进/可结算的东西） | refs/stage-panel__{desktop,tablet,mobile}__light__rolled-back.png |
-| `pending` | 未到的 pending 阶段：无结算、无任务、时间线空态；决定区只有一句「这一段还没开始」+ 说明，无动作按钮 | refs/stage-panel__{desktop,tablet,mobile}__light__pending.png |
-| `loading` | 面板内骨架：头保留（阶段名来自阶段条，不闪），结算区/决定区/时间线各 2 行骨架 | refs/stage-panel__{desktop,tablet,mobile}__light__loading.png |
-| `error` | `GET /v1/stages?id=` 失败：面板顶部错误条「阶段加载失败」+「重试」；决定区与底栏的动作**全部禁用且共用一个原因**「阶段数据没读全：先重试，动作暂时全部禁用」；保留上次数据 | refs/stage-panel__{desktop,tablet,mobile}__light__error.png |
+| `default` | open 未结算、编排任务 `in_progress`、3 个未完成业务任务、无结算空态、时间线 2 条（进入阶段 / 派编排）、推进禁用（先结算） | refs/stage-panel__{desktop,tablet,mobile}__dark__default.png |
+| `settling` | 结算任务在跑：`重新结算` 禁用 + 原因；结算任务 chip；推进仍禁用（`settled_at` 空） | refs/stage-panel__{desktop,tablet,mobile}__dark__settling.png |
+| `settled-open` | 已结算（交接事项 + 3 条问题清单，其中 1 条归属「实施」）、仍有 2 个未完成业务任务 → 推进禁用 + 原因列任务号 + 「去取消任务」 | refs/stage-panel__{desktop,tablet,mobile}__dark__settled-open.png |
+| `settled-clear` | 已结算、业务任务全完成 → 推进可点（primary 实心）+ 回退可点；平台任务 `done` | refs/stage-panel__{desktop,tablet,mobile}__dark__settled-clear.png |
+| `done` | 已完成阶段：决定区只剩 `回退`（推进与结算都不渲染）＋「决定人 / 完成时间」只读行；结算结果照常可读（历史结算结果不因完成而消失）；时间线含「推进」；任务全 done | refs/stage-panel__{desktop,tablet,mobile}__dark__done.png |
+| `rolled-back` | 被上游回退的 pending 阶段：徽标「已退回」+ 决定区说明「上游回退后这一阶段退回待开始，历史任务原样保留、暂不派单」+ 时间线末条「因「方案」回退退回待开始」（`notes.from` = 方案）；**不给动作按钮**（没有可推进/可结算的东西） | refs/stage-panel__{desktop,tablet,mobile}__dark__rolled-back.png |
+| `pending` | 未到的 pending 阶段：无结算、无任务、时间线空态；决定区只有一句「这一段还没开始」+ 说明，无动作按钮 | refs/stage-panel__{desktop,tablet,mobile}__dark__pending.png |
+| `loading` | 面板内骨架：头保留（阶段名来自阶段条，不闪），结算区/决定区/时间线各 2 行骨架 | refs/stage-panel__{desktop,tablet,mobile}__dark__loading.png |
+| `error` | `GET /v1/stages?id=` 失败：面板顶部错误条「阶段加载失败」+「重试」；决定区与底栏的动作**全部禁用且共用一个原因**「阶段数据没读全：先重试，动作暂时全部禁用」；保留上次数据 | refs/stage-panel__{desktop,tablet,mobile}__dark__error.png |
 
 ## 交互
 

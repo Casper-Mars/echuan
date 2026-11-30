@@ -3,6 +3,8 @@
 > 出处：技术方案 §8.5「任务条」+ §7.8「平台任务不阻塞阶段推进」。要求原文：平台任务「要在任务列表/任务详情里与业务任务视觉区分，并单独成栏，不能混进业务任务清单」。
 > 承载：**同一路由内的渲染分支**——`web/src/features/board/BoardPage.tsx` 在 `?view=stages` 时渲染阶段分组列表。**不新增路由、不新增导航项、不新增页面组件**；分组单元是展示组件 `ui/StageGroup`（无请求）。G10 定案口径。
 
+> 主题：**暗色 = 默认与验收基准**（`refs/<screen>__<viewport>__dark__<state>.png`），亮色 `__light__` 为对照；两套都在 `refs/`（`check.mjs` 按亮色命名校验存在性）。
+
 ## 为什么需要这一屏
 
 看板 7 列只回答「任务在什么状态」，回答不了「这个任务属于哪一段、这一段还有什么平台任务在跑」。而平台任务**不能**混进 7 列（它们不阻塞推进、也不算业务的活）。所以：看板保持 7 列纯业务任务，另一个视图按阶段分组 + 单独「编排过程」栏。
@@ -47,11 +49,11 @@
 
 | 状态 | 内容 | 截图 |
 |---|---|---|
-| `default` | 三段：立项（done，2 业务 + 1 编排 done）、方案（open，4 业务 + 1 结算 done + 1 编排 in_progress）、实施（pending，0 业务 + 1 编排 done 历史）；徽标与阶段归属齐全 | refs/tasks__{desktop,tablet,mobile}__light__default.png |
-| `empty` | 项目刚建：只有立项 open、1 张编排任务在跑，业务任务 0：全局空态「还没有业务任务」+ 说明「这一段的编排任务在跑：编排 agent 会按白名单安排任务，你也可以直接新建」+ 主按钮 `新建任务` | refs/tasks__{desktop,tablet,mobile}__light__empty.png |
-| `loading` | 三段各 2 个骨架卡 + 编排过程 1 行骨架；阶段条正常（阶段数据与任务数据分开取） | refs/tasks__{desktop,tablet,mobile}__light__loading.png |
-| `error` | `GET /v1/tasks` 失败：顶部错误条「任务加载失败：保留上次数据」+ `重试`；阶段条与分组头仍在 | refs/tasks__{desktop,tablet,mobile}__light__error.png |
-| `no-open-stage` | 末段已完成（无 open 阶段）：页头提示「没有进行中的阶段：新建任务前请先关闭项目」+ `新建任务` 置灰；列表仍展示全部历史任务（含编排过程）与关闭项目入口 | refs/tasks__{desktop,tablet,mobile}__light__no-open-stage.png |
+| `default` | 三段：立项（done，2 业务 + 1 编排 done）、方案（open，4 业务 + 1 结算 done + 1 编排 in_progress）、实施（pending，0 业务 + 1 编排 done 历史）；徽标与阶段归属齐全 | refs/tasks__{desktop,tablet,mobile}__dark__default.png |
+| `empty` | 项目刚建：只有立项 open、1 张编排任务在跑，业务任务 0：全局空态「还没有业务任务」+ 说明「这一段的编排任务在跑：编排 agent 会按白名单安排任务，你也可以直接新建」+ 主按钮 `新建任务` | refs/tasks__{desktop,tablet,mobile}__dark__empty.png |
+| `loading` | 三段各 2 个骨架卡 + 编排过程 1 行骨架；阶段条正常（阶段数据与任务数据分开取） | refs/tasks__{desktop,tablet,mobile}__dark__loading.png |
+| `error` | `GET /v1/tasks` 失败：顶部错误条「任务加载失败：保留上次数据」+ `重试`；阶段条与分组头仍在 | refs/tasks__{desktop,tablet,mobile}__dark__error.png |
+| `no-open-stage` | 末段已完成（无 open 阶段）：页头提示「没有进行中的阶段：新建任务前请先关闭项目」+ `新建任务` 置灰；列表仍展示全部历史任务（含编排过程）与关闭项目入口 | refs/tasks__{desktop,tablet,mobile}__dark__no-open-stage.png |
 
 ## 交互
 

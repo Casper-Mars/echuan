@@ -3,6 +3,8 @@
 > 出处：技术方案 §6.3 任务 DTO 新增 `project_stage_id/stage_key/stage_label`；§7.7 编排任务终态 = 人 `decide`、结算任务交付即 done 且不进评审；§10.2「任务详情加阶段记录页签」。
 > 承载：改动 `web/src/features/task-detail/TaskDetailRoute.tsx` + `sections.tsx`；新增 `web/src/features/task-detail/StageRecordTab.tsx`。底座 `ui/DetailSheet`（既有 720 抽屉）。
 
+> 主题：**暗色 = 默认与验收基准**（`refs/<screen>__<viewport>__dark__<state>.png`），亮色 `__light__` 为对照；两套都在 `refs/`（`check.mjs` 按亮色命名校验存在性）。
+
 ## 目标
 
 1. 任何任务都能看出**它属于哪一段**（阶段名 + 阶段状态）。
@@ -46,12 +48,12 @@
 
 | 状态 | 内容 | 截图 |
 |---|---|---|
-| `default` | 业务任务（方案 / `in_review`）：元信息含 `阶段 = #2 方案 · 进行中`；页签 `详情/阶段记录`；评审区照常（驳回原因 + 通过并关闭） | refs/task-detail__{desktop,tablet,mobile}__light__default.png |
-| `stage-record` | 切到 `阶段记录` 页签：`#2 方案` 身份行 + 结算结果（交接事项 + 3 条问题清单）+ 时间线 4 条 +「决定在阶段上做」说明 + `打开阶段` | refs/task-detail__{desktop,tablet,mobile}__light__stage-record.png |
-| `orchestrate` | 编排任务（`kind=orchestrate`，`ready`）：`编排` 徽标 + 元信息含阶段 + 说明条「编排 agent 用它安排任务」；无评审区（`ready` 时本就没有）；底部只有 `关闭`/`打开阶段记录` | refs/task-detail__{desktop,tablet,mobile}__light__orchestrate.png |
-| `settle` | 结算任务（`kind=settle`，`done`）：`结算` 徽标 + 说明条「交付即完成、结果已写进阶段记录」；**没有评审区、没有通过的按钮**；底部 `关闭` + `打开阶段记录` | refs/task-detail__{desktop,tablet,mobile}__light__settle.png |
-| `loading` | 详情骨架（元信息 5 格 + 两个块骨架），页签保留可点 | refs/task-detail__{desktop,tablet,mobile}__light__loading.png |
-| `error` | 详情失败：顶部错误条「详情加载失败：保留上次数据」+ `重试`；正文仍在（不白屏）；`阶段记录` 页签仍可用（阶段数据独立取） | refs/task-detail__{desktop,tablet,mobile}__light__error.png |
+| `default` | 业务任务（方案 / `in_review`）：元信息含 `阶段 = #2 方案 · 进行中`；页签 `详情/阶段记录`；评审区照常（驳回原因 + 通过并关闭） | refs/task-detail__{desktop,tablet,mobile}__dark__default.png |
+| `stage-record` | 切到 `阶段记录` 页签：`#2 方案` 身份行 + 结算结果（交接事项 + 3 条问题清单）+ 时间线 4 条 +「决定在阶段上做」说明 + `打开阶段` | refs/task-detail__{desktop,tablet,mobile}__dark__stage-record.png |
+| `orchestrate` | 编排任务（`kind=orchestrate`，`ready`）：`编排` 徽标 + 元信息含阶段 + 说明条「编排 agent 用它安排任务」；无评审区（`ready` 时本就没有）；底部只有 `关闭`/`打开阶段记录` | refs/task-detail__{desktop,tablet,mobile}__dark__orchestrate.png |
+| `settle` | 结算任务（`kind=settle`，`done`）：`结算` 徽标 + 说明条「交付即完成、结果已写进阶段记录」；**没有评审区、没有通过的按钮**；底部 `关闭` + `打开阶段记录` | refs/task-detail__{desktop,tablet,mobile}__dark__settle.png |
+| `loading` | 详情骨架（元信息 5 格 + 两个块骨架），页签保留可点 | refs/task-detail__{desktop,tablet,mobile}__dark__loading.png |
+| `error` | 详情失败：顶部错误条「详情加载失败：保留上次数据」+ `重试`；正文仍在（不白屏）；`阶段记录` 页签仍可用（阶段数据独立取） | refs/task-detail__{desktop,tablet,mobile}__dark__error.png |
 
 ## 交互
 

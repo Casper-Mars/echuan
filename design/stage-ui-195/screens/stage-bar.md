@@ -1,7 +1,7 @@
 # 屏：stage-bar（看板页头 · 阶段条）
 
 > 出处：技术方案 §8.5「阶段条（看板页头）」+ §3.2 阶段三态 + §7.10 最后阶段与项目关闭。
-> 主题：`refs/stage-bar__<viewport>__light__<state>.png`（check.mjs 校验口径）与 `__dark__` 同图对照；暗色沿用既有 design 的默认主题口径。
+> 主题：**暗色是默认与验收基准**（沿用既有 `design/README.md`「B 暗色仪表盘」与 `web/src/theme` 的 `DEFAULT_THEME_MODE = 'dark'`），验收图看 `refs/stage-bar__<viewport>__dark__<state>.png`；亮色同套保留为对照（`__light__`）。`check.mjs` 的截图存在性校验按亮色命名逐张核对，所以 `refs/` 里两套都在。
 > 这是**改动既有屏**（`web/src/features/board/BoardPage.tsx`），不是新屏：阶段条插在页头与看板列之间，列与筛选不动。
 
 ## 目标
@@ -68,14 +68,14 @@ chip 高度对齐看板列头信息密度：单行 + 一行 meta，内距 `space
 
 | 状态 | 内容 | 截图 |
 |---|---|---|
-| `default` | 立项 done / **方案 open（进行中，未结算）** / 实施 pending；方案 open_tasks=3；平台任务：方案的编排任务是 `in_progress`（编排过程在跑） | refs/stage-bar__{desktop,tablet,mobile}__light__default.png |
-| `settling` | 同 default，但方案上已派结算任务且仍是 `in_progress`（结算进行中、`settled_at` 仍空）；chip 追加 `结算中` 小标 | refs/stage-bar__{desktop,tablet,mobile}__light__settling.png |
-| `settled-open` | 方案已结算（`settled_at` 有值）+ 仍有 2 个未完成业务任务；平台任务已无在跑（编排 done） | refs/stage-bar__{desktop,tablet,mobile}__light__settled-open.png |
-| `settled-clear` | 方案已结算 + 未完成业务任务为 0（可以推进）；chip 不显示计数 | refs/stage-bar__{desktop,tablet,mobile}__light__settled-clear.png |
-| `last-done` | 三段全 done（`decided_by`/`done_at` 齐），**没有 open 阶段**：无高亮 chip；尾部提示条「全部阶段已完成」+ 关闭项目；新建任务置灰 | refs/stage-bar__{desktop,tablet,mobile}__light__last-done.png |
-| `rolled-back` | 回退到立项：立项 open（重新开始，带 `rollback` 流水）、方案与实施 `pending` + 徽标「已退回」；立项上有回退编排任务在跑 | refs/stage-bar__{desktop,tablet,mobile}__light__rolled-back.png |
-| `loading` | 阶段列表未回来：3 个骨架 chip（宽度按 desktop/tablet/mobile 的 chip 宽度），页头与看板列正常 | refs/stage-bar__{desktop,tablet,mobile}__light__loading.png |
-| `error` | `GET /v1/stages` 失败：阶段条位置一条错误条「阶段加载失败：保留上次数据（GET /v1/stages）」+「重试」；**不整块消失**（看板列照常可读） | refs/stage-bar__{desktop,tablet,mobile}__light__error.png |
+| `default` | 立项 done / **方案 open（进行中，未结算）** / 实施 pending；方案 open_tasks=3；平台任务：方案的编排任务是 `in_progress`（编排过程在跑） | refs/stage-bar__{desktop,tablet,mobile}__dark__default.png |
+| `settling` | 同 default，但方案上已派结算任务且仍是 `in_progress`（结算进行中、`settled_at` 仍空）；chip 追加 `结算中` 小标 | refs/stage-bar__{desktop,tablet,mobile}__dark__settling.png |
+| `settled-open` | 方案已结算（`settled_at` 有值）+ 仍有 2 个未完成业务任务；平台任务已无在跑（编排 done） | refs/stage-bar__{desktop,tablet,mobile}__dark__settled-open.png |
+| `settled-clear` | 方案已结算 + 未完成业务任务为 0（可以推进）；chip 不显示计数 | refs/stage-bar__{desktop,tablet,mobile}__dark__settled-clear.png |
+| `last-done` | 三段全 done（`decided_by`/`done_at` 齐），**没有 open 阶段**：无高亮 chip；尾部提示条「全部阶段已完成」+ 关闭项目；新建任务置灰 | refs/stage-bar__{desktop,tablet,mobile}__dark__last-done.png |
+| `rolled-back` | 回退到立项：立项 open（重新开始，带 `rollback` 流水）、方案与实施 `pending` + 徽标「已退回」；立项上有回退编排任务在跑 | refs/stage-bar__{desktop,tablet,mobile}__dark__rolled-back.png |
+| `loading` | 阶段列表未回来：3 个骨架 chip（宽度按 desktop/tablet/mobile 的 chip 宽度），页头与看板列正常 | refs/stage-bar__{desktop,tablet,mobile}__dark__loading.png |
+| `error` | `GET /v1/stages` 失败：阶段条位置一条错误条「阶段加载失败：保留上次数据（GET /v1/stages）」+「重试」；**不整块消失**（看板列照常可读） | refs/stage-bar__{desktop,tablet,mobile}__dark__error.png |
 
 状态维度对照（覆盖要求：阶段状态 × 是否有平台任务在跑）：
 

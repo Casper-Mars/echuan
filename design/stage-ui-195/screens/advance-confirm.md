@@ -3,6 +3,8 @@
 > 出处：技术方案 §7.5「推进：人看完结算后做决定」+ §6.6 错误码 `settle_required` / `stage_has_open_cards` / `stage_not_open` + §7.10 最后阶段。
 > 承载：`web/src/features/board/AdvanceConfirm.tsx`（新增），底座 `ui/ConfirmModal`（`Modal`）。
 
+> 主题：**暗色 = 默认与验收基准**（`refs/<screen>__<viewport>__dark__<state>.png`），亮色 `__light__` 为对照；两套都在 `refs/`（`check.mjs` 按亮色命名校验存在性）。
+
 ## 目标
 
 把「按下去会发生什么」说清楚再执行：本阶段完成、下一阶段开始、平台会发一张编排任务；末段则告诉人「之后没有进行中的阶段了」。
@@ -51,12 +53,12 @@
 
 | 状态 | 内容 | 截图 |
 |---|---|---|
-| `default` | 有下一阶段：标题「推进到「#3 实施」？」+ 三条说明 + 前置条件两行 ✓ | refs/advance-confirm__{desktop,tablet,mobile}__light__default.png |
-| `last` | 末段：标题「完成最后一个阶段？」+ 说明「完成后没有进行中的阶段」+ 前置条件两行 ✓；按钮仍是 `推进` | refs/advance-confirm__{desktop,tablet,mobile}__light__last.png |
-| `settle-required` | 409 `settle_required`：warning 条 + `去结算` 主按钮 | refs/advance-confirm__{desktop,tablet,mobile}__light__settle-required.png |
-| `open-cards` | 409 `stage_has_open_cards`：danger 条 + 两个任务号 chip + `去取消任务` | refs/advance-confirm__{desktop,tablet,mobile}__light__open-cards.png |
-| `stale` | 409 `stage_not_open`：warning 条「已经不在进行中了」+ `刷新阶段` + `关闭` | refs/advance-confirm__{desktop,tablet,mobile}__light__stale.png |
-| `identity-unset` | 页头身份未设定：warning 条「还没有设定你是谁」+ 身份行「身份未设定：这会让推进不可用 · 去页头设定」+ 主按钮 `去设定身份`（`推进` 不出现） | refs/advance-confirm__{desktop,tablet,mobile}__light__identity-unset.png |
+| `default` | 有下一阶段：标题「推进到「#3 实施」？」+ 三条说明 + 前置条件两行 ✓ | refs/advance-confirm__{desktop,tablet,mobile}__dark__default.png |
+| `last` | 末段：标题「完成最后一个阶段？」+ 说明「完成后没有进行中的阶段」+ 前置条件两行 ✓；按钮仍是 `推进` | refs/advance-confirm__{desktop,tablet,mobile}__dark__last.png |
+| `settle-required` | 409 `settle_required`：warning 条 + `去结算` 主按钮 | refs/advance-confirm__{desktop,tablet,mobile}__dark__settle-required.png |
+| `open-cards` | 409 `stage_has_open_cards`：danger 条 + 两个任务号 chip + `去取消任务` | refs/advance-confirm__{desktop,tablet,mobile}__dark__open-cards.png |
+| `stale` | 409 `stage_not_open`：warning 条「已经不在进行中了」+ `刷新阶段` + `关闭` | refs/advance-confirm__{desktop,tablet,mobile}__dark__stale.png |
+| `identity-unset` | 页头身份未设定：warning 条「还没有设定你是谁」+ 身份行「身份未设定：这会让推进不可用 · 去页头设定」+ 主按钮 `去设定身份`（`推进` 不出现） | refs/advance-confirm__{desktop,tablet,mobile}__dark__identity-unset.png |
 
 ## 交互
 

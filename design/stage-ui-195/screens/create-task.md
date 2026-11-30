@@ -3,6 +3,8 @@
 > 出处：技术方案 §7.2「建业务任务：白名单 + 归属」+ §6.6 错误码 `no_open_stage` / `kind_not_in_stage` / `platform_kind`。
 > 承载：改动 `web/src/features/board/CreateTaskSheet.tsx`（类型下拉的数据源与空态）。
 
+> 主题：**暗色 = 默认与验收基准**（`refs/<screen>__<viewport>__dark__<state>.png`），亮色 `__light__` 为对照；两套都在 `refs/`（`check.mjs` 按亮色命名校验存在性）。
+
 ## 目标
 
 新建任务时，**只能**看到当前进行中阶段白名单里的业务类型；平台类型（编排 / 结算）既不可选也不出现；没有进行中阶段时不给一个「点了必然 409」的表单。
@@ -41,10 +43,10 @@
 
 | 状态 | 内容 | 截图 |
 |---|---|---|
-| `default` | `#2 方案` 进行中；类型下拉展开态显示「方案 / 拆解」两项（**没有编排、没有结算**）；标题已填、`创建` 可用 | refs/create-task__{desktop,tablet,mobile}__light__default.png |
-| `no-open-stage` | 末段已完成（无 open 阶段）：表单不渲染，换成空态「没有进行中的阶段」+ 说明「新建任务必须挂在一个进行中的阶段上。项目已经走完全部阶段：关闭项目，或回退到某一段再继续。」+ `关闭项目`（primary） | refs/create-task__{desktop,tablet,mobile}__light__no-open-stage.png |
-| `loading` | `GET /v1/flow` 未回来：类型下拉禁用 + 文案「正在读取这一段的类型白名单」；`创建` 禁用；标题/优先级/说明可填 | refs/create-task__{desktop,tablet,mobile}__light__loading.png |
-| `error` | 提交撞 409 `kind_not_in_stage`（配置在别人那儿刚改过）：`ui/Alert` tone=danger「「拆解」不在进行中的阶段「方案」的白名单里，可选：方案。」+ `重新读取类型`；表单内容保留不丢 | refs/create-task__{desktop,tablet,mobile}__light__error.png |
+| `default` | `#2 方案` 进行中；类型下拉展开态显示「方案 / 拆解」两项（**没有编排、没有结算**）；标题已填、`创建` 可用 | refs/create-task__{desktop,tablet,mobile}__dark__default.png |
+| `no-open-stage` | 末段已完成（无 open 阶段）：表单不渲染，换成空态「没有进行中的阶段」+ 说明「新建任务必须挂在一个进行中的阶段上。项目已经走完全部阶段：关闭项目，或回退到某一段再继续。」+ `关闭项目`（primary） | refs/create-task__{desktop,tablet,mobile}__dark__no-open-stage.png |
+| `loading` | `GET /v1/flow` 未回来：类型下拉禁用 + 文案「正在读取这一段的类型白名单」；`创建` 禁用；标题/优先级/说明可填 | refs/create-task__{desktop,tablet,mobile}__dark__loading.png |
+| `error` | 提交撞 409 `kind_not_in_stage`（配置在别人那儿刚改过）：`ui/Alert` tone=danger「「拆解」不在进行中的阶段「方案」的白名单里，可选：方案。」+ `重新读取类型`；表单内容保留不丢 | refs/create-task__{desktop,tablet,mobile}__dark__error.png |
 
 ## 交互
 

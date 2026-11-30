@@ -6,12 +6,12 @@
 #   2) 一个 browserless CDP 端点（本环境 ws://browserless:3000?token=test-token）
 #
 # 用法：
-#   bash mock/shoot.sh                 # 亮色 + 暗色全量（7 屏 × 状态矩阵 × 三视口）
-#   bash mock/shoot.sh light           # 只出亮色（check.mjs 只校验亮色）
-#   bash mock/shoot.sh dark            # 只出暗色
+#   bash mock/shoot.sh                 # 暗色（验收基准）+ 亮色（对照）全量
+#   bash mock/shoot.sh dark            # 只出暗色（验收基准）
+#   bash mock/shoot.sh light           # 只出亮色（对照；check.mjs 按亮色命名校验 252 张都在）
 #   bash mock/shoot.sh light tasks     # 只出某一屏
 #
-# 产物：refs/<screen>__<viewport>__<theme>__<state>.png（check.mjs 的硬路径）
+# 产物：refs/<screen>__<viewport>__<theme>__<state>.png；验收基准 = __dark__，__light__ 为对照（check.mjs 用 light 命名校验存在性）
 # 同步：跑完把 refs 拷到 shots/（本卡交付口径，命名完全一致）
 set -euo pipefail
 cd "$(dirname "$0")/.."
