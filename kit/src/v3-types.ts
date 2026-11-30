@@ -35,6 +35,15 @@ export interface V3Task {
   task_id: string
   project_id: string
   parent_task_id?: string | null
+  /**
+   * 任务所属阶段行的业务编号（`ps_<ULID>`，方案 §6.3）。阶段层之前建的卡没有这个值
+   * （部署清库后不存在），平台也可能给 `null`——渲染层按「无阶段」处理。
+   */
+  project_stage_id?: string | null
+  /** 阶段 name 快照（建卡时的阶段身份）；老卡不带。 */
+  stage_key?: string | null
+  /** 阶段显示名快照；老卡不带。 */
+  stage_label?: string | null
   kind: V3TaskKind
   /** 环节 id（`tasks.kind` 落库的整数）；旧平台不带。 */
   kind_id?: number
@@ -127,30 +136,119 @@ export interface V3List<T> {
 }
 
 /**
- * 流程环节（`GET /v1/flow` 的 `stages[]`）。
+ * 任务类型（`GET /v1/flow` 的 `kinds[]`，方案 §6.2）。
  *
- * **只声明工具渲染用到的三个字段**：`id`（= `tasks.kind`）、`name`（对外标识，建卡时
- * 填的 kind）与 `description`（阶段描述，人读文本）。平台的 `label` / `material` /
- * `derive` / `source` / `fingerprint` 等字段不进这个口径（方案 N7）——这里不声明，
- * 渲染层也就没有顺手多给的入口。
+ * 两类共用一个数组：业务类型（`platform: false`，可手工建、进阶段白名单）与平台类型
+ * （`platform: true`：`orchestrate` / `settle`，只由平台在阶段转移时创建）。
+ * 客户端必须按 `platform` 把它们从「新建任务」的候选里排除。
  */
-export interface V3FlowStage {
-  /** 环节 id（平台落库的整数）；异常回包里可能是字符串，渲染层两种都认。 */
+export interface V3FlowKind {
+  /** 类型 id（平台落库的整数，`tasks.kind`）。 */
   id: number | string
-  /** 环节 name（对外标识，agent 建卡 / 认领时按它填 `kind`）。 */
+  /** 类型 name（对外标识，agent 建任务 / 认领时按它填 `kind`）。 */
   name: string
-  /** 阶段描述；未配置时是空串。 */
-  description: string
+  /** 显示名；未配置时等于 name。 */
+  label: string
+  /** 该类型的交付物素材类别（`requirement` / `design` / `plan` / `report` / …）。 */
+  material: string
+  /** 平台类型标记：`orchestrate` / `settle` 为 true，手工建会被平台 400 `platform_kind` 拒。 */
+  platform: boolean
 }
 
 /**
- * `GET /v1/flow` 的回包。
+ * 阶段（`GET /v1/flow` 的 `stages[]`，配置 scheme 3）。
  *
- * 只消费 `stages`；`source` / `fingerprint` / `default` 等运维字段不进口径。
- * `stages` 声明为可选：形状不对时由渲染层按空清单处理，不在这里抛错。
+ * 数组顺序就是执行顺序；`kinds` 是**业务类型 name** 的白名单（平台类型永不在里面）。
+ * 老平台（scheme ≠ 3）的 `stages[]` 里叫 `description` 而不是 `label`/`kinds`——
+ * 那种回包由 `flow-compat.ts` 在渲染前就判成不兼容并显式报错，不在这里做兼容回落。
+ */
+export interface V3FlowStage {
+  /** 阶段 id（`project_stages.flow_stage_id`，与类型 id 无关）。 */
+  id: number | string
+  /** 阶段 name（对外标识，也是阶段身份快照 `stage_key` 的来源）。 */
+  name: string
+  /** 阶段显示名；未配置时等于 name。 */
+  label: string
+  /** 最后阶段标记（`closing: true`）。 */
+  closing?: boolean
+  /** 本阶段接受的任务类型 name 白名单（只含业务类型）。 */
+  kinds: string[]
+}
+
+/**
+ * `GET /v1/flow` 的回包（配置 scheme 3，方案 §6.2）。
+ *
+ * 两段一起消费：`kinds[]` 是类型目录，`stages[]` 是阶段序列。`scheme` 是回包形状的
+ * 版本号：**只有 `scheme === 3` 才是本 kit 认识的形状**；不是 3（含缺失）时
+ * `flow-compat.ts` 直接报错，不静默降级成「把阶段名当类型名渲染」（方案 §10.2 R2）。
  */
 export interface V3Flow {
+  /** 内置默认流程标记（`flow` 段整段删掉时为 true）。 */
+  default?: boolean
+  /** 配置来源（文件路径 / `"builtin"`）。 */
+  source?: string
+  /** 配置 scheme；本 kit 只支持 3。 */
+  scheme?: number
+  /** 配置指纹（scheme 3 的算法）。 */
+  fingerprint?: string
+  kinds?: V3FlowKind[]
   stages?: V3FlowStage[]
+}
+
+/**
+ * 阶段行（`GET /v1/stages`，方案 §6.3）。
+ *
+ * **没有「当前阶段」字段**：哪一个是当前阶段由 `status === 'open'` 决定（一个项目至多
+ * 一个 open 阶段），客户端在列表里挑那一条即可。
+ *
+ * `handoff_md` / `issues` / `settled_at` 就是「结算结果记录在阶段中」的对外表达：
+ * 一次结算的结果在阶段对象上一次看全，不必回查结算任务的材料。
+ */
+export interface V3StageIssue {
+  /** 问题归属阶段（阶段 key / label / 序号，平台解析后落 key）。 */
+  stage?: string
+  /** 一句话问题。 */
+  detail?: string
+}
+
+export interface V3Stage {
+  /** 阶段行业务编号 `ps_<ULID>`。 */
+  stage_id: string
+  /** 阶段 name 快照（`stage_key`）。 */
+  key: string
+  /** 阶段显示名快照。 */
+  label: string
+  /** 执行顺序（1..N）。 */
+  ordinal: number
+  /** 三态：`pending` / `open` / `done`（「已退回」是前端派生，不落库）。 */
+  status: 'pending' | 'open' | 'done'
+  /** 白名单快照（业务类型；平台类型永不在里面）。 */
+  kinds: Array<{ id: number | string; name: string; label: string; material: string }>
+  /** 结算产出：交接事项（Markdown，未结算时为空串）。 */
+  handoff_md: string
+  /** 结算产出：问题清单（`issues_json` 展开）。 */
+  issues: V3StageIssue[]
+  /** 最近一次结算交付时间；`null` = 还没结算过。 */
+  settled_at?: string | null
+  /** 派结算的人（自述字段）。 */
+  settled_by?: string | null
+  /** 谁点的推进（自述字段）。 */
+  decided_by?: string | null
+  done_at?: string | null
+  /** 本阶段未完成的业务任务数（平台类型不计）。 */
+  open_tasks: number
+  /** 本阶段已完成的业务任务数。 */
+  done_tasks: number
+  /** 派生字段：本阶段未终态的结算任务；非空即「结算在跑」。 */
+  settling_task_id?: string | null
+  /** 派生字段：最后一次已交付的结算任务。 */
+  last_settle_task_id?: string | null
+  /** 阶段动作流水（`notes_json` 展开）。 */
+  notes?: Array<Record<string, unknown>>
+}
+
+export interface V3StageList {
+  items: V3Stage[]
 }
 
 export interface V3ProjectCreateInput {
@@ -213,8 +311,10 @@ export interface V3Client {
   }): Promise<ApiResult<V3Attachment>>
   heartbeatV3(input: { worker_id: string; state: "idle" | "busy"; kinds: readonly V3TaskKind[]; metadata: Record<string, unknown> }): Promise<ApiResult<unknown>>
   getV3Inbox(): Promise<ApiResult<V3List<V3Task>>>
-  /** `GET /v1/flow`：当前流程的环节表（渲染只取 id / name / 阶段描述）。 */
+  /** `GET /v1/flow`：当前流程的类型目录 + 阶段序列（配置 scheme 3）。 */
   getV3Flow(): Promise<ApiResult<V3Flow>>
+  /** `GET /v1/stages?id=` / `?project_id=`：阶段行（结算结果在这里）。 */
+  listV3Stages(query: { id?: string; project_id?: string }): Promise<ApiResult<V3Stage | V3StageList>>
   listV3Events(query: { task_id: string; limit?: number }): Promise<ApiResult<V3List<V3Event>>>
   listV3Decisions(query: { task_id: string; limit?: number }): Promise<ApiResult<V3List<V3Decision>>>
   listV3Workers(query?: { limit?: number }): Promise<ApiResult<V3List<V3Worker>>>
