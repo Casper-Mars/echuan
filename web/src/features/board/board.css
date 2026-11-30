@@ -126,10 +126,17 @@
     gap: var(--space-3);
   }
 
+  /* 移动端一行三段：视图切换（按内容宽）+ 两个筛选吃剩余宽度；「新建任务」单独占一行。
+   * 视图切换不能进 1fr：被压到 40 多像素时「按阶段」会整段裁掉（实拍抓到）。 */
   .bp-head__actions {
     display: grid;
-    grid-template-columns: 1fr 1fr auto;
+    grid-template-columns: auto minmax(0, 1fr) minmax(0, 1fr);
     inline-size: 100%;
+  }
+
+  .bp-head__actions > .ui-button {
+    grid-column: 1 / -1;
+    justify-self: start;
   }
 
   .bp-head__actions .ui-select-field {

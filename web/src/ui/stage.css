@@ -1176,6 +1176,11 @@
     padding: var(--space-4);
   }
 
+  /* 移动端「打开阶段」整宽（design/screens/tasks.md「断点」<768 行） */
+  .ui-stage-group__head .ui-button {
+    inline-size: 100%;
+  }
+
   .ui-stage-group__cards {
     grid-template-columns: 1fr;
   }
