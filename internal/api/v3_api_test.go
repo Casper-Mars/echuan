@@ -62,7 +62,7 @@ func newAPIServerWithConfig(t *testing.T, cfg platform.Config) *apiServer {
 	}
 	t.Cleanup(func() { _ = st.Close() })
 
-	projects := appv3.NewProjectService(st)
+	projects := appv3.NewProjectService(st).WithFlow(cfg.Flow)
 	// The flow is wired the same way cmd/echuan wires it: one snapshot on the
 	// task service, which the router also projects (GET /v1/flow, kind/kind_id).
 	tasks := appv3.New(st).WithFlow(cfg.Flow).WithMaxAttempts(cfg.MaxAttempts).WithLeaseTTL(cfg.LeaseTTL)
@@ -163,6 +163,7 @@ func TestRoutesV3Contract(t *testing.T) {
 		"GET /v1/decisions", "GET /v1/flow", "GET /v1/inbox", "GET /v1/materials",
 		"GET /v1/products", "GET /v1/projects", "GET /v1/projects/materials", "GET /v1/tasks",
 		"GET /v1/tasks/events", "GET /v1/tasks/dependencies", "GET /v1/tasks/attachments", "GET /v1/workers",
+		"GET /v1/stages",
 		"PATCH /v1/products", "PATCH /v1/projects", "PATCH /v1/tasks",
 		"POST /v1/products", "POST /v1/projects", "POST /v1/projects/close",
 		"POST /v1/projects/reopen", "POST /v1/tasks", "POST /v1/tasks/attach",

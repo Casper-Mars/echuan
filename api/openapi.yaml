@@ -331,6 +331,47 @@ paths:
       tags: [tasks]
       responses:
         '200': { description: the effective flow }
+  /v1/stages:
+    get:
+      operationId: listStages
+      summary: The stage rows of one project, or one stage by id
+      description: |
+        Read-only stage model (tech design flow-stage-refactor-195 §6.1/§6.3).
+        Exactly one of `id` / `project_id` is required: `?id=<ps_...>` answers
+        one stage object, `?project_id=` answers `{items: [...]}` in execution
+        order (`ordinal` 1..N).
+
+        There is no "current stage" field: exactly one row of a project answers
+        `status: open`, and the client picks that row. The two derived ids
+        `settling_task_id` (an unsettled settlement card, i.e. settlement is
+        running) and `last_settle_task_id` (the last delivered one) exist so a
+        client never has to reverse engineer them from `notes`.
+
+        Stage fields: `stage_id` (`ps_...`, the value `?id=` takes), `key`
+        (stage name snapshot), `label`, `ordinal`, `status`
+        (`pending` / `open` / `done`), `kinds[]` (the whitelist snapshot as
+        `{id, name, label, material}`), `handoff_md`, `issues[]` (the
+        settlement result's problem list, passed through verbatim),
+        `settled_at`, `settled_by`, `decided_by`, `done_at`,
+        `open_tasks` / `done_tasks` (business cards only — the platform cards
+        never make a stage unfinished) and `notes[]` (the append-only stage
+        timeline).
+      tags: [projects]
+      parameters:
+        - name: id
+          in: query
+          required: false
+          description: the stage business id (ps_...)
+          schema: { type: string }
+        - name: project_id
+          in: query
+          required: false
+          description: the project business id; answers every stage of that project
+          schema: { type: string }
+      responses:
+        '200': { description: one stage, or the project's stages in ordinal order }
+        '400': { description: id or project_id is required }
+        '404': { description: unknown stage id (not_found) }
   /v1/inbox:
     get:
       operationId: listInbox

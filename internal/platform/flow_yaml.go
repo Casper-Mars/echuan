@@ -199,6 +199,13 @@ type stageDoc struct {
 	task     *string
 	taskLine int
 
+	// kinds is the stage-sequence whitelist (`flow.stages[].kinds`, §5.1): the
+	// business kind names this stage accepts. It is only meaningful once the
+	// document is read as a stage sequence; a v2 entry does not declare it.
+	kinds     []string
+	kindsSet  bool
+	kindsLine int
+
 	derive *deriveDoc
 }
 
@@ -268,7 +275,7 @@ func parseFlowConfig(path string, data []byte) (FlowConfig, error) {
 	if err := doc.validate(); err != nil {
 		return FlowConfig{}, err
 	}
-	return doc.flowConfig(path), nil
+	return doc.flowConfig(path)
 }
 
 // parseFlowSection reads the flow mapping. Unknown fields are rejected (R14);
@@ -407,6 +414,15 @@ func parseStage(path string, node *yaml.Node, index int) (stageDoc, error) {
 				return stageDoc{}, err
 			}
 			stage.task = &v
+		case "kinds":
+			// §5.1: a stage declares the business kinds it accepts. The v3 split
+			// (flow.kinds[] + the R-rules) is a separate card; this reader only
+			// needs the whitelist so a project can materialise its stage rows.
+			v, err := yamlStringList(path, value, field+".kinds")
+			if err != nil {
+				return stageDoc{}, err
+			}
+			stage.kinds, stage.kindsSet, stage.kindsLine = v, true, key.Line
 		case "derive":
 			derive, err := parseDerive(path, value, field)
 			if err != nil {
@@ -415,7 +431,7 @@ func parseStage(path string, node *yaml.Node, index int) (stageDoc, error) {
 			stage.derive = derive
 		default:
 			return stageDoc{}, configErrf(path, key.Line,
-				"%s: unknown field %q (allowed: id, name, label, material, open_cards, closing, title, description, task, derive) (R14)",
+				"%s: unknown field %q (allowed: id, name, label, material, open_cards, closing, title, description, task, derive, kinds) (R14)",
 				field, key.Value)
 		}
 	}
@@ -542,13 +558,143 @@ func parseItem(path string, node *yaml.Node, field string, index int) (itemDoc, 
 }
 
 // flowConfig builds the plain model from the parsed document.
-func (d *flowDoc) flowConfig(source string) FlowConfig {
+func (d *flowDoc) flowConfig(source string) (FlowConfig, error) {
 	flow := FlowConfig{Source: source}
 	flow.Stages = make([]Stage, 0, len(d.stages))
 	for i := range d.stages {
 		flow.Stages = append(flow.Stages, d.stages[i].stage())
 	}
-	return flow
+	sequence, err := d.stageSequence(source, flow.Stages)
+	if err != nil {
+		return FlowConfig{}, err
+	}
+	flow.StageSeq = sequence
+	return flow, nil
+}
+
+// stageSequence builds the stage sequence a project materialises (§5.1).
+//
+// A document whose entries declare `kinds` is read as a stage sequence, in
+// document order. A document that declares none (every v2 configuration, the
+// built-in flow) gets the built-in three stages, so the existing files keep
+// starting before the kinds/stages split lands (that split is a separate card).
+// Either way every kind name is resolved to its id here: kinds_json stores ids,
+// and a name the flow does not know is a configuration error rather than a stage
+// row with an empty whitelist.
+func (d *flowDoc) stageSequence(source string, kindTable []Stage) ([]FlowStage, error) {
+	declared := false
+	for i := range d.stages {
+		if d.stages[i].kindsSet {
+			declared = true
+			break
+		}
+	}
+
+	if !declared {
+		return transitionalStageSequence(source, kindTable)
+	}
+
+	sequence := make([]FlowStage, 0, len(d.stages))
+	lines := make([]int, 0, len(d.stages))
+	for i := range d.stages {
+		stage := &d.stages[i]
+		if len(stage.kinds) == 0 {
+			return nil, configErrf(d.path, stage.line,
+				"flow.stages[%d].kinds: must list at least one business kind", stage.index)
+		}
+		sequence = append(sequence, FlowStage{
+			ID:        stage.id,
+			Name:      strings.TrimSpace(stage.name),
+			Label:     strings.TrimSpace(stage.label),
+			KindNames: stage.kinds,
+		})
+		lines = append(lines, stage.kindsLine)
+	}
+	if err := resolveStageKindIDs(d.path, sequence, lines, kindTable); err != nil {
+		return nil, err
+	}
+	return sequence, nil
+}
+
+// transitionalStageSequence answers the stage sequence of a document that
+// declares none — i.e. every v2 configuration and the built-in flow.
+//
+// Two rules, both temporary until the v3 configuration split (flow.kinds[] +
+// flow.stages[], R1–R17) lands in its own card:
+//
+//   - no flow section at all (the built-in default flow) gets the three stages of
+//     the tech design's v3 sample (§5.1: 立项 / 方案 / 实施);
+//   - a flow *section* without a stage sequence gets one stage per configured
+//     kind, in configured order. That is what today's configuration actually
+//     describes — `flow.stages[]` is the chain of kind stages — so a project
+//     materialises exactly those stages instead of three stages naming kinds the
+//     file may not have.
+func transitionalStageSequence(source string, kindTable []Stage) ([]FlowStage, error) {
+	if source == BuiltinFlowSource {
+		sequence := builtinStageSequence()
+		if err := resolveStageKindIDs("", sequence, nil, kindTable); err != nil {
+			return nil, err
+		}
+		return sequence, nil
+	}
+
+	sequence := make([]FlowStage, 0, len(kindTable))
+	for _, kind := range kindTable {
+		sequence = append(sequence, FlowStage{
+			ID:        kind.ID,
+			Name:      kind.Name,
+			Label:     kind.LabelOrName(),
+			KindNames: []string{kind.Name},
+		})
+	}
+	if err := resolveStageKindIDs("", sequence, nil, kindTable); err != nil {
+		return nil, err
+	}
+	return sequence, nil
+}
+
+// resolveStageKindIDs fills KindIDs from the kind table. lines carries the
+// configuration line of each stage's kinds field so the error names the line to
+// fix; a nil entry falls back to the stage order only.
+func resolveStageKindIDs(path string, sequence []FlowStage, lines []int, kindTable []Stage) error {
+	for i := range sequence {
+		line := 0
+		if i < len(lines) {
+			line = lines[i]
+		}
+		ids := make([]int, 0, len(sequence[i].KindNames))
+		for _, raw := range sequence[i].KindNames {
+			name := strings.TrimSpace(raw)
+			id, ok := kindIDByName(kindTable, name)
+			if !ok {
+				return configErrf(path, line,
+					"flow.stages[%d].kinds: unknown business kind %q (configured kinds: %s)",
+					i+1, name, strings.Join(kindNames(kindTable), ", "))
+			}
+			ids = append(ids, id)
+		}
+		sequence[i].KindIDs = ids
+	}
+	return nil
+}
+
+// kindIDByName resolves a kind name against the kind table.
+func kindIDByName(kindTable []Stage, name string) (int, bool) {
+	for _, stage := range kindTable {
+		if stage.Name == name {
+			return stage.ID, true
+		}
+	}
+	return 0, false
+}
+
+// kindNames lists the kind names of the table, for the error message above.
+func kindNames(kindTable []Stage) []string {
+	out := make([]string, 0, len(kindTable))
+	for _, stage := range kindTable {
+		out = append(out, stage.Name)
+	}
+	return out
 }
 
 // stage builds the plain model of one stage.

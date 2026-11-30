@@ -99,7 +99,7 @@ func TestMigrateFSRunsForeignKeyCheck(t *testing.T) {
 	}
 
 	applied, err := st.MigrateFS(ctx, fstest.MapFS{
-		"0004_noop.sql": {Data: []byte("CREATE TABLE __noop_0004 (id INTEGER);")},
+		"0005_noop.sql": {Data: []byte("CREATE TABLE __noop_0005 (id INTEGER);")},
 	})
 	var integrity *ForeignKeyIntegrityError
 	if !errors.As(err, &integrity) {
@@ -114,7 +114,7 @@ func TestMigrateFSRunsForeignKeyCheck(t *testing.T) {
 		t.Fatalf("delete orphan: %v", err)
 	}
 	applied, err = st.MigrateFS(ctx, fstest.MapFS{
-		"0005_noop.sql": {Data: []byte("CREATE TABLE __noop_0005 (id INTEGER);")},
+		"0006_noop.sql": {Data: []byte("CREATE TABLE __noop_0006 (id INTEGER);")},
 	})
 	if err != nil {
 		t.Fatalf("MigrateFS after cleanup: %v", err)
@@ -123,9 +123,11 @@ func TestMigrateFSRunsForeignKeyCheck(t *testing.T) {
 		t.Errorf("applied = %d, want 1", applied)
 	}
 
-	// An up-to-date database applies nothing and skips the check.
+	// An up-to-date database applies nothing and skips the check. The file set has
+	// to reach the current user_version, otherwise the version guard answers first.
 	applied, err = st.MigrateFS(ctx, fstest.MapFS{
 		"0005_noop.sql": {Data: []byte("CREATE TABLE __noop_0005 (id INTEGER);")},
+		"0006_noop.sql": {Data: []byte("CREATE TABLE __noop_0006 (id INTEGER);")},
 	})
 	if err != nil {
 		t.Fatalf("MigrateFS up-to-date: %v", err)

@@ -117,8 +117,8 @@ func TestDefaultFlowDerivationMatchesSnapshot(t *testing.T) {
 	if design.ContextMD != "由 t_req 自动派生（requirement->design）" {
 		t.Errorf("design context_md = %q", design.ContextMD)
 	}
-	if design.Kind != enum.Design || design.KindParallel != 0 {
-		t.Errorf("design kind=%d kind_parallel=%d, want 2/0", design.Kind, design.KindParallel)
+	if design.Kind != enum.Design {
+		t.Errorf("design kind=%d, want 2", design.Kind)
 	}
 	if deps := taskDeps(t, st, design.TaskID); len(deps) != 1 || deps[0] != "t_req" {
 		t.Errorf("design depends_on = %v, want [t_req]", deps)
@@ -195,8 +195,8 @@ func TestDefaultFlowDerivationMatchesSnapshot(t *testing.T) {
 	if a.DescriptionMD != "a" || a.ContextMD != "" {
 		t.Errorf("dev A description/context = %q/%q, want a/empty", a.DescriptionMD, a.ContextMD)
 	}
-	if a.Kind != enum.Dev || a.KindParallel != 1 || a.Priority != 1 {
-		t.Errorf("dev A kind=%d kind_parallel=%d priority=%d, want 4/1/1", a.Kind, a.KindParallel, a.Priority)
+	if a.Kind != enum.Dev || a.Priority != 1 {
+		t.Errorf("dev A kind=%d priority=%d, want 4/1", a.Kind, a.Priority)
 	}
 	b := byTitle["B"]
 	if b.DescriptionMD != "b" {
@@ -204,51 +204,6 @@ func TestDefaultFlowDerivationMatchesSnapshot(t *testing.T) {
 	}
 	if deps := taskDeps(t, st, b.TaskID); len(deps) != 2 || !containsString(deps, breakdown.TaskID) || !containsString(deps, a.TaskID) {
 		t.Errorf("dev B depends_on = %v, want breakdown + A", deps)
-	}
-}
-
-// TestCreateTaskStampsKindParallel covers the integration point of §12: the
-// manual creation path and the derivation path take open_cards from the same
-// flow snapshot, so a stage that allows several cards can actually hold them.
-func TestCreateTaskStampsKindParallel(t *testing.T) {
-	now := testClock
-	svc, st := newTestService(t, &now)
-	svc.WithFlow(flowFromYAML(t, defaultPlusSafetyReview))
-	projectID := seedProject(t, st, "APP")
-
-	ctx := context.Background()
-	dev, err := svc.CreateTask(ctx, CreateTaskRequest{
-		ProjectID: projectID, TaskID: "t_dev1", Kind: enum.Dev, Title: "一",
-	})
-	if err != nil {
-		t.Fatalf("CreateTask dev: %v", err)
-	}
-	if dev.KindParallel != 1 {
-		t.Errorf("dev kind_parallel = %d, want 1 (open_cards multiple)", dev.KindParallel)
-	}
-	second, err := svc.CreateTask(ctx, CreateTaskRequest{
-		ProjectID: projectID, TaskID: "t_dev2", Kind: enum.Dev, Title: "二",
-	})
-	if err != nil {
-		t.Fatalf("second dev card: %v", err)
-	}
-	if second.KindParallel != 1 {
-		t.Errorf("second dev kind_parallel = %d, want 1", second.KindParallel)
-	}
-
-	tests, err := svc.CreateTask(ctx, CreateTaskRequest{
-		ProjectID: projectID, TaskID: "t_test1", Kind: enum.TaskKind(5), Title: "评审",
-	})
-	if err != nil {
-		t.Fatalf("CreateTask safety_review: %v", err)
-	}
-	if tests.KindParallel != 0 {
-		t.Errorf("safety_review kind_parallel = %d, want 0 (open_cards single)", tests.KindParallel)
-	}
-	if _, err := svc.CreateTask(ctx, CreateTaskRequest{
-		ProjectID: projectID, TaskID: "t_test2", Kind: enum.TaskKind(5), Title: "评审 2",
-	}); StatusOf(err) != 409 {
-		t.Fatalf("second single-open card = %d (%v), want 409", StatusOf(err), err)
 	}
 }
 
@@ -289,9 +244,6 @@ func TestSecurityReviewDerivation(t *testing.T) {
 	}
 	if card.ContextMD != "由 t_dev 自动派生（dev->safety_review）" {
 		t.Errorf("context_md = %q", card.ContextMD)
-	}
-	if card.KindParallel != 0 {
-		t.Errorf("kind_parallel = %d, want 0 (single)", card.KindParallel)
 	}
 	if deps := taskDeps(t, st, card.TaskID); len(deps) != 1 || deps[0] != "t_dev" {
 		t.Errorf("depends_on = %v, want [t_dev]", deps)
@@ -363,9 +315,6 @@ func TestFanoutDerivation(t *testing.T) {
 	byTitle := map[string]storev3.Task{}
 	for _, card := range cards {
 		byTitle[card.Title] = card
-		if card.KindParallel != 1 {
-			t.Errorf("%q kind_parallel = %d, want 1 (open_cards multiple)", card.Title, card.KindParallel)
-		}
 		if card.DescriptionMD != "评审 t_design" {
 			t.Errorf("%q description_md = %q, want 评审 t_design", card.Title, card.DescriptionMD)
 		}

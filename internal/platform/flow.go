@@ -93,6 +93,11 @@ type FlowConfig struct {
 	// Stages is the ordered stage table. The order is the board and task
 	// picker order; ids are what lands in tasks.kind.
 	Stages []Stage
+	// StageSeq is the ordered stage sequence a project materialises into
+	// project_stages rows (§5.1 `flow.stages[]`). An empty value means "no
+	// sequence configured": read it through StageSequence(), which answers the
+	// built-in three stages so project creation never writes zero rows.
+	StageSeq []FlowStage
 	// Source names where the flow came from: BuiltinFlowSource when the config
 	// file has no flow section, otherwise the config file path.
 	Source string

@@ -147,15 +147,10 @@ func (s *Service) CreateTask(ctx context.Context, req CreateTaskRequest) (storev
 	}
 
 	task, err := storev3.CreateTask(ctx, s.st, storev3.CreateTaskInput{
-		ProjectID:    req.ProjectID,
-		TaskID:       req.TaskID,
-		ParentTaskID: req.ParentTaskID,
-		Kind:         req.Kind,
-		// The open_cards snapshot must come from the same flow that derives
-		// cards (§12 integration point). An id the configuration does not know
-		// leaves the column to the store's built-in default, which is what a
-		// card created from a removed stage would do.
-		KindParallel:  s.kindParallel(req.Kind),
+		ProjectID:     req.ProjectID,
+		TaskID:        req.TaskID,
+		ParentTaskID:  req.ParentTaskID,
+		Kind:          req.Kind,
 		Title:         req.Title,
 		DescriptionMD: req.DescriptionMD,
 		ContextMD:     req.ContextMD,
@@ -361,21 +356,6 @@ func (s *Service) Decide(ctx context.Context, req DecideRequest) (storev3.Task, 
 	// transaction did not create would be a lie.
 	plan.log(s)
 	return task, nil
-}
-
-// kindParallel is the kind_parallel snapshot of a new card: 1 when the stage
-// allows several unfinished cards per project, 0 when it allows one. A nil
-// result means "the flow does not know this id" and leaves the store default.
-func (s *Service) kindParallel(kind enum.TaskKind) *int {
-	stage, ok := s.flow.ByID(int(kind))
-	if !ok {
-		return nil
-	}
-	parallel := 0
-	if stage.OpenCards == platform.OpenCardsMultiple {
-		parallel = 1
-	}
-	return &parallel
 }
 
 // Reset re-queues a failed task.

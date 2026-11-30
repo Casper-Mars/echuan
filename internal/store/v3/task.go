@@ -11,13 +11,19 @@ import (
 	storedb "github.com/Casper-Mars/echuan/internal/store"
 )
 
-const taskColumns = `t.id, t.task_id, t.project_id, t.parent_task_id, t.kind, t.kind_parallel, t.title,
+// taskColumns includes the stage a card belongs to (tech design §6.3): the
+// business id (`ps_...`) and the two snapshots are read through a LEFT JOIN so a
+// card without a stage (a row written before the stage layer, §4.5) still
+// renders — its three stage fields come back empty rather than dropping the row.
+const taskColumns = `t.id, t.task_id, t.project_id, t.parent_task_id, t.kind, t.title,
 	t.description_md, t.context_md, t.priority, t.status, t.attempt, t.max_attempts,
 	t.not_before, t.lease_id, t.lease_until, t.worker_id, t.reason,
 	t.create_time, t.update_time, p.project_id AS project_code,
-	(SELECT parent.task_id FROM tasks parent WHERE parent.id = t.parent_task_id) AS parent_code`
+	(SELECT parent.task_id FROM tasks parent WHERE parent.id = t.parent_task_id) AS parent_code,
+	ps.stage_id AS project_stage_id, ps.stage_key, ps.stage_label`
 
-const taskFrom = ` FROM tasks t JOIN projects p ON p.id = t.project_id`
+const taskFrom = ` FROM tasks t JOIN projects p ON p.id = t.project_id
+	LEFT JOIN project_stages ps ON ps.id = t.project_stage_id`
 
 // CreateTask inserts a task and its dependencies. The initial status is
 // computed once: no unmet dependency means ready, otherwise pending.
@@ -42,13 +48,38 @@ func CreateTaskTx(ctx context.Context, tx *sql.Tx, in CreateTaskInput) (Task, er
 	if in.MaxAttempts <= 0 {
 		in.MaxAttempts = 3
 	}
-	kindParallel, err := kindParallelOrDefault(in.Kind, in.KindParallel)
-	if err != nil {
-		return Task{}, err
+	// A card may belong to a stage (§7.2 assigns it: whitelist + the open stage).
+	// The store only resolves the business id to the row's primary key; which
+	// stage a card belongs to is the caller's policy.
+	var (
+		stagePK    *int64
+		stageKey   *string
+		stageLabel *string
+	)
+	if in.ProjectStageID != "" {
+		var (
+			pk    int64
+			key   string
+			label string
+		)
+		if err := tx.QueryRowContext(ctx,
+			`SELECT id, stage_key, stage_label FROM project_stages WHERE stage_id = ?`,
+			in.ProjectStageID).Scan(&pk, &key, &label); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return Task{}, fmt.Errorf("%w: stage %s", ErrStageNotFound, in.ProjectStageID)
+			}
+			return Task{}, fmt.Errorf("v3: resolve stage %s: %w", in.ProjectStageID, err)
+		}
+		stagePK, stageKey, stageLabel = &pk, &key, &label
+	}
+
+	var stageIDPtr *string
+	if stagePK != nil {
+		stageIDPtr = &in.ProjectStageID
 	}
 
 	var out Task
-	err = func() error {
+	err := func() error {
 		var (
 			projectPK     int64
 			projectStatus enum.ProjectStatus
@@ -98,11 +129,11 @@ func CreateTaskTx(ctx context.Context, tx *sql.Tx, in CreateTaskInput) (Task, er
 		}
 
 		res, err := tx.ExecContext(ctx, `
-			INSERT INTO tasks (task_id, project_id, parent_task_id, kind, kind_parallel, title,
+			INSERT INTO tasks (task_id, project_id, parent_task_id, kind, project_stage_id, title,
 			                   description_md, context_md, priority, status, attempt,
 			                   max_attempts, create_time, update_time)
 			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)`,
-			in.TaskID, projectPK, parentPK, in.Kind, kindParallel, in.Title,
+			in.TaskID, projectPK, parentPK, in.Kind, stagePK, in.Title,
 			in.DescriptionMD, in.ContextMD, in.Priority, status, in.MaxAttempts, in.Now, in.Now)
 		if err != nil {
 			if isUniqueViolation(err) {
@@ -132,7 +163,9 @@ func CreateTaskTx(ctx context.Context, tx *sql.Tx, in CreateTaskInput) (Task, er
 			ProjectID:     projectPK,
 			ParentTaskID:  parentPK,
 			Kind:          in.Kind,
-			KindParallel:  kindParallel,
+			ProjectStage:  stageIDPtr,
+			StageKey:      stageKey,
+			StageLabel:    stageLabel,
 			Title:         in.Title,
 			DescriptionMD: in.DescriptionMD,
 			ContextMD:     in.ContextMD,
@@ -516,26 +549,6 @@ func CancelTask(ctx context.Context, s *storedb.Store, taskID, actor, now string
 }
 
 // ── helpers ─────────────────────────────────────────────────────────────
-
-// kindParallelOrDefault resolves the open_cards snapshot written with a new
-// card. An explicit value wins (the flow configuration decides per stage); nil
-// falls back to the built-in default flow, where dev is `open_cards: multiple`
-// and every other stage is single. That fallback is exactly the migration's
-// backfill (kind = 4 → 1), so a card created by code that predates the flow
-// configuration behaves like every card migrated from 0002.
-func kindParallelOrDefault(kind enum.TaskKind, explicit *int) (int, error) {
-	if explicit != nil {
-		value := *explicit
-		if value != 0 && value != 1 {
-			return 0, fmt.Errorf("v3: kind_parallel must be 0 or 1, got %d", value)
-		}
-		return value, nil
-	}
-	if kind == enum.Dev {
-		return 1, nil
-	}
-	return 0, nil
-}
 
 func loadTaskTx(ctx context.Context, tx *sql.Tx, pk int64) (Task, error) {
 	task, err := storedb.One[Task](ctx, tx,

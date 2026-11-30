@@ -54,6 +54,54 @@ func ParseProjectStatus(s string) (ProjectStatus, error) {
 // ProjectStatuses returns all values in numeric order.
 func ProjectStatuses() []ProjectStatus { return valuesOf(projectStatusNames) }
 
+// ── project_stages.status ───────────────────────────────────────────────
+
+// StageStatus is project_stages.status: the three states of one stage row.
+//
+// The database only has three states. The fourth badge the UI shows ("rolled
+// back") is derived from status = pending plus a suspended note in notes_json
+// (tech design §8.5), so it must not become a fourth value here.
+type StageStatus int
+
+const (
+	// StagePending waits for its predecessor: nothing is dispatched yet.
+	StagePending StageStatus = 1
+	// StageOpen is the current stage. At most one per project
+	// (ux_project_stages_open).
+	StageOpen StageStatus = 2
+	// StageDone was finished by a human decision.
+	StageDone StageStatus = 3
+)
+
+var stageStatusNames = map[StageStatus]string{
+	StagePending: "pending",
+	StageOpen:    "open",
+	StageDone:    "done",
+}
+
+func (v StageStatus) String() string { return nameOf(stageStatusNames, v) }
+func (v StageStatus) Valid() bool    { return validOf(stageStatusNames, v) }
+func (v StageStatus) Value() (driver.Value, error) {
+	return valueOf(v, stageStatusNames, "stage status")
+}
+func (v StageStatus) MarshalJSON() ([]byte, error) {
+	return marshalOf(v, stageStatusNames, "stage status")
+}
+func (v *StageStatus) UnmarshalJSON(b []byte) error {
+	return unmarshalOf(b, v, stageStatusNames, "stage status")
+}
+func (v *StageStatus) Scan(src any) error {
+	return scanOf(src, v, stageStatusNames, "stage status")
+}
+
+// ParseStageStatus parses the JSON/database string name.
+func ParseStageStatus(s string) (StageStatus, error) {
+	return parseOf(stageStatusNames, "stage status", s)
+}
+
+// StageStatuses returns all values in numeric order.
+func StageStatuses() []StageStatus { return valuesOf(stageStatusNames) }
+
 // ── tasks.kind / worker_kinds.kind / gate_decisions.gate ─────────────────
 
 // TaskKind is the task type — the workflow stage id.

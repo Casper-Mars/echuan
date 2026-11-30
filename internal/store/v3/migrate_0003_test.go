@@ -2,8 +2,6 @@ package v3
 
 import (
 	"context"
-	"errors"
-	"fmt"
 	"path/filepath"
 	"reflect"
 	"testing"
@@ -230,28 +228,24 @@ func TestMigrate0003TaskSurfaceUnchanged(t *testing.T) {
 		t.Fatalf("task surface changed across 0003:\nbefore = %+v\nafter  = %+v", before, after)
 	}
 
-	// The snapshot column reflects the old behaviour: only dev keeps several
-	// open cards per project.
-	for _, want := range []struct {
-		taskID   string
-		parallel int
-	}{
-		{"t_req", 0}, {"t_design", 0}, {"t_breakdown", 0}, {"t_dev_1", 1}, {"t_dev_2", 1},
-	} {
-		task, err := GetTask(ctx, st.Read(), want.taskID)
+	// A card written before the stage layer belongs to no stage: 0004 keeps the
+	// column nullable for exactly this case (§4.5), and the read path must not
+	// drop such a row.
+	for _, taskID := range []string{"t_req", "t_design", "t_breakdown", "t_dev_1", "t_dev_2"} {
+		task, err := GetTask(ctx, st.Read(), taskID)
 		if err != nil {
-			t.Fatalf("get %s: %v", want.taskID, err)
+			t.Fatalf("get %s: %v", taskID, err)
 		}
-		if task.KindParallel != want.parallel {
-			t.Errorf("%s kind_parallel = %d, want %d", want.taskID, task.KindParallel, want.parallel)
+		if task.ProjectStage != nil {
+			t.Errorf("%s project_stage_id = %v, want nil", taskID, *task.ProjectStage)
 		}
 	}
 }
 
-// TestCreateTaskKindParallelSnapshot pins the write path: the new card stores
-// the open_cards snapshot, an explicit value wins, and the cap the index
-// enforces follows that value.
-func TestCreateTaskKindParallelSnapshot(t *testing.T) {
+// TestCreateTaskWithoutKindCap pins the write path after 0004: a card carries
+// no per-kind budget any more, so two unfinished cards of one kind coexist, and a
+// card created without a stage keeps project_stage_id NULL.
+func TestCreateTaskWithoutKindCap(t *testing.T) {
 	st := testStore(t)
 	ctx := context.Background()
 	seedProduct(t, st, "APP")
@@ -261,47 +255,21 @@ func TestCreateTaskKindParallelSnapshot(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create project: %v", err)
 	}
-	create := func(taskID string, kind enum.TaskKind, parallel *int) (Task, error) {
+	create := func(taskID string, kind enum.TaskKind) (Task, error) {
 		return CreateTask(ctx, st, CreateTaskInput{
 			ProjectID: project.ProjectID, TaskID: taskID, Kind: kind,
-			KindParallel: parallel, Title: "卡片", Now: testNow,
+			Title: "卡片", Now: testNow,
 		})
 	}
 
-	// Built-in default flow: dev is open_cards: multiple, everything else single.
-	task, err := create("t_dev_1", enum.Dev, nil)
-	if err != nil {
-		t.Fatalf("create dev: %v", err)
-	}
-	if task.KindParallel != 1 {
-		t.Errorf("dev kind_parallel = %d, want 1", task.KindParallel)
-	}
-	if _, err := create("t_dev_2", enum.Dev, nil); err != nil {
-		t.Fatalf("second open dev card: %v", err)
-	}
-
-	task, err = create("t_req", enum.Requirement, nil)
+	task, err := create("t_req_1", enum.Requirement)
 	if err != nil {
 		t.Fatalf("create requirement: %v", err)
 	}
-	if task.KindParallel != 0 {
-		t.Errorf("requirement kind_parallel = %d, want 0", task.KindParallel)
+	if task.ProjectStage != nil {
+		t.Errorf("project_stage_id = %q, want empty (no stage was given)", *task.ProjectStage)
 	}
-	if _, err := create("t_req_2", enum.Requirement, nil); !errors.Is(err, storedb.ErrUniqueViolation) {
-		t.Fatalf("second open requirement card error = %v, want ErrUniqueViolation", err)
-	}
-
-	// An explicit snapshot (a configured flow with a parallel non-dev stage) wins.
-	parallel := 1
-	for i := 1; i <= 2; i++ {
-		if _, err := create(fmt.Sprintf("t_security_%d", i), enum.Requirement, &parallel); err != nil {
-			t.Fatalf("explicit parallel card %d: %v", i, err)
-		}
-	}
-
-	// Only 0/1 are legal.
-	bad := 2
-	if _, err := create("t_bad", enum.Requirement, &bad); err == nil {
-		t.Fatal("kind_parallel = 2 was accepted, want an error")
+	if _, err := create("t_req_2", enum.Requirement); err != nil {
+		t.Fatalf("second open requirement card: %v", err)
 	}
 }

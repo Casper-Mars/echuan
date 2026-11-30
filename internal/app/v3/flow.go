@@ -249,10 +249,11 @@ func (d *derivation) hook(s *Service) func(context.Context, *sql.Tx, storev3.Tas
 			d.skipped = true
 			return nil
 		}
-		// A single-open stage keeps one unfinished card per project (§8.5): the
-		// second derivation is skipped instead of colliding with
-		// ux_tasks_open_per_kind, which would fail the approval with a 409 the
-		// operator cannot act on.
+		// A single-open stage keeps one unfinished card per project (§8.5). Since
+		// 0004 the rule has no index behind it any more (ux_tasks_open_per_kind was
+		// dropped together with kind_parallel), so this is the engine's own cap:
+		// the second derivation is skipped rather than silently creating a
+		// duplicate upstream card.
 		if d.dst.OpenCards != platform.OpenCardsMultiple {
 			var active int
 			if err := tx.QueryRowContext(ctx, `
@@ -281,10 +282,6 @@ func (d *derivation) hook(s *Service) func(context.Context, *sql.Tx, storev3.Tas
 
 		d.upstream = approved.TaskID
 		now := s.nowString()
-		parallel := 0
-		if d.dst.OpenCards == platform.OpenCardsMultiple {
-			parallel = 1
-		}
 
 		// The provenance line is platform-generated and names the stages, not
 		// their ids (AC7/AC11). A list derivation is the exception: the previous
@@ -350,7 +347,6 @@ func (d *derivation) hook(s *Service) func(context.Context, *sql.Tx, storev3.Tas
 				TaskID:        taskID,
 				ParentTaskID:  approved.TaskID,
 				Kind:          enum.TaskKind(d.dst.ID),
-				KindParallel:  &parallel,
 				Title:         title,
 				DescriptionMD: description,
 				ContextMD:     contextMD,

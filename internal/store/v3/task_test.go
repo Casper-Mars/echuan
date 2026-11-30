@@ -278,7 +278,11 @@ func TestClaimConcurrent(t *testing.T) {
 	}
 }
 
-func TestDocActiveUniqueness(t *testing.T) {
+// TestNoPerKindCap replaced TestDocActiveUniqueness: 0004 dropped
+// ux_tasks_open_per_kind together with tasks.kind_parallel (ADR-0004), so two
+// unfinished cards of one kind coexist. What keeps a project serial is the
+// stage layer (one open stage per project), not a per-kind card budget.
+func TestNoPerKindCap(t *testing.T) {
 	st := testStore(t)
 	ctx := context.Background()
 	seedProduct(t, st, "APP")
@@ -289,11 +293,10 @@ func TestDocActiveUniqueness(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("CreateTask first: %v", err)
 	}
-	_, err := CreateTask(ctx, st, CreateTaskInput{
+	if _, err := CreateTask(ctx, st, CreateTaskInput{
 		ProjectID: project.ProjectID, TaskID: "t_req_2", Kind: enum.Requirement, Title: "B", Now: testNow,
-	})
-	if !errors.Is(err, storedb.ErrUniqueViolation) {
-		t.Fatalf("second requirement error = %v, want unique violation", err)
+	}); err != nil {
+		t.Fatalf("second requirement card: %v", err)
 	}
 }
 

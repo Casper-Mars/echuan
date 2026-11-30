@@ -91,7 +91,9 @@ func run() error {
 	// V3 services. The task service is built by newTaskService so the
 	// config → service wiring stays a single testable seam (see
 	// cmd/echuan/maxattempts_test.go).
-	projectService := appv3.NewProjectService(st)
+	// The project service owns the stage sequence a new project materialises, so
+	// it reads the same flow snapshot the task service derives cards from.
+	projectService := appv3.NewProjectService(st).WithFlow(cfg.Flow)
 	// The logger is chained here rather than inside newTaskService so the
 	// derivation warnings ("flow derivation skipped(...)") and the post-commit
 	// derivation line land in the process log, naming stages instead of ids.

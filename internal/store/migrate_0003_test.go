@@ -265,7 +265,9 @@ func TestMigrate0003RebuildPreservesRows(t *testing.T) {
 		maxTaskID:     int64(scalarInt(t, st.Write(), `SELECT MAX(id) FROM tasks`)),
 	}
 
-	applied, err := st.Migrate(ctx)
+	// This test owns the 0003 step only: replay the chain up to 0003 so a later
+	// migration cannot change what it asserts (0004 then runs on top).
+	applied, err := st.MigrateFS(ctx, migrationsThrough(t, 3))
 	if err != nil {
 		t.Fatalf("Migrate: %v", err)
 	}
@@ -395,7 +397,9 @@ func TestMigrate0003RebuildPreservesRows(t *testing.T) {
 func TestMigrate0003WidensKindChecks(t *testing.T) {
 	st := openStoreAtV2(t)
 	projectPK := seedV2Data(t, st)
-	if _, err := st.Migrate(context.Background()); err != nil {
+	// 0003 only: the widened CHECKs belong to this migration, so the test pins
+	// its own step rather than whatever the latest version is.
+	if _, err := st.MigrateFS(context.Background(), migrationsThrough(t, 3)); err != nil {
 		t.Fatalf("Migrate: %v", err)
 	}
 
@@ -443,7 +447,9 @@ func TestMigrate0003WidensKindChecks(t *testing.T) {
 func TestMigrate0003OpenPerKindIndex(t *testing.T) {
 	st := openStoreAtV2(t)
 	projectPK := seedV2Data(t, st)
-	if _, err := st.Migrate(context.Background()); err != nil {
+	// 0003 only: ux_tasks_open_per_kind is this migration's index, dropped again
+	// by 0004 (ADR-0004), so the test must not run past its own version.
+	if _, err := st.MigrateFS(context.Background(), migrationsThrough(t, 3)); err != nil {
 		t.Fatalf("Migrate: %v", err)
 	}
 	ctx := context.Background()

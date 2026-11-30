@@ -53,6 +53,7 @@ var routeSpecsV3 = []routeSpec{
 	{http.MethodGet, "/v1/tasks/attachments", "tasks"},
 	{http.MethodGet, "/v1/decisions", "tasks"},
 	{http.MethodGet, "/v1/flow", "tasks"},
+	{http.MethodGet, "/v1/stages", "stages"},
 	{http.MethodGet, "/v1/inbox", "tasks"},
 
 	{http.MethodPost, "/v1/workers/heartbeat", "workers"},
@@ -99,6 +100,7 @@ func NewRouterV3(logger *slog.Logger, fallback http.Handler, checks []HealthChec
 	}
 	if services.Projects != nil {
 		enabled["projects"] = true
+		enabled["stages"] = true
 	}
 	if services.Workers != nil {
 		enabled["workers"] = true
@@ -113,6 +115,9 @@ func NewRouterV3(logger *slog.Logger, fallback http.Handler, checks []HealthChec
 			handlers["PATCH /v1/projects"] = v3Handler.updateProject
 			handlers["POST /v1/projects/close"] = v3Handler.closeProject
 			handlers["POST /v1/projects/reopen"] = v3Handler.reopenProject
+			// The stage read model belongs to the project service: a stage row is
+			// materialised with its project and only ever read here.
+			handlers["GET /v1/stages"] = v3Handler.listOrGetStage
 		}
 		if services.Tasks != nil {
 			handlers["POST /v1/tasks"] = v3Handler.createTask
