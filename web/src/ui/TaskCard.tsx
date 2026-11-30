@@ -6,6 +6,7 @@
 import { Paper, UnstyledButton } from '@mantine/core'
 import { cssVar } from '../theme/tokens'
 import { KindBadge } from './KindBadge'
+import { PlatformTaskBadge } from './PlatformTaskBadge'
 import { cssVars, cx } from './internal'
 
 export interface TaskCardProps {
@@ -16,6 +17,14 @@ export interface TaskCardProps {
   kind?: string
   /** 环节的显示名（任务 DTO 的 `kind_label`）；不传则徽标回退显示 `kind` 原值 */
   kindLabel?: string
+  /**
+   * 平台任务（`orchestrate` / `settle`）：给了就渲染 `ui/PlatformTaskBadge`（编排 / 结算），
+   * 不再渲染业务类型徽标——平台任务是「平台自己的活」，不能显示成业务类型
+   *（design/screens/tasks.md「区分口径」：收件箱与看板同一个口径）。
+   */
+  platformKind?: string
+  /** 任务所属阶段（`#2 方案`）：平台任务在列表里没有类型徽标可看，阶段名就是它的归属线索 */
+  stageName?: string
   /** 状态只用于左侧状态色条（状态的文字表达交给 StatusPill，页面按需放在元信息行） */
   status?: string
   priority?: number
@@ -40,6 +49,8 @@ export function TaskCard({
   taskId,
   kind,
   kindLabel,
+  platformKind,
+  stageName,
   status,
   priority,
   attempts,
@@ -67,7 +78,8 @@ export function TaskCard({
       >
         <span className="ui-task-card__title">{title}</span>
         <span className="ui-task-card__meta">
-          {kind ? <KindBadge kind={kind} label={kindLabel} /> : null}
+          {platformKind ? <PlatformTaskBadge kind={platformKind} /> : kind ? <KindBadge kind={kind} label={kindLabel} /> : null}
+          {stageName ? <span className="ui-task-card__stage">{stageName}</span> : null}
           {priority !== undefined ? <span className="ui-task-card__num">P{priority}</span> : null}
           {attempts !== undefined ? (
             <span className="ui-task-card__num">

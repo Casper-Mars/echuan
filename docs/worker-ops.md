@@ -379,38 +379,21 @@ bash scripts/e2e-worker.sh   # 或 make e2e
 ```
 
 - 每次新建临时目录（`TMPDIR`，默认 `/tmp`）+ 随机高位端口 + 独立 YAML 配置，不触碰 `~/.echuan` 或仓库内数据；空数据目录启动会自动跑迁移并生成 `state.db`；
-- **脚本现状：仍是 v2 派生链路断言，当前为红。** 下面这份清单是脚本现在写的 9 步，其中
-  「注册表 / 心跳 / 租约 / 拒绝路径 / 保留期清理」这些不依赖派生链路的断言仍然有效，但**第 2 步与第 6 步
-  与阶段模型冲突，实测即失败**：
-  - 第 2 步断言「建项不应产生任何任务」——阶段层下建项目会在同一事务里物化阶段行并建第一张编排任务，
-    实测报 `FAIL [2/9 产品与项目] 建项不应产生任何任务，实际 1`；
-  - 第 6 步仍断言「需求验收后派生 1 张方案卡」——`approve` 已不再派生（见 §2.4），下一阶段的任务由编排
-    agent 在阶段进入时建。
-  因此**本节目前不构成「已覆盖」**：脚本要按方案 §10.2 重写成阶段模型之后才算数，重写是独立卡
-  （本次 kit / 文档改动不包含脚本，`scripts/e2e-worker.sh` 未改）。
-- 脚本现有步骤（v2 断言，逐条列出便于对照重写）：
-  1. 空数据目录一键启动（自动迁移）、`/healthz` `/readyz` `/version`；
-  2. 产品 / 项目容器语义（建项不建卡）**← 与阶段模型冲突，红**、未注册 `/v1` 路径 404、参数错误 400；
-  3. Worker 注册：`worker_id` 客户端生成、心跳 204 空体、注册表 `state` / `kinds` / `last_seen` / `current_work_item_id` 的契约；
-  4. 建卡 → claim 拿到派单信封（task / project / product / inputs / upstream），队列空时 claim 204；
-  5. 显式续租 `lease_until` 递增且 `lease_id` 不变、错误 lease 409 `lease lost`、持卡心跳不归还占用；`GET /v1/workers?id=` 的 `lease_ttl_seconds` 等于配置 `lease_ttl`（与 claim 同源）；
-  6. 报告（卡转 `in_review` 且归还占用）→ 驳回（缺 reason 400、决策落库）→ 重新领取（attempt 递增）→ 验收
-     **← 仍断言「验收后派生方案卡」，与 `approve` 不再派生冲突，红**；
-  7. 项目材料视图与待办为空；项目关闭 / 重开；
-  8. 重启后注册表与任务仍在；持卡 Worker 再 claim（队列里有卡）是 `409 conflict`「已持卡」且排队卡未被改动；项目 `force=1` 关闭批量取消持卡卡并**当场**归还指针（卡 A）；无卡 Worker 只注册不领卡（#164 前置）；
-  9. 保留期前不删、超过 `worker_retention` 且一轮 sweep 后两行都从注册表消失（卡 A 后半 + #164 防回归），并核对服务日志里的 `pruned stale workers`；
-- **重写后的目标覆盖**（独立卡，按方案 §10.2 的阶段模型；现在**尚未**被脚本覆盖）：
-  - 两个 worker 同时在线：业务 worker 声明业务 kind，编排 worker 声明 `orchestrate` / `settle`（未声明的 worker
-    领平台类型必须是 `204`）；
-  - 建项目 → 阶段行物化（第一条 `open`、其余 `pending`）+ 第一张编排任务 `ready`；编排 worker 领到它、按白名单
-    建本阶段业务任务，业务 worker 随后领到那张业务任务；
-  - 结算：派结算 → 编排 worker 交 `{handoff_md, issues[]}` → 阶段行上有交接事项与问题清单、结算任务 `done`；
-    交非法 JSON 是 `409 settle_invalid` 且任务仍 `in_progress`、可重交；
-  - 推进：人推进 → 阶段 `done`、下一阶段 `open`、平台建它的编排任务（不再靠审批派生）；
-  - 回退：人回退 → 目标阶段重新 `open`、下游退回 `pending`、其历史任务暂停派发；
-  - 沿用现有断言：注册表 / 心跳 / 租约 / 拒绝路径 / 重启后仍在 / 保留期清理 / `force` 关闭批量取消并当场归还指针。
-  脚本改完后本节的「覆盖」才成立；在那之前请以 `go test ./...` 与本文 §2.5、§4.4 为准。
-- **未覆盖（脚本侧已知缺口）**：列表 `presence` 推导与详情 `404` 语义尚未进脚本，对应位置仍以 `TODO(issue #165)` 标注（服务端契约已落地，见 §4.1；断言补齐留给脚本卡，本卡不改脚本）；`GET /v1/workers?id=` 详情只断言了 `lease_ttl_seconds` 一项，其余字段语义由 `internal/api/v3_worker_detail_test.go` 覆盖；
+- **脚本已按阶段模型（0.9.0）重写，覆盖成立**：9 步、每步恰好一条 `PASS 【<步骤号> <段名>】`，结尾按「九步 × 恰好一条」自查（缺一条 / 多一条 / 漏打 PASS 行都非 0 退出），实测 `PASS` 行数 = 9。六段：两 worker / 编排任务 / 结算 / 推进 / 回退 / 既有断言。
+- 逐条覆盖：
+  1. 临时环境：空数据目录一键启动（自动迁移）、`/healthz` `/readyz` `/version`；`/v1/flow` 按 scheme 3 给出 `kinds[]`（平台类型带 `platform:true`）与 `stages[]` 两段；
+  2. 产品与项目：建项**物化阶段行**（首个 `open`、其余 `pending`）并且**只建一张平台编排任务**——建项不再是「不建卡」，而是「只建平台卡、不建业务卡」；未注册 `/v1` 路径 404、参数错误 400；
+  3. **两 worker**：业务 worker（4 个业务 kind）与编排 worker（`orchestrate` / `settle`）分别注册；未注册的 claim 409；**未声明 kind 的 claim 一律 204**（派单隔离）；
+  4. **编排任务**：业务 worker 领 `orchestrate` → `204` 且卡仍 `ready` 无属主；声明了的领到 → 报告 → 人验收；平台类型不可手工建（`400 platform_kind`）；
+  5. **结算**：业务卡闭环（报告 → 驳回 → attempt 递增 → 验收）；有未完成业务卡时结算 `409 stage_has_open_cards`；派结算 201 / 重派 200 复用同一张；交非法 JSON 或非法阶段归属 `409 settle_invalid` 且任务仍 `in_progress`、租约还在、可重交；合法 JSON 落在阶段行（`handoff_md` / `issues` / `settled_at`）；结算不进评审（`decide` → `409 settle_no_review`、不写 `gate_decisions`）；
+  6. **推进**：未结算 `409 settle_required`；推进成功 → 本阶段 `done`、下一阶段 `open` 并新建编排任务；重复推进 `409 stage_not_open`；末阶段 `next_stage=null`；无 open 阶段建卡 `409 no_open_stage`；每个阶段的白名单各自生效；
+  7. **回退**：目标 `done` → `open`、下游到过的 → `pending`、新建回退编排任务（正文带理由与目标阶段的问题清单）、历史卡不变；重复回退与非 `done` 目标 `409 stage_not_done`；
+  8. 既有断言 · 租约与派单：显式续租 `lease_until` 递增且 `lease_id` 不变、错误 lease `409 lease lost`、持卡心跳不归还占用、`GET /v1/workers?id=` 的 `lease_ttl_seconds` 与配置同源；未注册 409；持卡时再 claim `409`「已持卡」且排队卡未被改动；依赖未满足领不到、满足后领到；
+  9. 既有断言 · 重启、关闭与保留期：重启后注册表 / 任务 / 阶段行仍在；未结清项目关闭 `409 unfinished`、`force` 关闭当场取消持卡卡并**归还指针**；无卡 worker 在册；保留期前不删、超过 `worker_retention` 且一轮 sweep 后两行都从注册表消失，并核对服务日志里的 `pruned stale workers`。
+- **未覆盖（脚本侧已知缺口，按层归属）**：
+  - 列表 `presence` 推导与 `GET /v1/workers?id=` 的 `404` 语义尚未进脚本，对应位置仍以 `TODO(issue #165)` 标注（服务端契约已落地，见 §4.1；详情其余字段由 `internal/api/v3_worker_detail_test.go` 覆盖）；
+  - 「只派 open 阶段的任务」不在脚本里硬造：状态机不允许构造「open 阶段带着 `ready` 业务卡被推进或回退」的可观测组合，该过滤由 `internal/store/v3` 的派单用例覆盖；
+  - 结算 / 推进的事务注入失败回滚由 Go 侧单测注入，脚本写不了从 HTTP 面注入的用例。
 - 任一步失败会打印步骤名、HTTP 状态码、响应体、临时目录和服务日志尾部，便于定位；
 - 完整跑一轮约 70s（其中约 60s 用于等保留期 + 一轮 sweep）；
 - 依赖 `bash` / `go` / `jq` / `curl`；随机端口的占用检测用 bash 的 `/dev/tcp`（镜像里的 `lsof` 是 busybox 兼容层，`-iTCP/-sTCP` 过滤参数无效，会恒判「占用」）。

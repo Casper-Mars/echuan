@@ -671,6 +671,31 @@
   overflow: hidden;
 }
 
+/* form 档（新建任务等写操作）：min(35em,100vw) 宽、高度随内容（上限 80vh，正文内部滚动）。
+ * 35em = design/stage-ui-195/screens/create-task.md 的 560 宽（1em = 16）。 */
+.ui-content-modal.ui-content-modal--form .ui-content-modal__content {
+  width: min(35em, 100vw);
+  max-width: min(35em, 100vw);
+  height: auto;
+  max-height: 80vh;
+}
+
+.ui-content-modal.ui-content-modal--form .ui-content-modal__body {
+  overflow-y: auto;
+  padding: var(--space-5);
+}
+
+/* 标题块是两行（标题 + 归属副行）：header 顶端对齐，标题不再按单行高度裁切 */
+.ui-content-modal.ui-content-modal--form .ui-content-modal__header {
+  align-items: flex-start;
+}
+
+.ui-content-modal.ui-content-modal--form .ui-content-modal__title {
+  flex: 1 1 auto;
+  overflow: visible;
+  line-height: var(--text-small-line-height);
+}
+
 .ui-content-modal__footer {
   flex: 0 0 auto;
   padding: var(--space-4) var(--space-5);

@@ -1,7 +1,11 @@
 // ui/ContentModal —— 内容型整页浮层，design/components.md §ui/ContentModal
 //
-// 用途：附件预览（≥1024）——底图是看板 / 项目列表**整页**，浮层浮在整页之上居中；
-// 预览期间详情抽屉由 `ui/DetailSheet` 的 `concealed` 整棵隐去，画面里没有侧边抽屉。
+// 两个几何档（`size`）：
+//   * `preview`（默认）——附件预览（≥1024）：80vw × 80vh，底图是看板 / 项目列表**整页**；
+//     预览期间详情抽屉由 `ui/DetailSheet` 的 `concealed` 整棵隐去，画面里没有侧边抽屉；
+//   * `form`——写操作的居中浮层（新建任务，design/stage-ui-195/screens/create-task.md）：
+//     min(35em, 100vw) 宽、高度随内容（上限 80vh，内部滚动）。表单在这个档位里是**居中浮层**，
+//     不是右侧抽屉——弹层内容比抽屉窄一半，动线是「填完就关」，不需要保留看板上下文。
 //
 // 底层：@mantine/core 的 `Modal` 复合件（Root / Overlay / Content / Header / Title / CloseButton / Body），
 // 不引 @mantine/modals。用复合件而不是单件 Modal 的原因：几何锚点 `data-preview-surface="overlay"`
@@ -14,16 +18,21 @@
 // 状态：rest / hover（关闭键淡底）/ focus-visible（打开时焦点落关闭键，data-autofocus）/ loading（正文自管）。
 // 可访问性：role="dialog" + aria-modal（Mantine 提供）、Esc 只关浮层、焦点陷阱只在浮层内循环、
 //   关闭后焦点由 Mantine 的 useFocusReturn 归还给触发行。
-// 反例：不承载表单与确认（读与写分家：表单走 ui/DetailSheet、确认走 ui/ConfirmModal）。
+// 反例：不承载确认（二次确认走 ui/ConfirmModal）；表单只走 form 档（居中浮层，与读正文的 preview 档分开）。
 import type { ReactNode } from 'react'
 import { Modal } from '@mantine/core'
 import { zIndex } from '../theme/tokens'
 import { cx } from './internal'
 
+/** 几何档：preview = 80vw×80vh（附件预览）；form = min(35em,100vw)（写操作表单） */
+export type ContentModalSize = 'preview' | 'form'
+
 export interface ContentModalProps {
   opened: boolean
   /** 头部标题（附件预览传 `previewSheetTitle(current)`：角色徽标 + 附件标题） */
   title: ReactNode
+  /** 几何档，默认 preview；新建任务这类表单传 form */
+  size?: ContentModalSize
   /** Esc 与关闭键都走它 */
   onClose: () => void
   /** 关闭键 aria-label，默认「关闭」；附件预览传「关闭附件预览」 */
@@ -39,6 +48,7 @@ export interface ContentModalProps {
 export function ContentModal({
   opened,
   title,
+  size = 'preview',
   onClose,
   closeLabel = '关闭',
   closeOnClickOutside = false,
@@ -48,7 +58,7 @@ export function ContentModal({
 }: ContentModalProps) {
   return (
     <Modal.Root
-      className={cx('ui-content-modal', className)}
+      className={cx('ui-content-modal', size === 'form' && 'ui-content-modal--form', className)}
       opened={opened}
       onClose={onClose}
       centered

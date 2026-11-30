@@ -14,18 +14,19 @@ import { useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { api } from '../../api/client'
 import type { Project, Stage, Task, TaskStatus } from '../../api/types'
 import { useAutoRefresh } from '../../hooks/useAutoRefresh'
-import { kindLabelOf, stageLabel, useFlow } from '../../lib/flow'
+import { kindLabelOf, useFlow } from '../../lib/flow'
 import { useIdentity } from '../../lib/identity'
 import { statusLabel } from '../../lib/labels'
 import { REFRESH_INTERVALS, isAutoRefreshEnabled, subscribeAutoRefresh, subscribeListWrite } from '../../lib/refresh'
 import { isPlatformKind, openStageOf, stageTitle } from '../../lib/stage'
-import { Alert, BoardColumn, Button, ConfirmModal, EmptyState, IdentityBadge, SelectField, StageBar, StatusPill, TaskCard } from '../../ui'
+import { Alert, BoardColumn, Button, ConfirmModal, EmptyState, IdentityBadge, Segmented, SelectField, StageBar, StatusPill, TaskCard } from '../../ui'
 import type { SelectOption } from '../../ui'
 import { ErrorBar } from '../shell/ErrorBar'
 import { BOARD_COLUMNS, readCollapsed, writeCollapsed } from './collapsed'
 import { CreateTaskSheet } from './CreateTaskSheet'
 import { IdentityDialog } from './IdentityDialog'
 import { StageDetailSheet } from './StageDetailSheet'
+import { StagesView, VIEW_OPTIONS, normalizeView } from './StagesView'
 import { useBoardFilters } from './use-board-filters'
 import { useColumnCursor } from './use-column-cursor'
 import './board.css'
@@ -56,13 +57,13 @@ type BoardState = 'default' | 'empty' | 'loading' | 'error'
 export function BoardPage() {
   const { projectId = '' } = useParams()
   const navigate = useNavigate()
-  // 类型清单来自 `GET /v1/flow`（配置驱动）：筛选下拉与「新建任务」抽屉同源，
-  // 配置里加了环节（重启后端生效）这里就多一项，前端不再写死 4 个 kind。
   const flow = useFlow()
-  const kindNames = useMemo(() => flow.stages.map((stage) => stage.name), [flow.stages])
+  // 类型清单来自 `GET /v1/flow` 的 kinds[]（配置 v3 的任务类型目录，lib/flow 已滤掉平台类型）：
+  // 筛选下拉与「新建任务」的类型白名单同源，配置里加了类型（重启后端生效）这里就多一项。
+  const kindNames = useMemo(() => flow.kinds.map((kind) => kind.name), [flow.kinds])
   const kindOptions = useMemo<SelectOption[]>(
-    () => flow.stages.map((stage) => ({ value: stage.name, label: stageLabel(stage) })),
-    [flow.stages],
+    () => flow.kinds.map((kind) => ({ value: kind.name, label: kind.label })),
+    [flow.kinds],
   )
   const filters = useBoardFilters(kindNames)
 
@@ -94,6 +95,19 @@ export function BoardPage() {
       if (nextStageId === '') next.delete('stage')
       else next.set('stage', nextStageId)
       setSearchParams(next)
+    },
+    [searchParams, setSearchParams],
+  )
+
+  // 视图切换（G10 定案）：同一路由的渲染分支，写进 URL（可分享、刷新保持），默认 7 列看板。
+  // 不新增路由 / 导航项 / 页面组件——导航项、面包屑、地址栏的路径都不变，只有 query 变了。
+  const view = normalizeView(searchParams.get('view'))
+  const gotoView = useCallback(
+    (next: string) => {
+      const params = new URLSearchParams(searchParams)
+      if (next === 'stages') params.set('view', 'stages')
+      else params.delete('view')
+      setSearchParams(params)
     },
     [searchParams, setSearchParams],
   )
@@ -152,7 +166,8 @@ export function BoardPage() {
    * 阶段条尾部的提示条：项目已关闭 / 全部阶段已完成。
    *
    * 两种情形都指向同一个出口（关闭项目 / 重开项目），所以做成一条而不是两条；
-   * 「按阶段查看」属下一张卡（?view=stages 的渲染分支），本卡不给一个点了没反应的按钮。
+   * 「按阶段查看」不在这里重复给入口：它已经是页头 Segmented 的一档（`?view=stages`），
+   * 同一屏不再放第二个入口（design/screens/tasks.md 的 no-open-stage 态）。
    */
   const stageNotice = closed ? (
     <Alert
@@ -312,6 +327,14 @@ export function BoardPage() {
           </div>
         </div>
         <div className="bp-head__actions">
+          {/* 视图切换（design/screens/tasks.md：页头右上「看板 / 按阶段」，写进 URL、可分享）。
+              ui/Segmented 的首个使用方；它只换正文，不动筛选与阶段条。 */}
+          <Segmented
+            ariaLabel="视图切换：看板 / 按阶段"
+            options={VIEW_OPTIONS}
+            value={view}
+            onChange={gotoView}
+          />
           <SelectField
             id="bp-filter-kind"
             label="类型"
@@ -388,20 +411,36 @@ export function BoardPage() {
         </Alert>
       )}
 
-      {isEmpty && !loading ? null : (
+      {view === 'stages' ? (
+        <StagesView
+          projectId={projectId}
+          stages={stages}
+          stagesLoading={stagesLoading}
+          filters={{ kind: filters.kind, status: filters.status }}
+          createDisabled={createDisabled}
+          onCreateTask={() => setCreateOpen(true)}
+          onOpenStage={(stage) => gotoStage(stage.stage_id)}
+          onOpenTask={openTask}
+        />
+      ) : null}
+
+      {view === 'stages' || (isEmpty && !loading) ? null : (
         <div className="bp-bar" data-ui="board-bar">
           <span className="bp-bar__total">
-            {BOARD_COLUMNS.length} 列 · {data === undefined ? '—' : `${bucketed} 个任务`}
+            {BOARD_COLUMNS.length} 列 · {data === undefined ? '—' : `${bucketed} 个业务任务`}
             {' '}
           </span>
           <span className="bp-bar__cursor" data-ui="board-cursor">
             第 {cursor.index + 1} / {BOARD_COLUMNS.length} 列 · {BOARD_COLUMNS[cursor.index]}
           </span>
-          <span className="bp-bar__hint">横向滑动查看后续列</span>
+          {/* 口径对齐 design/stage-ui-195：7 列只放业务任务，平台任务去「按阶段」看。
+              移动端空间不够，换成横向滑动提示（design/refs 的 board 移动端原文），见 board.css 的断点块。 */}
+          <span className="bp-bar__hint bp-bar__hint--platform">平台任务不在看板列里（去「按阶段」看）</span>
+          <span className="bp-bar__hint bp-bar__hint--scroll">横向滑动查看后续列</span>
         </div>
       )}
 
-      {isEmpty && !filters.active ? (
+      {view === 'stages' ? null : isEmpty && !filters.active ? (
         // E8：closed 项目不提供「新建任务」（后端必拒），空态下一步改成回项目列表重开；
         // open 项目保持原动作不变（design/screens/board.md「状态矩阵 · empty」）。
         closed ? (
@@ -437,10 +476,23 @@ export function BoardPage() {
       <CreateTaskSheet
         opened={createOpen}
         projectId={projectId}
-        stages={flow.stages}
-        flowError={flow.error}
+        openStage={openStage}
+        stages={stages}
+        stagesLoading={stagesLoading}
+        stagesError={stagesAuto.error}
+        kinds={flow.kinds}
+        flowStages={flow.stages}
         flowLoading={flow.loading}
-        onReloadFlow={flow.reload}
+        flowError={flow.error}
+        onReload={() => {
+          // 「重新读取类型」= 流程配置 + 阶段白名单都重读（两边都可能在别人那儿刚改过）
+          flow.reload()
+          stagesAuto.refresh('manual')
+        }}
+        onCloseProject={() => {
+          setCreateOpen(false)
+          setCloseOpen(true)
+        }}
         onClose={() => setCreateOpen(false)}
         onCreated={() => {
           setCreateOpen(false)

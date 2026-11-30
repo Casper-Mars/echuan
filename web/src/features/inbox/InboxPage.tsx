@@ -17,6 +17,7 @@ import { api } from '../../api/client'
 import type { Task } from '../../api/types'
 import { useAutoRefresh } from '../../hooks/useAutoRefresh'
 import { kindLabelOf } from '../../lib/flow'
+import { isPlatformKind } from '../../lib/stage'
 import { REFRESH_INTERVALS } from '../../lib/refresh'
 import { Alert, Button, EmptyState, SkeletonCard, TaskCard } from '../../ui'
 import { ErrorBar } from '../shell/ErrorBar'
@@ -185,6 +186,12 @@ export function InboxPage() {
                       taskId={task.task_id}
                       kind={task.kind}
                       kindLabel={kindLabelOf(task)}
+                      // 平台任务（编排 / 结算）用平台徽标 + 阶段名：它们不是业务类型，
+                      // 混进「需求 / 方案 / 拆解」的徽标里会看不出这是平台自己派给自己的活
+                      // （design/screens/tasks.md「区分口径」：收件箱与看板同一口径）。
+                      platformKind={isPlatformKind(task.kind) ? (task.kind === 'settle' ? 'settle' : 'orchestrate') : undefined}
+                      // 阶段名只给平台任务：业务卡的归属看类型徽标就够，多一个字段会把元信息行挤满
+                      stageName={isPlatformKind(task.kind) ? (task.stage_label ?? undefined) : undefined}
                       status={task.status}
                       priority={task.priority}
                       attempts={task.attempt}

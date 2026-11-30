@@ -6,7 +6,7 @@
 
 - `src/api` — 同源请求层（X-Actor / If-Match / 统一错误体）与契约类型。
 - `src/hooks` — 5s 轮询封装 `usePolling`（写操作后立即补拉）、产品名称。
-- `src/ui` — 33 个自有组件（唯一允许 import `@mantine/core` 的层；阶段交互的 11 个见 `ui/stage.css` 头注释）；`src/theme` — 令牌层 + 元素级底座。
+- `src/ui` — 34 个自有组件（唯一允许 import `@mantine/core` 的层；阶段交互的 12 个见 `ui/stage.css` 头注释）；`src/theme` — 令牌层 + 元素级底座。
 - `src/features/*` — 8 屏（board / task-detail / attachment-preview / inbox / queue / products / projects / workers）+ shell。
 - `src/components` — 上一代页面组件（已无引用，但不在 T11 的删除白名单里，留给后续卡）；旧 `src/pages/*` 已于 T11 删除。
 
@@ -152,7 +152,7 @@ gzip 口径为 Node zlib level 9，与 vite build 打印的 gzip 数值一致。
 ```bash
 node scripts/gen-tokens.mjs            # design/tokens.json → src/theme/tokens.css + src/theme/tokens.ts
 node scripts/gen-tokens.mjs --check    # 只校验产物是否与令牌源一致（漂移即退出码 1）
-node scripts/ui-imports-check.mjs      # 真实打包 src/ui/index.ts，断言 33 个组件全部可 import
+node scripts/ui-imports-check.mjs      # 真实打包 src/ui/index.ts，断言 34 个组件全部可 import
 ```
 
 - `src/theme/tokens.css`：生成物。暗色即默认（令牌层只有一个根块 = 暗色解析），亮色由
@@ -160,7 +160,7 @@ node scripts/ui-imports-check.mjs      # 真实打包 src/ui/index.ts，断言 3
 - `src/theme/base.css`：元素级底座 + Mantine 变量桥接 + 由令牌推导的度量（`--ui-*`）。
 - `src/theme/mantine-theme.ts`：令牌 → Mantine theme（字体/字号/间距/圆角/阴影/断点/色阶/变体解析）。
 - `src/theme/color-scheme.ts`：`setThemeMode('light'|'dark')`，落 localStorage 并通知订阅者。
-- `src/ui/**`：33 个封装组件（既有的 22 个与 `design/components.md` 总览表一一对应，阶段交互的 11 个与 `design/stage-ui-195/components.md` 对应），只从 `src/ui/index.ts` 导出；
+- `src/ui/**`：34 个封装组件（既有的 22 个与 `design/components.md` 总览表一一对应，阶段交互的 12 个与 `design/stage-ui-195/components.md` 对应），只从 `src/ui/index.ts` 导出；
   页面层禁止直接 `import '@mantine/core'`。
 
 令牌产物漂移检测（CI/本地均可）：
