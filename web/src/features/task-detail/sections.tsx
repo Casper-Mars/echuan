@@ -8,10 +8,11 @@
 //
 // 分层：只用 ui/ 组件与 lib/labels；不 import Mantine（design/components.md 红线）。
 import type { ReactNode } from 'react'
-import type { AttachmentRef, Task } from '../../api/types'
+import type { AttachmentRef, Stage, Task } from '../../api/types'
 import { kindLabelOf } from '../../lib/flow'
 import { formatTime, statusLabel } from '../../lib/labels'
-import { AttachmentRow, Chip, KindBadge, MarkdownViewer, SkeletonCard, StatusPill } from '../../ui'
+import { stageTitle } from '../../lib/stage'
+import { AttachmentRow, Chip, KindBadge, MarkdownViewer, PlatformTaskBadge, SkeletonCard, StageStatusPill, StatusPill } from '../../ui'
 
 /** 分区头：标题 +（可选）右侧计数/说明，样式与几何全在 task-detail.css */
 function SectionHead({ title, hint }: { title: string; hint?: ReactNode }) {
@@ -44,11 +45,44 @@ function attachmentKindLabel(kind: string): string {
   return MATERIAL_KIND_LABEL[kind] ?? kind
 }
 
-/** 元信息：状态 · 类型 · 尝试 · 优先级（桌面一行四格，移动 2×2） */
-export function MetaGrid({ task }: { task: Task }) {
+/**
+ * 元信息：状态 · 任务类型 · 阶段 · 尝试 · 优先级（design/stage-ui-195/screens/task-detail.md：既有 4 项 + 第 5 项「阶段」）。
+ *
+ * 「阶段」格 = 「#2 方案」+ 阶段状态徽标，可点（打开阶段面板）；阶段数据还没到手时只显示名字快照
+ * （任务 DTO 的 stage_label），不显示假徽标。平台任务的「尝试」显示破折号（平台不作为尝试计数）。
+ */
+export function MetaGrid({
+  task,
+  stage,
+  stageName,
+  stageLinkable,
+  onOpenStage,
+}: {
+  task: Task
+  /** 阶段读模型（第 5 格的状态徽标用它）；null / 缺省 = 还没取到或没有阶段 */
+  stage?: Stage | null
+  /** 阶段显示名（任务 DTO 的 stage_label 快照优先） */
+  stageName?: string
+  /** 有 project_stage_id 时这一格可点开阶段面板 */
+  stageLinkable?: boolean
+  onOpenStage?: () => void
+}) {
+  const stageText = (stageName ?? '').trim() !== '' ? (stageName ?? '').trim() : stage ? stage.label : ''
+  const stageValue =
+    stage !== null && stage !== undefined ? (
+      <span className="fx-detail__stageCell">
+        <span className="fx-detail__stageName">{stageTitle(stage)}</span>
+        <StageStatusPill stage={stage} />
+      </span>
+    ) : (
+      <span className="fx-detail__stageCell">
+        <span className="fx-detail__stageName">{stageText === '' ? '无阶段' : stageText}</span>
+      </span>
+    )
+
   return (
     <section className="fx-detail__card fx-detail__meta" data-ui="detail-meta" aria-label="任务元信息">
-      <dl className="fx-detail__meta-grid">
+      <dl className="fx-detail__meta-grid" data-cols={stageText === '' ? 'four' : 'five'}>
         <div className="fx-detail__meta-cell">
           <dt className="fx-detail__meta-label">状态</dt>
           <dd className="fx-detail__meta-value">
@@ -56,15 +90,31 @@ export function MetaGrid({ task }: { task: Task }) {
           </dd>
         </div>
         <div className="fx-detail__meta-cell">
-          <dt className="fx-detail__meta-label">类型</dt>
+          <dt className="fx-detail__meta-label">任务类型</dt>
           <dd className="fx-detail__meta-value">
-            <KindBadge kind={task.kind} label={kindLabelOf(task)} />
+            {task.kind === 'orchestrate' || task.kind === 'settle' ? (
+              <PlatformTaskBadge kind={task.kind} />
+            ) : (
+              <KindBadge kind={task.kind} label={kindLabelOf(task)} />
+            )}
+          </dd>
+        </div>
+        <div className="fx-detail__meta-cell">
+          <dt className="fx-detail__meta-label">阶段</dt>
+          <dd className="fx-detail__meta-value">
+            {stageLinkable ? (
+              <button type="button" className="fx-detail__stageLink" onClick={onOpenStage}>
+                {stageValue}
+              </button>
+            ) : (
+              stageValue
+            )}
           </dd>
         </div>
         <div className="fx-detail__meta-cell">
           <dt className="fx-detail__meta-label">尝试</dt>
           <dd className="fx-detail__meta-value fx-detail__mono">
-            {task.attempt}/{task.max_attempts}
+            {task.kind === 'orchestrate' || task.kind === 'settle' ? '—' : task.attempt + '/' + task.max_attempts}
           </dd>
         </div>
         <div className="fx-detail__meta-cell">

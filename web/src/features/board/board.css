@@ -427,3 +427,77 @@
   }
 }
 
+/* ===== 「按阶段」渲染分支（?view=stages）=====================================
+ * 分组单元 ui/StageGroup 与两栏布局在 ui/stage.css（组件层）；这里是页面层的容器与统计行。
+ */
+.bp-stages {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: var(--space-4);
+  min-block-size: 0;
+  overflow-y: auto;
+}
+
+.bp-stages__bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--space-3);
+  margin: 0;
+  color: var(--text-muted);
+  font-size: var(--text-caption-size);
+}
+
+.bp-stages__hint {
+  color: var(--text-muted);
+}
+
+.bp-stages__error {
+  flex: 0 0 auto;
+}
+
+.bp-stages__skeleton {
+  flex: 0 0 auto;
+}
+
+.bp-stages__empty {
+  flex: 1 1 auto;
+}
+
+/* ===== 新建任务弹层（ContentModal 的 form 档）==============================
+ * 弹层正文：归属行列（标题下方）+ 类型白名单说明 + 优先级/归属阶段两列。
+ */
+.bp-create__head {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  min-inline-size: 0;
+}
+
+.bp-create__title {
+  font-size: var(--text-h3-size);
+  font-weight: var(--text-h3-weight);
+}
+
+.bp-create__belong {
+  color: var(--text-muted);
+  font-size: var(--text-caption-size);
+  font-weight: var(--text-body-weight);
+}
+
+.bp-create__hint {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: var(--text-caption-size);
+}
+
+.bp-create__row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: var(--space-3);
+}
+
+.bp-create__empty {
+  padding-block: var(--space-4);
+}

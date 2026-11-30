@@ -939,6 +939,161 @@
   font-variant-numeric: tabular-nums;
 }
 
+/* ===== 阶段分组（「按阶段」视图的分组单元） =========================== */
+/* 组 = 一张 surface.raised 卡片：组头（序号 + 名称 + 状态 + 计数 + 打开阶段）+ 组体两栏。
+ * 两栏只在 ≥1280 成立（≥ 80em）：业务任务 1fr + 编排过程 320（space-10 × 5）；更窄时堆叠。 */
+.ui-stage-group {
+  display: flex;
+  flex-direction: column;
+  /* 组内两栏取决于**可用宽度**而不是视口：容器查询，不新增全站断点（style-debt ⑤） */
+  container-type: inline-size;
+  gap: var(--space-4);
+  padding: var(--space-5);
+  border: var(--border-width) solid var(--border-subtle);
+  border-radius: var(--radius-12);
+  background: var(--surface-raised);
+}
+
+.ui-stage-group__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-3);
+  min-inline-size: 0;
+}
+
+.ui-stage-group__ordinal {
+  color: var(--text-muted);
+  font-family: var(--text-mono-font-family);
+  font-size: var(--text-small-size);
+}
+
+.ui-stage-group__label {
+  font-size: var(--text-h3-size);
+  font-weight: var(--text-h3-weight);
+}
+
+.ui-stage-group__count {
+  color: var(--text-muted);
+  font-size: var(--text-caption-size);
+}
+
+.ui-stage-group__spacer {
+  flex: 1 1 auto;
+}
+
+/* 未到的阶段（pending）：组头整体降透明度，但**组体照常可读**（回退后历史任务仍在，
+ * design/screens/tasks.md 结构第 3 条），所以降透明度只挂在组头与提示行上。 */
+.ui-stage-group[data-stage-state='pending'] .ui-stage-group__head {
+  opacity: 0.7;
+}
+
+.ui-stage-group__note {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: var(--text-caption-size);
+}
+
+.ui-stage-group__body {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: var(--space-4);
+  min-inline-size: 0;
+}
+
+.ui-stage-group__biz {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  min-inline-size: 0;
+}
+
+.ui-stage-group__statusRow {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.ui-stage-group__statusHead {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin: 0;
+  color: var(--text-muted);
+  font-size: var(--text-caption-size);
+}
+
+.ui-stage-group__statusCount {
+  padding-inline: var(--space-2);
+  border-radius: var(--radius-pill);
+  background: var(--surface-overlay);
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+/* 组内任务两列栅格：<768 收成一列（见断点块） */
+.ui-stage-group__cards {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-3);
+}
+
+.ui-stage-group__empty {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: var(--text-small-size);
+}
+
+/* 编排过程栏：与业务任务并列但视觉独立（虚线描边 = 「这里不是业务清单」） */
+.ui-stage-group__lane {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  min-inline-size: 0;
+  padding-inline-start: var(--space-4);
+  border-inline-start: var(--border-width) dashed var(--border-subtle);
+}
+
+.ui-stage-group__laneHead {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin: 0;
+  color: var(--text-muted);
+  font-size: var(--text-caption-size);
+}
+
+.ui-stage-group__laneHint {
+  padding-inline: var(--space-2);
+  border: var(--border-width) solid var(--border-subtle);
+  border-radius: var(--radius-4);
+  color: var(--text-muted);
+  font-size: var(--text-caption-size);
+}
+
+.ui-stage-group__platform {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+/* 组够宽时：业务任务 1fr + 编排过程 320（space-10 × 5）两栏；更窄时上面的单列定义生效。
+ * 阈值按「组自身可用宽度」定 68em（1088）：1440 视口下内容区约 1160（≈72.5em）落进两栏，
+ * 与 design/refs 一致；1024 视口下约 744（≈46.5em）落到单栏堆叠（design/screens/tasks.md「断点」）。 */
+@container (min-width: 68em) {
+  .ui-stage-group__body {
+    grid-template-columns: minmax(0, 1fr) calc(var(--space-10) * 5);
+    align-items: start;
+  }
+}
+
+/* 卡片元信息里的阶段名（收件箱等列表用）：与优先级/尝试同字号，弱化一档 */
+.ui-task-card__stage {
+  color: var(--text-muted);
+  font-size: var(--text-caption-size);
+  white-space: nowrap;
+}
+
 /* ===== 断点 ============================================================ */
 /* 平板（≤1023）：chip 等固定宽横向滚动；面板全宽吃满右侧 */
 @media (max-width: 63.99em) {
@@ -1014,6 +1169,22 @@
   /* 移动端：结算必须一屏可达（它是推进的前置，不藏进「更多」） */
   .ui-stage-panel__footer .ui-stage-panel__footSettle {
     display: inline-flex;
+  }
+
+  /* 「按阶段」视图：组内任务卡单列、编排过程栏去掉左侧竖线改成上方的分隔线 */
+  .ui-stage-group {
+    padding: var(--space-4);
+  }
+
+  .ui-stage-group__cards {
+    grid-template-columns: 1fr;
+  }
+
+  .ui-stage-group__lane {
+    padding-inline-start: 0;
+    padding-block-start: var(--space-3);
+    border-inline-start: 0;
+    border-block-start: var(--border-width) dashed var(--border-subtle);
   }
 
 

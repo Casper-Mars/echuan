@@ -1,144 +1,119 @@
-// features/board/CreateTaskSheet —— 看板页头 / 空态的「新建任务」
+// features/board/CreateTaskSheet —— 「新建任务」弹层（类型白名单，design/stage-ui-195/screens/create-task.md）
 //
-// 为什么这次要带上新建：design/screens/board.md「结构」把「新建任务」写在页头，
-// 且 empty 态的下一步动作就是它（design/components.md §ui/EmptyState 反例：没有下一步动作）。
-// 只做最小创建（类型 / 标题 / 描述），不搬详情里的上下文与依赖编排（详情属 T6）。
+// 四条口径（规格 §「关键规则」+ 状态矩阵四态）：
+//   1. **类型下拉 = 当前 open 阶段的白名单**（`stages[].kinds` ∩ `flow.kinds[]` 的业务类型）：
+//      平台类型（编排 / 结算）不在任何阶段的白名单里，天然不会被列出来，界面也不写「不可选」的解释；
+//   2. **没有 open 阶段就不给表单**：换成空态「没有进行中的阶段」+ 关闭项目出口——不是「允许提交再报错」；
+//   3. **白名单读取中**（`GET /v1/flow` 或 `GET /v1/stages` 未回来）：下拉禁用 + 「正在读取这一段的类型白名单」，
+//      「创建」同时禁用；标题 / 优先级 / 说明照常可填；
+//   4. **409 `kind_not_in_stage`** 落到行内错误条（列出可用类型 + 重新读取类型），表单内容保留；
+//      409 `no_open_stage`（并发被抢）直接把弹层切成 `no-open-stage` 态，不是 toast。
 //
-// 分层：只用 ui/ 组件与 api/client；不直接 import Mantine 的包（design/components.md 红线，验收靠 grep）。
+// 归属阶段是**显示**不是选择项（方案 §7.2：由后端按当前 open 阶段落），所以这里是一个只读字段。
+// 分层：只用 ui/ 组件与 api/client；不直接 import Mantine（design/components.md 红线，验收靠 grep）。
 import { useEffect, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import { api, ApiError } from '../../api/client'
-import type { FlowStage } from '../../api/types'
-import { stageLabel } from '../../lib/flow'
-import { Alert, Button, DetailSheet, SelectField, TextArea, TextField } from '../../ui'
+import type { FlowKind, FlowStage, Stage } from '../../api/types'
+import { stageKindsOf } from '../../lib/flow'
+import { stageTitle } from '../../lib/stage'
+import { Alert, Button, ContentModal, EmptyState, SelectField, TextArea, TextField } from '../../ui'
 import type { SelectOption } from '../../ui'
-import { ErrorBar } from '../shell/ErrorBar'
 
-/**
- * 默认选中的类型：保持改造前的行为（默认 `dev`/开发），流程里没有 dev 时退回第一个环节。
- * 提交时 value 用的是环节 name（不是 label）——`POST /v1/tasks` 的 kind 唯一对外标识。
- */
-function defaultKind(stages: readonly FlowStage[]): string {
-  const dev = stages.find((stage) => stage.name === 'dev')
-  return dev?.name ?? stages[0]?.name ?? ''
-}
-
-/** 错误条口径（方案 §9.1 表格 + §6.2 E9）：主文案中文，服务端原文只进 detail */
-interface SubmitError {
+/** 行内错误条：只承载「这一屏要停在那里给人看」的失败，不降级成 toast */
+interface FormError {
   title: string
-  /** ReactNode：409 分支传带 title 的 <span>，悬停可读完整句子（见 CLOSED_MESSAGE） */
-  message: ReactNode
-  detail: string
-  /** 409（后端已拦 closed 项目）重试无意义 → 动作是「关闭」；其它失败 → 「重新提交」 */
-  action: 'close' | 'retry'
-}
-
-/** 方案 §9.1「新建任务撞 closed」一行的完整文案（用户悬停可见的兜底全文） */
-const CLOSED_MESSAGE_FULL = '该项目已关闭，不能新建任务；如需继续，请先在项目列表重开。'
-
-/**
- * 409 的主文案 = 方案 §9.1 E9 的说明句（原文，带标点）；完整句子另放 <span title> 兜底。
- *
- * **已知可见性缺陷（决策人拍板的登记口径，非本卡引入）**：720 抽屉的单行错误条里这句话会被
- * `text-overflow: ellipsis` 裁掉尾部——预算与实测见 toSubmitError 里 409 分支的注释。
- * 这里不压字数、也不做任何跨层样式覆盖：压到能装下会让句子失去标点且余量只剩 0.6px，
- * 而覆盖会连带影响非 409 分支与窄屏换行（都实测过，见下）。
- */
-const CLOSED_MESSAGE = (
-  <span title={CLOSED_MESSAGE_FULL}>不能新建任务，请先在项目列表重开</span>
-)
-
-// `POST /v1/tasks` 唯一的 409 是 closed 项目（store/v3/task.go:56-58 的 ErrProjectClosed）——
-// 所以按状态码分类，不解析英文原文（后端改文案也不会退化成「创建失败 + 重新提交」）。
-function toSubmitError(err: unknown): SubmitError {
-  if (err instanceof ApiError && err.status === 409) {
-    // ── 已登记的口径差：说明在 720 抽屉里会被省略号裁（组件容量限制，不是本卡引入） ─────────────
-    // 为什么裁：`features/shell/ErrorBar` 是单行横幅，1440×900 下文本列只有 566px，
-    //   566 − 标题「项目已关闭」65.016 − detail 原文（如 `HTTP 409 · v3: project is closed: <pid>` ≈337）
-    //   − 两个 gap 8 ≈ **156px 留给说明**；而说明句实测 208.016px，必然超出 52px 左右。
-    //   预算随 detail 里 pid 的长度浮动（pid 越长，说明可用的越少），平台真实 id 正落在临界带上。
-    // 这是谁的口径：`web/src/features/shell/shell.css:226-243` 已把「容器绝不溢出 → 普通文案可能被压掉
-    //   1px 而出现末尾省略号」写死为设计取舍（说明按比例承担亚像素收缩、detail 先让位），
-    //   属于共享组件的容量限制；本卡不动 shell，也不在看板里对抗它（试过 flex: 0 0 auto 的页面级覆盖，
-    //   连带把非 409 分支与 390 窄屏换行带崩，已撤销）。
-    // 量法提醒：**不能用 `scrollWidth == clientWidth` 判「无省略」**（整数四舍五入会显示相等）；
-    //   应按 Range 取末字右沿与元素右沿比较——实测末字「开」右沿比元素右沿多出 0.31px，省略号真的会显示。
-    // 兜底（用户仍能拿到全文）：① 说明的 <span title> 悬停看 §9.1 全文；
-    //   ② detail 的 DOM 里保留服务端原文全文（含 `: <pid>`，视觉上出省略号但可复制/可读屏）；
-    //   ③ 抽屉头部有关闭键，动作区只留「关闭」（409 重试必然再撞同一堵墙，不给「重新提交」）。
-    return {
-      title: '项目已关闭',
-      message: CLOSED_MESSAGE,
-      // 服务端原文逐字保留（含 `: <pid>`，方案 §9.1 E9 的 detail 口径），不因宽度裁剪内容
-      detail: `HTTP ${err.status} · ${err.message}`,
-      action: 'close',
-    }
-  }
-  return {
-    title: '创建失败',
-    message: '任务没有提交成功，上一步填写的内容还在，可以直接重试。',
-    detail: err instanceof Error ? err.message : String(err),
-    action: 'retry',
-  }
+  text: ReactNode
+  /** `reload` = 给出「重新读取类型」（配置在别人那儿刚改过） */
+  action?: 'reload'
 }
 
 export interface CreateTaskSheetProps {
   opened: boolean
   projectId: string
-  /** 类型清单：`GET /v1/flow` 的 stages（value=name，显示=label），由看板页取一次传进来 */
-  stages: readonly FlowStage[]
-  /** 非空 = 类型清单取不到（接口不可达）：禁用「创建」并给出「无法获取类型清单」提示 */
-  flowError: string
+  /** 弹层里显示「归属：…」的那一条进行中阶段；null = 没有进行中的阶段（no-open-stage 态） */
+  openStage: Stage | null
+  /** 阶段序列（后端阶段行）：找 open 阶段的 kinds 白名单 + 显示阶段名 */
+  stages: Stage[]
+  /** 阶段数据还在读（白名单未知） */
+  stagesLoading: boolean
+  /** 阶段数据读失败：白名单不可信，禁用「创建」并给重试 */
+  stagesError: string
+  /** 业务类型目录（`GET /v1/flow` 的 kinds[]，已过滤平台类型） */
+  kinds: FlowKind[]
+  /** 阶段定义序列（`GET /v1/flow` 的 stages[]，含白名单） */
+  flowStages: FlowStage[]
   flowLoading: boolean
-  onReloadFlow: () => void
+  flowError: string
+  /** 重新读取类型清单（flow）与阶段（白名单） */
+  onReload: () => void
   onClose: () => void
   /** 创建成功：调用方负责 refresh('write') 与关闭 */
   onCreated: () => void
+  /** no-open-stage 态的出口：关闭项目（沿用既有 F5 二次确认） */
+  onCloseProject: () => void
 }
+
+/** 默认优先级：与看板既有默认一致（P50），用户可改 */
+const DEFAULT_PRIORITY = 50
 
 export function CreateTaskSheet({
   opened,
   projectId,
+  openStage,
   stages,
-  flowError,
+  stagesLoading,
+  stagesError,
+  kinds,
+  flowStages,
   flowLoading,
-  onReloadFlow,
+  flowError,
+  onReload,
   onClose,
   onCreated,
+  onCloseProject,
 }: CreateTaskSheetProps) {
   const [kind, setKind] = useState('')
   const [title, setTitle] = useState('')
+  const [priority, setPriority] = useState(String(DEFAULT_PRIORITY))
   const [description, setDescription] = useState('')
-  const [error, setError] = useState<SubmitError | null>(null)
+  const [error, setError] = useState<FormError | null>(null)
   const [busy, setBusy] = useState(false)
-  // 同一 JS tick 内连点两次时，busy 这个 state 还没落地（React 批处理），
-  // 只有 ref 是同步可读的——所以「已提交」用 ref 守门，state 只负责 UI 的 loading/禁用。
+  /** 409 `no_open_stage`：并发被抢（别的窗口刚好推进/关闭项目）→ 弹层就地切成空态 */
+  const [noOpenStageRaced, setNoOpenStageRaced] = useState(false)
+  // 同一 JS tick 内连点两次时 busy 还没落地（React 批处理），只有 ref 是同步可读的
   const submittingRef = useRef(false)
 
-  // 类型下拉的选项：value 用环节 name，显示用 label（两者不能混，§7.3）
-  const kindOptions: SelectOption[] = stages.map((stage) => ({ value: stage.name, label: stageLabel(stage) }))
-  // 清单取不到时没有任何合法类型可提交：禁用「创建」与服务端请求（不是「猜一个 dev」）
-  const noKindList = stages.length === 0
-  const kindMissing = flowError !== ''
+  // 当前 open 阶段对应到流程配置里的阶段定义（白名单在配置侧）：key 是唯一对齐口径
+  const flowStage = openStage === null ? null : (flowStages.find((item) => item.name === openStage.key) ?? null)
+  const allowed = stageKindsOf(flowStage, kinds)
+  const options: SelectOption[] = allowed.map((item) => ({ value: item.name, label: item.label }))
+  const allowedLabel = allowed.map((item) => item.label).join(' / ')
+  const whitelistLoading = flowLoading || stagesLoading
+  const whitelistKnown = !whitelistLoading && flowError === '' && stagesError === ''
+  const noOpenStage = noOpenStageRaced || (stages.length > 0 && openStage === null && !stagesLoading)
 
-  // 每次重新打开都是干净表单：残留的标题 / 错误不影响下一次创建。
+  // 每次重新打开都是干净表单：残留的标题 / 错误不影响下一次创建（列表与阶段保持实时）
   useEffect(() => {
     if (!opened) return
     setTitle('')
     setDescription('')
+    setPriority(String(DEFAULT_PRIORITY))
     setError(null)
     setBusy(false)
+    setNoOpenStageRaced(false)
     submittingRef.current = false
   }, [opened])
 
-  // 默认类型跟随清单：打开时选中 dev（与改造前一致），清单晚到或流程里没有 dev 时落到第一项。
+  // 默认类型跟随白名单：当前选择不在白名单里（刚切换阶段 / 配置改过）就落到第一项
   useEffect(() => {
     if (!opened) return
-    setKind((prev) => (prev !== '' && stages.some((stage) => stage.name === prev) ? prev : defaultKind(stages)))
-  }, [opened, stages])
+    setKind((prev) => (options.some((option) => option.value === prev) ? prev : (options[0]?.value ?? '')))
+    // options 每次渲染都是新数组，用拼串做依赖避免无谓重建
+  }, [opened, allowed.map((item) => item.name).join('\u0000')]) // eslint-disable-line react-hooks/exhaustive-deps
 
   const submit = async () => {
-    if (submittingRef.current || title.trim() === '' || kind === '') return
+    if (submittingRef.current || title.trim() === '' || kind === '' || noOpenStage) return
     submittingRef.current = true
     setBusy(true)
     setError(null)
@@ -148,89 +123,162 @@ export function CreateTaskSheet({
         kind,
         title: title.trim(),
         description_md: description,
+        priority: Number.parseInt(priority, 10) || DEFAULT_PRIORITY,
       })
       onCreated()
-    } catch (err) {
-      setError(toSubmitError(err))
+    } catch (cause) {
+      setError(toFormError(cause))
+      if (cause instanceof ApiError && cause.code === 'no_open_stage') setNoOpenStageRaced(true)
     } finally {
       submittingRef.current = false
       setBusy(false)
     }
   }
 
-  return (
-    <DetailSheet
-      opened={opened}
-      title="新建任务"
-      onClose={busy ? () => undefined : onClose}
-      footer={
-        <div className="bp-sheet-actions">
-          <Button variant="default" size="md" disabled={busy} onClick={onClose}>
-            取消
-          </Button>
-          <Button size="md" loading={busy} disabled={title.trim() === '' || noKindList} onClick={submit}>
-            创建
-          </Button>
-        </div>
+  /**
+   * 失败按**码**落文案（`api/client` 已从 body 取 code），不解析服务端中文 message：
+   * 后端改文案不会让这几条退化成「创建失败」。
+   */
+  function toFormError(cause: unknown): FormError {
+    const code = cause instanceof ApiError ? cause.code : ''
+    const detail = cause instanceof Error ? cause.message : String(cause)
+    if (code === 'kind_not_in_stage') {
+      const kindText = kinds.find((item) => item.name === kind)?.label ?? kind
+      const stageText = openStage ? openStage.label : '当前阶段'
+      // 本机这份白名单里还有这个类型（配置在别处刚改过）：不列「可选」，否则会写出
+      // 「「方案」不在白名单里，可选：方案 / 拆解」这种自相矛盾的句子；直接请人重新读取。
+      const stale = allowed.some((item) => item.name === kind)
+      return {
+        title: '这个类型不在当前阶段的白名单里',
+        text: stale
+          ? '「' + kindText + '」不在进行中的阶段「' + stageText + '」的白名单里：配置在别处刚改过，重新读取类型后再选。（409 kind_not_in_stage）'
+          : '「' + kindText + '」不在进行中的阶段「' + stageText + '」的白名单里，可选：' + (allowedLabel || '无') + '。（409 kind_not_in_stage）',
+        action: 'reload',
       }
+    }
+    if (code === 'platform_kind') {
+      return {
+        title: '平台任务不能手工创建',
+        text: '编排 / 结算任务只能由平台创建：换一个业务类型再提交。（400 platform_kind）',
+      }
+    }
+    if (code === 'no_open_stage') {
+      return {
+        title: '没有进行中的阶段',
+        text: '别的窗口刚推进或关闭了这个项目：新建任务必须挂在一个进行中的阶段上。（409 no_open_stage）',
+      }
+    }
+    return {
+      title: '创建失败',
+      text: '任务没有提交成功，上一步填写的内容还在，可以直接重试。' + (detail === '' ? '' : '（' + detail + '）'),
+    }
+  }
+
+  const formReady = whitelistKnown && !noOpenStage && options.length > 0
+  const canSubmit = formReady && title.trim() !== '' && kind !== '' && !busy
+
+  const titleNode = (
+    <span className="bp-create__head">
+      <span className="bp-create__title">新建任务</span>
+      <span className="bp-create__belong" data-ui="create-task-belong">
+        {'归属：' + (openStage ? stageTitle(openStage) + '（进行中）' : '没有进行中的阶段')}
+      </span>
+    </span>
+  )
+
+  const footer = (
+    <div className="bp-sheet-actions">
+      <Button variant="default" size="md" disabled={busy} onClick={onClose}>
+        取消
+      </Button>
+      <Button size="md" loading={busy} disabled={!canSubmit} onClick={submit}>
+        创建
+      </Button>
+    </div>
+  )
+
+  return (
+    <ContentModal
+      opened={opened}
+      size="form"
+      title={titleNode}
+      onClose={busy ? () => undefined : onClose}
+      closeLabel="关闭新建任务"
+      footer={footer}
     >
-      <div className="bp-form">
-        {kindMissing ? (
-          // 类型清单不可达（GET /v1/flow 失败）：保留已有卡片、不白屏，只把「创建」拦下来
-          <Alert
-            tone="warning"
-            title="无法获取类型清单"
-            actionLabel="重试"
-            onAction={onReloadFlow}
-            actionLoading={flowLoading}
-          >
-            类型来自流程配置（GET /v1/flow），当前取不到，暂时不能新建任务；已有任务不受影响。
-          </Alert>
-        ) : null}
-        <SelectField
-          id="bp-create-kind"
-          label="类型"
-          data={kindOptions}
-          value={kind}
-          disabled={noKindList}
-          placeholder={flowLoading ? '正在获取类型…' : '暂无可用类型'}
-          onChange={(value) => setKind(value ?? '')}
+      {noOpenStage ? (
+        <EmptyState
+          className="bp-create__empty"
+          title="没有进行中的阶段"
+          description="新建任务必须挂在一个进行中的阶段上。项目已经走完全部阶段：关闭项目，或回退到某一段再继续。"
+          actionLabel="关闭项目"
+          onAction={onCloseProject}
         />
-        <TextField
-          id="bp-create-title"
-          label="标题"
-          required
-          autoFocus
-          value={title}
-          onChange={setTitle}
-          placeholder="一句话说明要做什么"
-        />
-        <TextArea
-          id="bp-create-description"
-          label="任务描述（markdown，可选）"
-          minRows={6}
-          value={description}
-          onChange={setDescription}
-        />
-        {error === null ? null : (
-          <ErrorBar
-            title={error.title}
-            message={error.message}
-            detail={error.detail}
-            retryLabel="重新提交"
-            // 409 时重试必然再撞同一堵墙：不给重试，只留「关闭」（方案 §9.1「动作: 关闭」）
-            onRetry={error.action === 'retry' ? submit : undefined}
-            retrying={busy}
-            extraActions={
-              error.action === 'close' ? (
-                <Button variant="default" size="sm" onClick={onClose}>
-                  关闭
-                </Button>
-              ) : undefined
+      ) : (
+        <div className="bp-form">
+          {error === null ? null : (
+            <Alert
+              tone="danger"
+              title={error.title}
+              actionLabel={error.action === 'reload' ? '重新读取类型' : undefined}
+              onAction={error.action === 'reload' ? onReload : undefined}
+              actionLoading={error.action === 'reload' ? whitelistLoading : undefined}
+            >
+              {error.text}
+            </Alert>
+          )}
+          {flowError !== '' || stagesError !== '' ? (
+            <Alert tone="warning" title="类型白名单没读到" actionLabel="重试" onAction={onReload} actionLoading={whitelistLoading}>
+              {'类型来自流程配置与当前阶段（GET /v1/flow + GET /v1/stages），当前取不到，暂时不能新建任务；已有任务不受影响。'}
+            </Alert>
+          ) : null}
+          {whitelistLoading ? (
+            <p className="bp-create__hint" data-ui="create-task-whitelist-loading">
+              {(openStage ? stageTitle(openStage) + ' · ' : '') + '白名单读取中'}
+            </p>
+          ) : null}
+          <SelectField
+            id="bp-create-kind"
+            label="任务类型"
+            data={options}
+            value={kind === '' ? null : kind}
+            disabled={!formReady}
+            placeholder={whitelistLoading ? '正在读取这一段的类型白名单' : '这一段没有可建的任务类型'}
+            description={
+              openStage === null || whitelistLoading
+                ? undefined
+                : '只列当前进行中阶段「' + openStage.label + '」白名单里的任务类型：' + (allowedLabel || '无（检查 flow 配置）') + '。'
             }
+            onChange={(value) => setKind(value ?? '')}
           />
-        )}
-      </div>
-    </DetailSheet>
+          <TextField
+            id="bp-create-title"
+            label="标题"
+            required
+            autoFocus
+            value={title}
+            onChange={setTitle}
+            placeholder="一句话说明要做什么"
+          />
+          <div className="bp-create__row">
+            <TextField id="bp-create-priority" label="优先级" value={priority} onChange={setPriority} mono />
+            <TextField
+              id="bp-create-stage"
+              label="归属阶段"
+              value={openStage ? stageTitle(openStage) + '（进行中）' : '—'}
+              onChange={() => undefined}
+              disabled
+            />
+          </div>
+          <TextArea
+            id="bp-create-description"
+            label="任务说明（markdown，可选）"
+            minRows={5}
+            value={description}
+            onChange={setDescription}
+          />
+        </div>
+      )}
+    </ContentModal>
   )
 }
