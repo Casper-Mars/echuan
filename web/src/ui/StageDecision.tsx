@@ -15,7 +15,6 @@ export interface StageDecisionProps {
   actions: StageActions
   onAdvance: () => void
   onRollback: () => void
-  onSettle: () => void
   /** 原因后面的出口链接：去结算（同页滚动到结算区，不发请求） */
   onGoSettle?: () => void
   /** 原因后面的出口链接：去处理未完成业务任务 */
@@ -23,7 +22,7 @@ export interface StageDecisionProps {
   className?: string
 }
 
-export function StageDecision({ stage, actions, onAdvance, onRollback, onSettle, onGoSettle, onGoTasks, className }: StageDecisionProps) {
+export function StageDecision({ stage, actions, onAdvance, onRollback, onGoSettle, onGoTasks, className }: StageDecisionProps) {
   const status = stage.status
   const rolledBack = actions.display === 'rolled-back'
   const hint =
@@ -112,17 +111,8 @@ export function StageDecision({ stage, actions, onAdvance, onRollback, onSettle,
             回退
           </Button>
         )}
-        {status === 'open' && !actions.settled ? (
-          <Button
-            variant="ghost"
-            disabled={!actions.canSettle}
-            title={actions.canSettle ? undefined : actions.reason}
-            aria-describedby={actions.canSettle ? undefined : 'decision-reason'}
-            onClick={onSettle}
-          >
-            {actions.settling ? '结算进行中' : '结算'}
-          </Button>
-        ) : null}
+        {/* 决定区只有「推进 / 回退」两个决定：结算入口在结算区（空态主按钮 / 标题行「重新结算」），
+            未结算时这条原因行里给「去结算」文字（M3，按 dark ref 对齐）。 */}
       </div>
       {note}
       <p className="ui-stage-decision__status">{'阶段状态：' + stageStatusLabel(stage) + ' · ' + stageTitle(stage)}</p>

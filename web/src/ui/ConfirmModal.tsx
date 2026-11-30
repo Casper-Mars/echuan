@@ -67,6 +67,9 @@ export function ConfirmModal({
       closeButtonProps={{ 'aria-label': cancelLabel }}
       overlayProps={{ backgroundOpacity: 0.6, blur: 2 }}
       zIndex={zIndex.dialog}
+      // 移动端底部 sheet 的抓手：inner/content 各给一个稳定类名（不依赖 Mantine 内部类名，
+      // 库升级改了 mantine-Modal-* 也不会把这个布局带塌）。桌面形态完全不变。
+      classNames={{ inner: 'ui-confirm-modal__inner', content: 'ui-confirm-modal__content' }}
       styles={{
         content: cssProps({
           '--modal-border-radius': cssVar('radius-16'),

@@ -190,6 +190,7 @@ export function AdvanceConfirm({
 
   return (
     <ConfirmModal
+      className="bp-sheet-modal"
       opened={opened}
       title={title}
       size="sm"

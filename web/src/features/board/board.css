@@ -390,3 +390,40 @@
   font-size: var(--text-small-size);
 }
 
+
+/* ===== 弹层的移动端形态：底部 sheet（design/screens/advance-confirm.md / rollback-dialog.md 断点） =====
+/* ≥768 保持居中浮层（ConfirmModal 的默认几何）；<768 贴底、圆角只在上、最大 88vh、按钮整宽 44 高。 */
+@media (max-width: 47.99em) {
+  .bp-sheet-modal .ui-confirm-modal__inner {
+    align-items: flex-end;
+    padding: 0;
+  }
+
+  .bp-sheet-modal .ui-confirm-modal__content {
+    /* Mantine 给 content 的是 flex: 0 0 <modal-size>：只写 inline-size 会被 flex-basis 压住，
+     * 贴底的条就变成「居中偏窄的一块」（实测 size="sm" 时 356 ≠ 390）。改 flex: 1 1 auto
+     * 让宽度真正由 100% 决定。 */
+    flex: 1 1 auto;
+    inline-size: 100%;
+    max-inline-size: 100%;
+    max-block-size: 88vh;
+    margin: 0;
+    border-start-start-radius: var(--radius-16);
+    border-start-end-radius: var(--radius-16);
+    border-end-start-radius: 0;
+    border-end-end-radius: 0;
+  }
+
+  /* 主按钮在上、取消在下：DOM 顺序是「取消 → 主按钮」，column-reverse 让主按钮占据上方整宽 */
+  .bp-sheet-modal .ui-confirm-modal__actions {
+    flex-direction: column-reverse;
+    align-items: stretch;
+    gap: var(--space-2);
+  }
+
+  .bp-sheet-modal .ui-confirm-modal__actions .ui-button {
+    inline-size: 100%;
+    min-block-size: var(--ui-control-height-touch);
+  }
+}
+

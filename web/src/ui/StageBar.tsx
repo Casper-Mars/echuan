@@ -81,8 +81,9 @@ export function StageBar({ stages, loading = false, error = '', onRetry, onOpenS
 
   return (
     <div className={cx('ui-stage-bar', className)} data-ui="stage-bar" data-state={loading ? 'loading' : 'default'}>
+      {/* loading 首帧阶段数还是 0：「第 0 / 0 段」是假信息，改成一句加载提示（M7） */}
       <p className="ui-stage-bar__indicator" data-ui="stage-indicator">
-        第 {index} / {list.length || 3} 段 · {open ? open.label : '没有进行中的阶段'}
+        {loading ? '阶段加载中…' : `第 ${index} / ${list.length} 段 · ${open ? open.label : '没有进行中的阶段'}`}
       </p>
       <div className="ui-stage-bar__row">
         <div

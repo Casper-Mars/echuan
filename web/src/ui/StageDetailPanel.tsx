@@ -182,7 +182,6 @@ export function StageDetailPanel({
           actions={actions}
           onAdvance={onAdvance}
           onRollback={onRollback}
-          onSettle={onSettle}
           onGoSettle={onGoSettle}
           onGoTasks={onGoTasks}
         />

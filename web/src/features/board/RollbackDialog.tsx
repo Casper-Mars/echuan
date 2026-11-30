@@ -124,6 +124,7 @@ export function RollbackDialog({ opened, stages, fromStage, identity, onClose, o
 
   return (
     <ConfirmModal
+      className="bp-sheet-modal"
       opened={opened}
       title="回退到哪个阶段？"
       size="md"
