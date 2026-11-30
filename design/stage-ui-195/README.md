@@ -34,7 +34,7 @@
 | `mock/shoot.sh` | 截图脚本（三视口 × 状态矩阵 × light/dark），产出 `refs/` 并同步 `shots/` |
 | `refs/` | 252 张截图 = 7 屏 × 42 个状态 × 3 视口 × 2 主题（`<screen>__<viewport>__<theme>__<state>.png`）。**验收基准 = `__dark__`**（沿用既有 design 的暗色默认）；`__light__` 为对照，两套都在，`check.mjs` 按亮色命名逐张校验存在性 |
 | `shots/` | 与 `refs/` 逐字节相同的副本（本卡交付口径要求 `shots/`，命名完全一致） |
-| `handoff.md` | 交接单 v2：design_ref、屏/状态清单（42 态）、文件落点、验收口径、G 清单裁决、缺口与风险 |
+| `handoff.md` | 交接单 v2：design_ref（`408e0f8`）、屏/状态清单（42 态）、文件落点、验收口径、G 清单裁决、缺口与风险 |
 | `handoff.md` | 交接单：design_ref、屏/状态清单、文件落点、验收口径、缺口 |
 
 ## 复现命令

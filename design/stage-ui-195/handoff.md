@@ -7,7 +7,7 @@ v2 = 按 CTO 裁决（G1–G13）与返工 6 条更新：修正「同一屏两�
 
 - 项目：驿传 Echuan · 阶段交互（技术方案 `tech-spec-195-flow-stage-v7.md`，已按 §6.1/§6.3/§7.4/§8.2/§8.5 的更新对齐）
 - 设计包：`/workspace/design-195/`（= 待入 repo 的 `design/` 增量）
-- **design_ref：待回填**（见 §2）
+- **design_ref：`408e0f8`**（分支 `design/195-stage-ui`；物料入库 `628a405` + 口径修正 `408e0f8`，两 commit 的 `refs/` 逐字节相同）
 - 涉及屏：`stage-bar`、`stage-panel`、`rollback-dialog`、`advance-confirm`、`tasks`、`task-detail`、`create-task`
 - 必须覆盖的状态（**42 个**，清单见 §4）：
   - `stage-bar`：default / settling / settled-open / settled-clear / last-done / rolled-back / loading / error
@@ -25,10 +25,11 @@ v2 = 按 CTO 裁决（G1–G13）与返工 6 条更新：修正「同一屏两�
 
 ## 2. design_ref 与凭据
 
-1. **本卡产出时没有 commit 可给**：物料在 `/workspace/design-195/`，不在 `/workspace/repo` 的 git 工作树内，而本卡硬规矩是不动 repo。
-2. 入 repo 时（§5）合并产生的 commit sha 即 `design_ref`，回填本节与 `README.md`。
-3. commit 之前，完整性凭据是 `MANIFEST.sha256`（`node manifest.mjs` 生成，覆盖 tokens/components/flows/screens/mock/user docs/refs 全部文件的内容哈希）。它是内容哈希，**不是** design_ref（无法被 `git cat-file` 解析）。
-4. dev 卡在拿到 commit sha 前不得开工（`ui-handoff` 规则）。
+1. **design_ref = `408e0f8`**（分支 `design/195-stage-ui`，2026-11-29 入库）。物料路径：`design/stage-ui-195/`。
+2. 该分支两个 commit：`628a405` 物料入库（301 文件，含 `refs/` 252 张）、`408e0f8` 口径修正（只改文档，`refs/` 逐字节未变）。取图与取口径都以 `408e0f8` 为准。
+3. `MANIFEST.sha256`（269 项，`node manifest.mjs` 生成）是内容完整性凭据，用于核对「dev 手里的图与设计手里的图是同一批」；它是内容哈希，**不是** design_ref（无法被 `git cat-file` 解析）。
+4. `shots/` 未入库（与 `refs/` 逐字节相同，可由 `mock/build-mocks.mjs` + `mock/shoot.sh` 重生成）。
+5. dev 卡在拿到 commit sha 前不得开工（`ui-handoff` 规则）；本包的 sha 已就位。
 
 ## 3. 屏清单与文件落点
 
