@@ -168,12 +168,19 @@ paths:
 
         The response carries `kind` (name), `kind_id`, `kind_label` and
         `material_kind`.
+
+        A card belongs to the project's open stage (§7.2): the platform assigns
+        `project_stage_id`, and a kind outside that stage's whitelist is a 409
+        `kind_not_in_stage` whose message lists the accepted kinds. Creating a
+        platform task type by hand (orchestrate / settle) is a 400 `platform_kind`;
+        a project without an open stage (its stages are all done) is a 409
+        `no_open_stage`.
       tags: [tasks]
       responses:
         '201': { description: created }
-        '400': { description: invalid argument }
+        '400': { description: 'invalid argument / platform_kind' }
         '404': { description: project not found }
-        '409': { description: project closed or duplicate active doc task }
+        '409': { description: 'project closed / kind_not_in_stage / no_open_stage / duplicate task id' }
     get:
       operationId: listOrGetTask
       summary: List tasks or fetch one by id
@@ -182,8 +189,16 @@ paths:
         `kind_label` and `material_kind`. A card whose stage the configuration no
         longer has answers `kind` = `kind_label` = `kind(<id>)` and an empty
         `material_kind` instead of failing. The `kind` filter accepts the same
-        spellings as creation (name, label or numeric id).
+        spellings as creation (name, label or numeric id). `stage_id` restricts the
+        answer to one stage (`ps_...`): the stage panel asks for its own cards
+        instead of pulling the whole project and grouping client-side.
       tags: [tasks]
+      parameters:
+        - name: stage_id
+          in: query
+          required: false
+          description: the stage business id (ps_...); answers only the cards of that stage
+          schema: { type: string }
       responses:
         '200': { description: task or page }
         '400': { description: invalid kind or status }
@@ -377,6 +392,68 @@ paths:
         '200': { description: one stage, or the project's stages in ordinal order }
         '400': { description: id or project_id is required }
         '404': { description: unknown stage id (not_found) }
+  /v1/stages/settle:
+    post:
+      operationId: settleStage
+      summary: Dispatch (or re-dispatch) the settlement card of a stage
+      description: |
+        Tech design flow-stage-refactor-195 §7.4. Body `{stage_id, actor}`.
+
+        The settlement is a card the orchestration agent delivers; its result is
+        written into the stage row (`handoff_md`, `issues`, `settled_at`), not into
+        an approval. 201 answers a new card, 200 answers the card that is already
+        running (idempotent re-dispatch, `reused: true`).
+
+        Errors: 400 `invalid_argument` (missing `stage_id` / `actor`), 404
+        `not_found` (unknown stage), 409 `stage_not_open`, 409 `project_closed`, 409
+        `stage_has_open_cards` (unfinished business cards are listed in `message`).
+      tags: [stages]
+      responses:
+        '200': { description: 'reused: the settlement card already running' }
+        '201': { description: 'created: a new settlement card' }
+        '400': { description: invalid_argument }
+        '404': { description: not_found }
+        '409': { description: 'stage_not_open / project_closed / stage_has_open_cards' }
+  /v1/stages/advance:
+    post:
+      operationId: advanceStage
+      summary: Complete the open stage and open the next one
+      description: |
+        Tech design flow-stage-refactor-195 §7.5. Body `{stage_id, actor}`.
+
+        The stage must be open and settled (`settled_at` non-empty, 409
+        `settle_required`) and free of unfinished business cards (409
+        `stage_has_open_cards`; platform cards never block, §7.8). The next stage
+        opens with its orchestration card in the same transaction; on the last stage
+        `next_stage` is null and the project stays open without an open stage (§7.10).
+
+        Concurrent or repeated calls: exactly one succeeds, the others answer 409
+        `stage_not_open`.
+      tags: [stages]
+      responses:
+        '200': { description: 'the completed stage, the opened stage (or null) and the created card' }
+        '400': { description: invalid_argument }
+        '404': { description: not_found }
+        '409': { description: 'stage_not_open / settle_required / stage_has_open_cards' }
+  /v1/stages/rollback:
+    post:
+      operationId: rollbackStage
+      summary: Re-open a done stage and suspend every downstream stage
+      description: |
+        Tech design flow-stage-refactor-195 §7.6. Body
+        `{target_stage_id, actor, reason}`.
+
+        The target must be `done` (409 `stage_not_done`). Every downstream stage that
+        had moved goes back to `pending` — their historical cards are left untouched —
+        and the target opens with a rollback orchestration card that carries the
+        reason and the issues attributed to it. Rollback does not require a
+        settlement.
+      tags: [stages]
+      responses:
+        '200': { description: 'the re-opened stage, the suspended stages and the created card' }
+        '400': { description: invalid_argument }
+        '404': { description: not_found }
+        '409': { description: stage_not_done }
   /v1/inbox:
     get:
       operationId: listInbox

@@ -16,16 +16,32 @@ import (
 // container: name, product, background context and open/closed — plus the stage
 // rows it materialises on creation (§7.1).
 type ProjectService struct {
-	st   *storedb.Store
-	now  func() time.Time
-	flow platform.FlowConfig
+	st          *storedb.Store
+	now         func() time.Time
+	flow        platform.FlowConfig
+	maxAttempts int
 }
 
 // NewProjectService returns a service with the real clock and the built-in
 // default flow: a project created by an unwired service still gets the built-in
 // three-stage sequence.
 func NewProjectService(st *storedb.Store) *ProjectService {
-	return &ProjectService{st: st, now: time.Now, flow: platform.DefaultFlowProfile()}
+	return &ProjectService{
+		st:          st,
+		now:         time.Now,
+		flow:        platform.DefaultFlowProfile(),
+		maxAttempts: defaultMaxAttempts,
+	}
+}
+
+// WithMaxAttempts sets the attempt budget of the orchestration card a new project
+// opens with. Non-positive values are ignored: platform.Config.normalize rejects
+// them before the wiring runs, so a zero here can only be a caller bug.
+func (s *ProjectService) WithMaxAttempts(n int) *ProjectService {
+	if n > 0 {
+		s.maxAttempts = n
+	}
+	return s
 }
 
 // WithFlow installs the flow snapshot a new project's stage rows come from. It is
@@ -70,6 +86,22 @@ func (s *ProjectService) CreateProject(ctx context.Context, req CreateProjectReq
 	if err != nil {
 		return storev3.Project{}, Translate(err)
 	}
+	// The first stage opens with its orchestration card (§7.3): the stage row and
+	// the card are created in the project transaction, so "stage 1 is open" and
+	// "stage 1 has the card that arranges its work" is one fact.
+	var openCard *storev3.PlatformCard
+	if len(stages) > 0 {
+		card, err := orchestrateCard(s.flow, s.now(), s.maxAttempts, orchestrateRequest{
+			stageLabel: stages[0].Label,
+			ordinal:    1,
+			total:      len(stages),
+			kinds:      stages[0].KindIDs,
+		})
+		if err != nil {
+			return storev3.Project{}, err
+		}
+		openCard = &card
+	}
 	project, err := storev3.CreateProject(ctx, s.st, storev3.CreateProjectInput{
 		ProductID: req.ProductID,
 		Name:      req.Name,
@@ -77,6 +109,7 @@ func (s *ProjectService) CreateProject(ctx context.Context, req CreateProjectReq
 		Actor:     req.Actor,
 		Now:       now,
 		Stages:    stages,
+		OpenCard:  openCard,
 	})
 	return project, Translate(err)
 }

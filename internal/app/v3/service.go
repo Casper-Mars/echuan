@@ -29,6 +29,9 @@ type Service struct {
 	flow        platform.FlowConfig
 	logger      *slog.Logger
 	maxAttempts int
+	// materialBody reads a delivered material body. The settlement path parses
+	// that body as JSON (§7.4); the API layer wires the material service into it.
+	materialBody MaterialBodyFunc
 }
 
 // New returns a service with the real clock, a 60s default lease, the built-in
@@ -92,6 +95,16 @@ func (s *Service) attemptLimit(requested int) int {
 	return defaultMaxAttempts
 }
 
+// WithMaterialBody installs the reader the settlement path uses to parse a
+// delivered body. A nil reader is ignored: a service without one still serves
+// every other use case, and the settlement path answers 500 rather than guessing.
+func (s *Service) WithMaterialBody(read MaterialBodyFunc) *Service {
+	if read != nil {
+		s.materialBody = read
+	}
+	return s
+}
+
 // WithClock replaces the clock (tests).
 func (s *Service) WithClock(now func() time.Time) *Service {
 	s.now = now
@@ -139,13 +152,22 @@ func (s *Service) CreateTask(ctx context.Context, req CreateTaskRequest) (storev
 	if !req.Kind.Valid() {
 		return storev3.Task{}, invalid("kind: invalid value %d", req.Kind)
 	}
+	// The platform owns the two platform types (§4.3): a hand-created orchestrate
+	// or settle card would fake a stage transition the state machine never made.
+	if enum.IsPlatformKind(req.Kind) {
+		return storev3.Task{}, invalidCode("platform_kind",
+			"kind %s 是平台任务类型（编排 / 结算），由平台在阶段转移时创建，不能手工创建",
+			kindLabel(s.flow, req.Kind))
+	}
 	for _, dep := range req.DependsOn {
 		if strings.TrimSpace(dep) == "" {
 			return storev3.Task{}, invalid("depends_on contains an empty task id")
 		}
 	}
 
-	task, err := storev3.CreateTask(ctx, s.st, storev3.CreateTaskInput{
+	// A business card belongs to the project's open stage (§7.2): the store
+	// resolves the stage and checks the whitelist in the insert transaction.
+	task, err := storev3.CreateBusinessTask(ctx, s.st, storev3.CreateTaskInput{
 		ProjectID:     req.ProjectID,
 		TaskID:        req.TaskID,
 		ParentTaskID:  req.ParentTaskID,
@@ -158,6 +180,12 @@ func (s *Service) CreateTask(ctx context.Context, req CreateTaskRequest) (storev
 		DependsOn:     req.DependsOn,
 		Now:           s.nowString(),
 	})
+	var kindErr *storev3.KindNotInStageError
+	if errors.As(err, &kindErr) {
+		return storev3.Task{}, conflictCode("kind_not_in_stage",
+			"kind %s 不在阶段「%s」的白名单里；本阶段可用：%s",
+			kindLabel(s.flow, kindErr.Kind), kindErr.StageLabel, whitelistText(s.flow, kindErr.Available))
+	}
 	return task, Translate(err)
 }
 
@@ -270,9 +298,20 @@ func (s *Service) Renew(ctx context.Context, taskID, leaseID string) (string, er
 }
 
 // Report writes the output attachment and moves the task to in_review.
+//
+// A settlement card is the one exception (§7.4 / §7.7): its delivery is parsed and
+// written into the stage row, and the card goes straight to done — a settlement is
+// never reviewed, so it never enters in_review.
 func (s *Service) Report(ctx context.Context, taskID, leaseID, materialID string) (storev3.Task, error) {
 	if strings.TrimSpace(taskID) == "" || strings.TrimSpace(leaseID) == "" || strings.TrimSpace(materialID) == "" {
 		return storev3.Task{}, invalid("task_id, lease_id and material_id are required")
+	}
+	task, err := storev3.GetTask(ctx, s.st.Read(), taskID)
+	if err != nil {
+		return storev3.Task{}, Translate(err)
+	}
+	if task.Kind == enum.Settle {
+		return s.reportSettle(ctx, task, strings.TrimSpace(leaseID), strings.TrimSpace(materialID))
 	}
 	material, err := storev3.GetMaterial(ctx, s.st.Read(), materialID)
 	if err != nil {

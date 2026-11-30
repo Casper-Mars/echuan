@@ -27,12 +27,19 @@ func TestCreateProjectWritesOnlyProject(t *testing.T) {
 		t.Errorf("project = %+v", project)
 	}
 
-	var tasks int
-	if err := st.Read().QueryRowContext(context.Background(), `SELECT COUNT(*) FROM tasks`).Scan(&tasks); err != nil {
+	// The first stage opens with its orchestration card (§7.1 step 3): one platform
+	// card, no business work.
+	var tasks, business int
+	if err := st.Read().QueryRowContext(context.Background(), `
+		SELECT COUNT(*), COUNT(CASE WHEN kind NOT IN (?, ?) THEN 1 END) FROM tasks`,
+		int(enum.Orchestrate), int(enum.Settle)).Scan(&tasks, &business); err != nil {
 		t.Fatalf("count tasks: %v", err)
 	}
-	if tasks != 0 {
-		t.Errorf("tasks = %d, want 0 (project creation must not create work)", tasks)
+	if tasks != 1 {
+		t.Errorf("tasks = %d, want 1 (the orchestration card)", tasks)
+	}
+	if business != 0 {
+		t.Errorf("business tasks = %d, want 0 (project creation must not create work)", business)
 	}
 
 	if _, err := projects.CreateProject(context.Background(), CreateProjectRequest{ProductID: "APP"}); StatusOf(err) != 400 {
@@ -95,7 +102,8 @@ func TestCloseProjectRequiresNoActiveTasks(t *testing.T) {
 func TestCloseAfterAllTasksDone(t *testing.T) {
 	now := testClock
 	tasks, st := newTestService(t, &now)
-	projects := NewProjectService(st).WithClock(func() time.Time { return now })
+	tasks = tasks.WithFlow(testFlow(t))
+	projects := NewProjectService(st).WithFlow(testFlow(t)).WithClock(func() time.Time { return now })
 	seedProductOnly(t, st, "APP")
 	project, _ := projects.CreateProject(context.Background(), CreateProjectRequest{ProductID: "APP", Name: "完成"})
 	createReadyTask(t, tasks, project.ProjectID, "t_dev", enum.Dev)
@@ -123,7 +131,8 @@ func TestCloseAfterAllTasksDone(t *testing.T) {
 func TestReopenAllowsNewTasks(t *testing.T) {
 	now := testClock
 	tasks, st := newTestService(t, &now)
-	projects := NewProjectService(st).WithClock(func() time.Time { return now })
+	tasks = tasks.WithFlow(testFlow(t))
+	projects := NewProjectService(st).WithFlow(testFlow(t)).WithClock(func() time.Time { return now })
 	seedProductOnly(t, st, "APP")
 	project, _ := projects.CreateProject(context.Background(), CreateProjectRequest{ProductID: "APP", Name: "重开"})
 

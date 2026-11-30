@@ -43,12 +43,21 @@ func countRows(t *testing.T, a *apiServer, query string, args ...any) int {
 // project materialises one row per configured stage, ordinal 1..N, exactly one of
 // them open — and it creates no task.
 func TestStagesOfNewProject(t *testing.T) {
-	a := newAPIServer(t)
+	// The built-in default flow: this test pins the stage sequence a project
+	// materialises from the shipped configuration.
+	a := newAPIServerWithConfig(t, platform.DefaultConfig())
 	projectID := createProject(t, a, "APP", "登录改造")
 
-	// The project is a container: its stages exist, its cards do not.
-	if got := countRows(t, a, `SELECT COUNT(*) FROM tasks`); got != 0 {
-		t.Errorf("tasks after creating a project = %d, want 0", got)
+	// The project is a container plus its opening card: stage 1 opens and carries
+	// exactly one orchestration card (§7.1 step 3), no business card exists.
+	if got := countRows(t, a, `SELECT COUNT(*) FROM tasks`); got != 1 {
+		t.Errorf("tasks after creating a project = %d, want 1 (the orchestration card)", got)
+	}
+	if got := countRows(t, a,
+		`SELECT COUNT(*) FROM tasks t JOIN project_stages ps ON ps.id = t.project_stage_id
+		  WHERE t.kind = ? AND t.status = ? AND ps.ordinal = 1`,
+		int(enum.Orchestrate), int(enum.Ready)); got != 1 {
+		t.Errorf("orchestration cards of stage 1 = %d, want 1 (kind 5, ready)", got)
 	}
 
 	resp, payload := a.do(t, http.MethodGet, "/v1/stages?project_id="+projectID, nil)
@@ -237,30 +246,45 @@ func TestTaskDTOStageFields(t *testing.T) {
 	a := newAPIServer(t)
 	projectID := createProject(t, a, "APP", "任务阶段字段")
 
-	// A card created over the API carries no stage yet (§7.2 assigns it): the
-	// fields exist and are null instead of being absent.
+	// A card created over the API belongs to the project's open stage (§7.2): the
+	// three fields answer the stage triple, and the id is the value
+	// GET /v1/stages?id= takes.
 	resp, payload := a.do(t, http.MethodPost, "/v1/tasks", map[string]any{
 		"project_id": projectID, "kind": "requirement", "title": "需求",
 	})
 	if resp.StatusCode != http.StatusCreated {
 		t.Fatalf("create task = %d (%s)", resp.StatusCode, payload)
 	}
-	raw := decodeBody[map[string]any](t, payload)
+	created := decodeBody[v3TaskResponse](t, payload)
+
+	_, payload = a.do(t, http.MethodGet, "/v1/stages?project_id="+projectID, nil)
+	list := decodeBody[v3StageListResponse](t, payload)
+	openStage := list.Items[0]
+	if created.ProjectStageID == nil || *created.ProjectStageID != openStage.StageID {
+		t.Errorf("project_stage_id = %v, want the open stage %s", created.ProjectStageID, openStage.StageID)
+	}
+	if created.StageKey == nil || *created.StageKey != openStage.Key {
+		t.Errorf("stage_key = %v, want %s", created.StageKey, openStage.Key)
+	}
+	if created.StageLabel == nil || *created.StageLabel != openStage.Label {
+		t.Errorf("stage_label = %v, want %s", created.StageLabel, openStage.Label)
+	}
+	// The keys are always present — the DTO never drops them — and the values are
+	// never null for a card the API created: every business card has a stage now.
+	taskResp, taskPayload := a.do(t, http.MethodGet, "/v1/tasks?id="+created.TaskID, nil)
+	if taskResp.StatusCode != http.StatusOK {
+		t.Fatalf("get created task = %d (%s)", taskResp.StatusCode, taskPayload)
+	}
+	raw := decodeBody[map[string]any](t, taskPayload)
 	for _, key := range []string{"project_stage_id", "stage_key", "stage_label"} {
 		value, ok := raw[key]
 		if !ok {
 			t.Fatalf("task body has no %q: %v", key, raw)
 		}
-		if value != nil {
-			t.Errorf("%s = %v, want null", key, value)
+		if value == nil {
+			t.Errorf("%s = null, want the stage snapshot", key)
 		}
 	}
-
-	// A card that belongs to the open stage answers the stage triple, and the id
-	// is the value GET /v1/stages?id= takes.
-	_, payload = a.do(t, http.MethodGet, "/v1/stages?project_id="+projectID, nil)
-	list := decodeBody[v3StageListResponse](t, payload)
-	openStage := list.Items[0]
 
 	ctx := context.Background()
 	var projectPK int64
@@ -291,10 +315,11 @@ func TestTaskDTOStageFields(t *testing.T) {
 		t.Errorf("stage_label = %v, want %s", task.StageLabel, openStage.Label)
 	}
 
-	// The stage DTO's own counters see that card: one open business card.
+	// The stage DTO's own counters see both business cards: the one created over the
+	// API and the one seeded above. Platform cards never count (§7.8).
 	_, payload = a.do(t, http.MethodGet, "/v1/stages?id="+openStage.StageID, nil)
 	stage := decodeBody[v3StageResponse](t, payload)
-	if stage.OpenTasks != 1 {
-		t.Errorf("open_tasks = %d, want 1", stage.OpenTasks)
+	if stage.OpenTasks != 2 {
+		t.Errorf("open_tasks = %d, want 2", stage.OpenTasks)
 	}
 }

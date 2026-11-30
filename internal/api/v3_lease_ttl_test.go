@@ -4,8 +4,6 @@ import (
 	"net/http"
 	"testing"
 	"time"
-
-	"github.com/Casper-Mars/echuan/internal/platform"
 )
 
 // leaseTimeLayout is the wire format of every timestamp the V3 API emits
@@ -30,7 +28,7 @@ func TestLeaseTTLConfigReachesClaimAndWorkerDetail(t *testing.T) {
 		{name: "40s", ttl: 40 * time.Second},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			cfg := platform.DefaultConfig()
+			cfg := harnessConfig(t)
 			cfg.LeaseTTL = tc.ttl
 			a := newAPIServerWithConfig(t, cfg)
 

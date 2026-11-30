@@ -215,6 +215,10 @@ func ListTasks(ctx context.Context, q storedb.Querier, filter TaskFilter) ([]Tas
 		where = append(where, "t.status = ?")
 		args = append(args, *filter.Status)
 	}
+	if strings.TrimSpace(filter.StageID) != "" {
+		where = append(where, "ps.stage_id = ?")
+		args = append(args, strings.TrimSpace(filter.StageID))
+	}
 	args = append(args, filter.Limit)
 
 	return storedb.All[Task](ctx, q,
@@ -229,17 +233,24 @@ func ClaimTask(ctx context.Context, s *storedb.Store, in ClaimInput) (Task, erro
 	var out Task
 	err := s.Tx(ctx, func(tx *sql.Tx) error {
 		var pk int64
+		// Only an open stage is dispatched (§6.4 / §7.9): a card whose stage is
+		// still pending (a rollback pushed it back) or already done is not claimable.
+		// The LEFT JOIN keeps a card written before the stage layer (nullable
+		// project_stage_id, §4.5) dispatchable — the deployment clears those rows,
+		// and a NULL stage must not silently strand a card the operator can see.
 		err := tx.QueryRowContext(ctx, `
 			SELECT t.id
 			  FROM tasks t JOIN projects p ON p.id = t.project_id
+			  LEFT JOIN project_stages ps ON ps.id = t.project_stage_id
 			 WHERE t.kind = ? AND t.status = ? AND p.status = ?
+			   AND (t.project_stage_id IS NULL OR ps.status = ?)
 			   AND (t.not_before IS NULL OR t.not_before <= ?)
 			   AND NOT EXISTS (
 			         SELECT 1 FROM task_deps d JOIN tasks u ON u.id = d.depends_on_task_id
 			          WHERE d.task_id = t.id AND u.status <> ?)
 			 ORDER BY t.priority DESC, t.id ASC
 			 LIMIT 1`,
-			in.Kind, enum.Ready, enum.ProjectOpen, in.Now, enum.Done).Scan(&pk)
+			in.Kind, enum.Ready, enum.ProjectOpen, enum.StageOpen, in.Now, enum.Done).Scan(&pk)
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrNoWork
 		}
@@ -400,6 +411,12 @@ func DecideTask(ctx context.Context, s *storedb.Store, in DecideInput) (Task, er
 				return fmt.Errorf("%w: %s", ErrTaskNotFound, in.TaskID)
 			}
 			return fmt.Errorf("v3: decide task %s: %w", in.TaskID, err)
+		}
+		// A settlement card is not a review (§7.7): it is delivered as done, so a
+		// decide on it can only be a client mistake and answers 409
+		// settle_no_review rather than "not in review".
+		if kind == settleKind {
+			return fmt.Errorf("%w: %s", ErrSettleNoReview, in.TaskID)
 		}
 		if status != enum.InReview {
 			return fmt.Errorf("%w: task %s is %s", ErrInvalidTransition, in.TaskID, status)

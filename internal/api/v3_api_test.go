@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -35,9 +36,47 @@ type apiServer struct {
 	materials *app.MaterialService
 }
 
+// harnessFlowYAML is the flow the shared harness runs on: three stages, one kind
+// per stage, covering the kinds the suite creates through the API.
+//
+// The stage gate (whitelist, advance, rollback) has its own fixtures — the tests in
+// this file exercise claim / lease / worker / envelope behaviour, which must not
+// depend on *which* stage a kind happens to belong to. Running the whole suite on the
+// built-in default flow would turn every "create a dev card" fixture into a 409
+// kind_not_in_stage, a policy question that belongs to v3_gate_api_test.go.
+const harnessFlowYAML = `flow:
+  kinds:
+    - { id: 1, name: requirement, label: 需求, material: requirement }
+    - { id: 2, name: design, label: 方案, material: design }
+    - { id: 3, name: breakdown, label: 拆解, material: plan }
+    - { id: 4, name: dev, label: 开发, material: report }
+  stages:
+    - { id: 1, name: intake, label: 立项, kinds: [requirement, dev] }
+    - { id: 2, name: solution, label: 方案, kinds: [design] }
+    - { id: 3, name: delivery, label: 实施, kinds: [breakdown], closing: true }
+`
+
+// harnessConfig is platform.DefaultConfig with the harness flow installed. Tests
+// that need to vary one Config field (lease_ttl, max_attempts, ...) start here so
+// they inherit the harness stages instead of the narrow built-in whitelists.
+func harnessConfig(t *testing.T) platform.Config {
+	t.Helper()
+	cfg := platform.DefaultConfig()
+	path := filepath.Join(t.TempDir(), "echuan.yaml")
+	if err := os.WriteFile(path, []byte(harnessFlowYAML), 0o600); err != nil {
+		t.Fatalf("write harness config: %v", err)
+	}
+	loaded, err := platform.Load(path)
+	if err != nil {
+		t.Fatalf("platform.Load: %v", err)
+	}
+	cfg.Flow = loaded.Flow
+	return cfg
+}
+
 func newAPIServer(t *testing.T) *apiServer {
 	t.Helper()
-	return newAPIServerWithConfig(t, platform.DefaultConfig())
+	return newAPIServerWithConfig(t, harnessConfig(t))
 }
 
 // newAPIServerWithConfig builds the same router from an explicit
@@ -62,17 +101,23 @@ func newAPIServerWithConfig(t *testing.T, cfg platform.Config) *apiServer {
 	}
 	t.Cleanup(func() { _ = st.Close() })
 
-	projects := appv3.NewProjectService(st).WithFlow(cfg.Flow)
-	// The flow is wired the same way cmd/echuan wires it: one snapshot on the
-	// task service, which the router also projects (GET /v1/flow, kind/kind_id).
-	tasks := appv3.New(st).WithFlow(cfg.Flow).WithMaxAttempts(cfg.MaxAttempts).WithLeaseTTL(cfg.LeaseTTL)
-	workers := appv3.NewWorkerService(st).
-		WithRhythm(cfg.WorkerTTL, cfg.HeartbeatInterval, cfg.LeaseTTL)
+	projects := appv3.NewProjectService(st).WithFlow(cfg.Flow).WithMaxAttempts(cfg.MaxAttempts)
 	writer, err := material.NewWriter(t.TempDir(), 1<<20)
 	if err != nil {
 		t.Fatalf("material writer: %v", err)
 	}
 	materials := app.NewMaterialService(st, writer)
+	// The flow is wired the same way cmd/echuan wires it: one snapshot on the
+	// task service, which the router also projects (GET /v1/flow, kind/kind_id).
+	// The material reader is wired too: a settlement delivery is a material body
+	// the gate parses as JSON (§7.4).
+	tasks := appv3.New(st).
+		WithFlow(cfg.Flow).
+		WithMaxAttempts(cfg.MaxAttempts).
+		WithLeaseTTL(cfg.LeaseTTL).
+		WithMaterialBody(MaterialBodyReader(materials))
+	workers := appv3.NewWorkerService(st).
+		WithRhythm(cfg.WorkerTTL, cfg.HeartbeatInterval, cfg.LeaseTTL)
 
 	handler := NewRouterV3(slog.New(slog.DiscardHandler), nil, nil, V3Services{
 		Projects:  projects,
@@ -165,6 +210,7 @@ func TestRoutesV3Contract(t *testing.T) {
 		"GET /v1/tasks/events", "GET /v1/tasks/dependencies", "GET /v1/tasks/attachments", "GET /v1/workers",
 		"GET /v1/stages",
 		"PATCH /v1/products", "PATCH /v1/projects", "PATCH /v1/tasks",
+		"POST /v1/stages/advance", "POST /v1/stages/rollback", "POST /v1/stages/settle",
 		"POST /v1/products", "POST /v1/projects", "POST /v1/projects/close",
 		"POST /v1/projects/reopen", "POST /v1/tasks", "POST /v1/tasks/attach",
 		"POST /v1/tasks/claim", "POST /v1/tasks/decide", "POST /v1/tasks/lease",
@@ -470,8 +516,16 @@ func TestInboxListsReadyAndReview(t *testing.T) {
 		t.Fatalf("inbox = %d (%s)", resp.StatusCode, payload)
 	}
 	inbox := decodeBody[v3TaskListResponse](t, payload)
-	if len(inbox.Items) != 1 || inbox.Items[0].Status != enum.Ready {
-		t.Errorf("inbox = %+v", inbox.Items)
+	// The project opens with its orchestration card (§7.3), which is a ready card
+	// as well; the assertion is about the business card created above.
+	var ready []v3TaskResponse
+	for _, item := range inbox.Items {
+		if item.Kind == "dev" {
+			ready = append(ready, item)
+		}
+	}
+	if len(ready) != 1 || ready[0].Status != enum.Ready {
+		t.Errorf("inbox dev cards = %+v, want exactly one ready dev card", ready)
 	}
 }
 

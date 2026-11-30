@@ -3,11 +3,13 @@ package v3
 import (
 	"context"
 	"database/sql"
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
 
 	"github.com/Casper-Mars/echuan/internal/domain/enum"
+	"github.com/Casper-Mars/echuan/internal/platform"
 	storedb "github.com/Casper-Mars/echuan/internal/store"
 	storev3 "github.com/Casper-Mars/echuan/internal/store/v3"
 )
@@ -60,7 +62,13 @@ func seedProductOnly(t *testing.T, st *storedb.Store, code string) string {
 	return code
 }
 
-// seedProject inserts a product and an open project and returns the project id.
+// seedProject inserts a product and an open project (with its open stage) and
+// returns the project id.
+//
+// The stage row matters since §7.2: a business card belongs to the project's open
+// stage, so a seed without one cannot create a card. The seed stage is a single
+// permissive one — tests in this package are about claim/report/decide, not about
+// which stage a kind belongs to (that is gate_test.go and the builder tests).
 func seedProject(t *testing.T, st *storedb.Store, code string) string {
 	t.Helper()
 	seedProductOnly(t, st, code)
@@ -69,11 +77,25 @@ func seedProject(t *testing.T, st *storedb.Store, code string) string {
 		ProductID: code,
 		Name:      code,
 		Now:       formatTime(testClock),
+		Stages:    testStages(code),
 	})
 	if err != nil {
 		t.Fatalf("seed project: %v", err)
 	}
 	return project.ProjectID
+}
+
+// testStages is the stage sequence a store-level seed materialises: one stage that
+// accepts every built-in business kind, with ids derived from the project code so
+// two projects never share a stage id (ux stage_id).
+func testStages(code string) []storev3.NewStage {
+	return []storev3.NewStage{{
+		StageID:     "ps_" + code + "_intake",
+		FlowStageID: 1,
+		Key:         "intake",
+		Label:       "立项",
+		KindIDs:     []int{int(enum.Requirement), int(enum.Design), int(enum.Breakdown), int(enum.Dev)},
+	}}
 }
 
 func createMaterial(t *testing.T, svc *Service, materialID string) string {
@@ -117,4 +139,30 @@ func createReadyTask(t *testing.T, svc *Service, projectID, taskID string, kind 
 		t.Fatalf("CreateTask %s: %v", taskID, err)
 	}
 	return task
+}
+
+// testFlow returns a one-stage flow that accepts every built-in business kind.
+// Tests that create cards through the service use it: a business card belongs to
+// the open stage and must be inside its whitelist (§7.2), while these tests are
+// about closing, reopening and reporting, not about stage policy.
+func testFlow(t *testing.T) platform.FlowConfig {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "echuan.yaml")
+	body := `flow:
+  kinds:
+    - { id: 1, name: requirement, label: 需求, material: requirement }
+    - { id: 2, name: design, label: 方案, material: design }
+    - { id: 3, name: breakdown, label: 拆解, material: plan }
+    - { id: 4, name: dev, label: 开发, material: report }
+  stages:
+    - { id: 1, name: intake, label: 立项, kinds: [requirement, design, breakdown, dev], closing: true }
+`
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatalf("write test flow: %v", err)
+	}
+	cfg, err := platform.Load(path)
+	if err != nil {
+		t.Fatalf("platform.Load: %v", err)
+	}
+	return cfg.Flow
 }
