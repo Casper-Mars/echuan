@@ -153,6 +153,77 @@ describe('正文协议事实可检索', () => {
   })
 })
 
+describe('编排 / 结算两段协议（0.9.0，方案 §7.3 / §7.4）', () => {
+  it('⑨ 四级实体与两类任务类型：平台类型不可手工建', () => {
+    for (const word of ['产品', '项目', '阶段', '任务', 'pending', 'open', 'done', '白名单', 'project_stage_id']) {
+      expect(content).toContain(word)
+    }
+    expect(content).toContain('orchestrate')
+    expect(content).toContain('settle')
+    expect(content).toContain('平台类型')
+    expect(content).toContain('不能')
+    // 两类任务的区别（谁建 / 能不能手工建）必须写清，否则模型会去建平台任务。
+    expect(content).toContain('只有平台')
+    expect(content).toContain('echuan_stage_list')
+    expect(content).toContain('echuan_project_stage_list')
+  })
+
+  it('⑩ 编排协议：读白名单与上游说明 → 建业务任务 → 交说明', () => {
+    const start = content.indexOf('## 3. 编排任务协议')
+    const end = content.indexOf('## 4. 结算任务协议')
+    expect(start).toBeGreaterThan(-1)
+    expect(end).toBeGreaterThan(start)
+    const section = content.slice(start, end)
+    for (const word of [
+      'echuan_task_create',
+      'echuan_task_report',
+      'handoff_md',
+      'depends_on',
+      '白名单',
+      '不要建',
+      '说明',
+      'in_review',
+    ]) {
+      expect(section, `编排协议缺「${word}」`).toContain(word)
+    }
+  })
+
+  it('⑪ 结算协议：交 JSON、issues 归属阶段、409 可重交、不替人决定', () => {
+    const start = content.indexOf('## 4. 结算任务协议')
+    const end = content.indexOf('## 5. 字段与状态')
+    expect(start).toBeGreaterThan(-1)
+    expect(end).toBeGreaterThan(start)
+    const section = content.slice(start, end)
+    for (const word of [
+      '"handoff_md"',
+      '"issues"',
+      '"stage"',
+      '"detail"',
+      'settle_invalid',
+      '409',
+      'in_progress',
+      'lease_id',
+      '交付即',
+      '不替人做决定',
+      '不推进',
+    ]) {
+      expect(section, `结算协议缺「${word}」`).toContain(word)
+    }
+  })
+
+  it('两段协议都不越界：不写审批结论、不动阶段状态', () => {
+    const start = content.indexOf('## 3. 编排任务协议')
+    const end = content.indexOf('## 5. 字段与状态')
+    const section = content.slice(start, end)
+    // 阶段动作（推进 / 回退 / 结算派发）只有人能点，协议正文不教 agent 调它们。
+    for (const banned of ['/v1/stages/advance', '/v1/stages/rollback', '/v1/stages/settle', 'decided_by']) {
+      expect(section, `协议正文不应出现「${banned}」`).not.toContain(banned)
+    }
+    // 「不替人做决定」必须显式写出（这是结算协议的核心约束）。
+    expect(section).toContain('不替人做决定')
+  })
+})
+
 describe('只讲协议，不掺角色与领域工作流', () => {
   it('不含「谁来执行 / 怎么开工」类角色指令', () => {
     for (const banned of ['直接开工', 'Leader', 'Developer', 'Tester', 'dev-leader']) {

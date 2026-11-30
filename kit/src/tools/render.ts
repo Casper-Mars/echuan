@@ -13,7 +13,9 @@ import type {
   Project,
   WorkItemDetail,
 } from '../client.js'
-import type { V3Attachment, V3ClaimInput, V3FlowStage, V3Project, V3Task } from '../v3-types.js'
+import { isPlatformKind } from '../flow-compat.js'
+import type { CompatibleFlow } from '../flow-compat.js'
+import type { V3Attachment, V3ClaimInput, V3Project, V3Stage, V3Task } from '../v3-types.js'
 
 /** render 返回的最小文本块形态（等价于 ContentBlock 的 `text` 分支）。 */
 export interface TextContent {
@@ -145,12 +147,14 @@ const WORK_ITEM_STATE_LABELS: Record<string, string> = {
   cancelled: '已取消',
 }
 
-/** 工作项类别（`kind`）的中文名。 */
+/** 工作项类别（`kind`）的中文名；两个平台类型也要能渲染。 */
 const WORK_ITEM_KIND_LABELS: Record<string, string> = {
   requirement: '需求',
   design: '方案',
   breakdown: '拆解',
   dev: '开发',
+  orchestrate: '编排',
+  settle: '结算',
 }
 
 /** 待办条目 `kind` 的中文名。 */
@@ -237,6 +241,28 @@ export function workItemStateLabel(state: string | undefined): string {
 export function workItemKindLabel(kind: string | undefined): string {
   if (kind === undefined || kind === '') return '类别未知'
   return WORK_ITEM_KIND_LABELS[kind] ?? kind
+}
+
+/** 平台类型徽标（非平台类型返回空串，方便直接拼在行尾）。 */
+function kindBadge(kind: string | undefined): string {
+  return kind !== undefined && isPlatformKind(kind) ? `｜${PLATFORM_KIND_BADGE}` : ''
+}
+
+/**
+ * 任务所属阶段（`project_stage_id` / `stage_key` / `stage_label`，方案 §6.3）。
+ *
+ * 三个字段都是可选：阶段层之前建的卡没有值，部署清库后不存在，渲染层也不编造。
+ * 全空时返回 `undefined`（调用方决定要不要打这一行）。
+ */
+function taskStageText(task: V3Task): string | undefined {
+  const label = asString(task.stage_label)?.trim() ?? ''
+  const key = asString(task.stage_key)?.trim() ?? ''
+  const id = asString(task.project_stage_id)?.trim() ?? ''
+  const parts: string[] = []
+  if (label !== '') parts.push(label)
+  if (key !== '' && key !== label) parts.push(`key=${key}`)
+  if (id !== '') parts.push(id)
+  return parts.length === 0 ? undefined : parts.join('｜')
 }
 
 /** 平台字段为 null/空白时的统一占位。 */
@@ -622,13 +648,17 @@ export function formatV3Task(task: V3Task): string {
   const taskId = asString(task.task_id) ?? '（编号缺失）'
   const attempt = asNumber(task.attempt)
   const maxAttempts = asNumber(task.max_attempts)
+  const kind = asString(task.kind)
   const lines = [
     `任务 ${taskId}：${orNone(asString(task.title))}`,
-    `- 类别：${asString(task.kind) ?? '未知'}（${workItemKindLabel(asString(task.kind))}）`,
+    `- 类别：${kind ?? '未知'}（${workItemKindLabel(kind)}）${kindBadge(kind)}`,
     `- 归属项目：${orNone(asString(task.project_id))}`,
     `- 状态：${v3TaskStatusLabel(asString(task.status))}`,
     `- 优先级：${asNumber(task.priority) ?? '未知'}｜尝试次数：${attempt ?? '未知'}/${maxAttempts ?? '未知'}`,
   ]
+
+  const stageText = taskStageText(task)
+  if (stageText !== undefined) lines.push(`- 所属阶段：${stageText}`)
 
   const parentTaskId = asString(task.parent_task_id)
   if (parentTaskId !== undefined && parentTaskId !== '') lines.push(`- 父任务：${parentTaskId}`)
@@ -675,10 +705,13 @@ export function formatV3TaskList(items: readonly V3Task[]): string {
     const leaseId = asString(item.lease_id)
     const attempt = asNumber(item.attempt)
     const maxAttempts = asNumber(item.max_attempts)
+    const kind = asString(item.kind)
+    const stageText = taskStageText(item)
     lines.push(
       `- ${taskId}：${orNone(asString(item.title))}`
         + `｜项目：${orNone(asString(item.project_id))}`
-        + `｜类别：${asString(item.kind) ?? '未知'}（${workItemKindLabel(asString(item.kind))}）`
+        + (stageText === undefined ? '' : `｜阶段：${stageText}`)
+        + `｜类别：${kind ?? '未知'}（${workItemKindLabel(kind)}）${kindBadge(kind)}`
         + `｜状态：${v3TaskStatusLabel(asString(item.status))}`
         + `｜优先级：${asNumber(item.priority) ?? '未知'}`
         + `｜尝试次数：${attempt ?? '未知'}/${maxAttempts ?? '未知'}`
@@ -697,10 +730,13 @@ export function formatV3Inbox(items: readonly V3Task[]): string {
   const lines = [`待办共 ${items.length} 条`]
   for (const item of items) {
     const taskId = asString(item.task_id) ?? '（编号缺失）'
+    const kind = asString(item.kind)
+    const stageText = taskStageText(item)
     lines.push(
       `- ${taskId}：${orNone(asString(item.title))}`
         + `｜项目：${orNone(asString(item.project_id))}`
-        + `｜类别：${asString(item.kind) ?? '未知'}（${workItemKindLabel(asString(item.kind))}）`
+        + (stageText === undefined ? '' : `｜阶段：${stageText}`)
+        + `｜类别：${kind ?? '未知'}（${workItemKindLabel(kind)}）${kindBadge(kind)}`
         + `｜状态：${v3TaskStatusLabel(asString(item.status))}`,
     )
   }
@@ -778,47 +814,151 @@ export function formatV3Products(value: unknown): string {
   return formatProductList(products)
 }
 
-/* ------------------------------ 读：流程环节 ------------------------------ */
+/* ------------------------------ 读：流程（配置两段） ------------------------------ */
 
-/**
- * 从 `GET /v1/flow` 回包里取出 `stages[]`。
- *
- * 形状不对（回包不是对象、`stages` 不是数组）时返回空数组而不是抛错：这是**读**接口，
- * 平台已经把非 2xx 与非法 JSON 拦在客户端了；能走到这里的只有「形状与预期不同」，
- * 渲染层按空清单说明事实，比编一段错误更诚实。
- */
-export function extractFlowStages(value: unknown): V3FlowStage[] {
-  if (!isRecord(value)) return []
-  const stages = value['stages']
-  return Array.isArray(stages) ? (stages.filter(isRecord) as unknown as V3FlowStage[]) : []
-}
-
-/** 环节 id → 方括号里的那段文本；数字与字符串两种回包都认。 */
-function formatStageId(stage: V3FlowStage): string {
-  const numeric = asNumber(stage.id)
+/** 类型 / 阶段 id → 方括号里的那段文本；数字与字符串两种回包都认。 */
+function formatFlowId(id: number | string | undefined): string {
+  const numeric = asNumber(id)
   if (numeric !== undefined) return String(numeric)
-  const text = asString(stage.id)?.trim()
+  const text = asString(id)?.trim()
   return text === undefined || text === '' ? '?' : text
 }
 
+/** 平台类型在列表与任务上的徽标文案。 */
+export const PLATFORM_KIND_BADGE = '平台类型（不能手工建）'
+
 /**
- * 环节清单：1 行表头（只给条数）+ 每条一行 `[<id>] <name>：<description>`。
+ * 阶段清单（`GET /v1/flow`，配置 scheme 3）：**两段**，顺序固定。
  *
- * 渲染口径由方案的实现约束定死（§7.2）：每条**只有** id / name / 阶段描述三个值，
- * 顺序固定；描述为空时省略冒号与空串（写成 `[2] design`）；`label` / `material` /
- * `derive` / `source` / `fingerprint` 一律不出现（N7）——模型拿这份清单是去选环节
- * `name` 的，多给的字段只会诱导它把 label 当成 name 发回来。
+ * 段一 `任务类型`（`kinds[]`）：模型建任务时只能从**这一段里 `platform: false` 的条目**
+ * 选 `name`；平台类型（`orchestrate` / `settle`）单独标出来，说清「只由平台创建」。
+ * 段二 `阶段`（`stages[]`）：数组顺序即执行顺序，每条给 name 与白名单 name。
+ *
+ * 为什么必须分两段（方案 §10.2 R2）：scheme 2 只有一段 `stages[]`，条目上那个名字既是
+ * 「阶段」又长得像「类型名」，模型照着建任务会被平台 400。分成两段后，
+ * 「建任务用哪些 name」与「阶段怎么排」不再混为一谈。`label` 不单独成行，
+ * 只在平台类型徽标里出现——多给的字段只会诱导模型把 label 当 name 发回来。
  */
-export function formatV3StageList(value: unknown): string {
-  const stages = extractFlowStages(value)
-  const lines = [`环节清单（共 ${stages.length} 个）`]
+export function formatV3StageList(flow: CompatibleFlow): string {
+  const kinds = flow.kinds
+  const stages = flow.stages
+
+  const lines = [`任务类型（共 ${kinds.length} 个；建任务只能填 platform=false 的 name）`]
+  for (const kind of kinds) {
+    const parts = [`[${formatFlowId(kind.id)}] ${kind.name}`]
+    const label = kind.label.trim()
+    if (label !== '' && label !== kind.name) parts.push(`label=${label}`)
+    if (kind.material !== '') parts.push(`素材类型=${kind.material}`)
+    if (kind.platform) parts.push(PLATFORM_KIND_BADGE)
+    lines.push(`- ${parts.join('｜')}`)
+  }
+
+  lines.push('', `阶段（共 ${stages.length} 个；按此顺序执行，一个项目同时只有一个 open）`)
   for (const stage of stages) {
-    const name = asString(stage.name)?.trim() ?? ''
-    const description = asString(stage.description)?.trim() ?? ''
-    const head = `[${formatStageId(stage)}] ${name === '' ? '（名称缺失）' : name}`
-    lines.push(description === '' ? head : `${head}：${description}`)
+    const parts = [`#${formatFlowId(stage.id)} ${stage.name}`]
+    const label = stage.label.trim()
+    if (label !== '' && label !== stage.name) parts.push(`label=${label}`)
+    parts.push(stage.kinds.length === 0 ? '白名单：空' : `白名单：${stage.kinds.join(', ')}`)
+    if (stage.closing === true) parts.push('最后阶段')
+    lines.push(`- ${parts.join('｜')}`)
+  }
+
+  return lines.join('\n')
+}
+
+/** 阶段状态（三态）的中文名。 */
+const V3_STAGE_STATUS_LABELS: Record<string, string> = {
+  pending: '待开始',
+  open: '进行中',
+  done: '已完成',
+}
+
+/** 阶段状态 → `中文名（平台名）`；未知状态原样标出。 */
+export function v3StageStatusLabel(status: string | undefined): string {
+  if (status === undefined || status === '') return '状态未知'
+  const label = V3_STAGE_STATUS_LABELS[status]
+  return label === undefined ? `未知状态 ${status}` : `${label}（${status}）`
+}
+
+/** 阶段行 id → 文本；`ps_` 编号原样输出。 */
+function stageRowId(stage: V3Stage): string {
+  return asString(stage.stage_id)?.trim() ?? '（阶段编号缺失）'
+}
+
+/** 从 `GET /v1/stages` 回包里取出阶段行（单个阶段裸对象 / 列表 `{items}` 两种都认）。 */
+export function extractStages(value: unknown): V3Stage[] {
+  if (Array.isArray(value)) return value.filter(isRecord) as unknown as V3Stage[]
+  if (!isRecord(value)) return []
+  const items = value['items']
+  if (Array.isArray(items)) return items.filter(isRecord) as unknown as V3Stage[]
+  return asString(value['stage_id']) === undefined ? [] : [value as unknown as V3Stage]
+}
+
+/**
+ * 阶段行清单：阶段条 + 结算结果（`handoff_md` / `issues`）。
+ *
+ * 结算结果就记在阶段行上（方案 §7.4），所以这里一次把「交接事项 + 问题清单 + 结算时间」
+ * 全给出来，不需要回查结算任务的材料。
+ */
+export function formatV3StageRows(value: unknown): string {
+  const stages = extractStages(value)
+  if (stages.length === 0) return '当前没有阶段行（0 个）。'
+
+  const lines = [`阶段共 ${stages.length} 个（结算结果记在阶段行上）`]
+  for (const stage of stages) {
+    const key = asString(stage.key)?.trim() ?? ''
+    const label = asString(stage.label)?.trim() ?? ''
+    const head = [`${stageRowId(stage)}`, `#${asNumber(stage.ordinal) ?? '?'}`]
+    if (label !== '') head.push(label)
+    if (key !== '' && key !== label) head.push(`key=${key}`)
+    head.push(v3StageStatusLabel(asString(stage.status)))
+    lines.push(`- ${head.join('｜')}`)
+
+    const kinds = Array.isArray(stage.kinds) ? stage.kinds : []
+    const kindNames = kinds
+      .map(kind => asString(kind.name)?.trim() ?? '')
+      .filter(name => name !== '')
+    lines.push(`  - 白名单：${kindNames.length === 0 ? '空' : kindNames.join(', ')}`)
+    lines.push(
+      `  - 任务：未完成 ${asNumber(stage.open_tasks) ?? 0} 个／已完成 ${asNumber(stage.done_tasks) ?? 0} 个`,
+    )
+
+    const settledAt = asString(stage.settled_at)?.trim() ?? ''
+    if (settledAt === '') {
+      lines.push('  - 结算：尚未结算（handoff_md 为空，推进按钮应置灰）')
+    } else {
+      const settledBy = asString(stage.settled_by)?.trim() ?? ''
+      lines.push(`  - 结算时间：${settledAt}${settledBy === '' ? '' : `（派出人 ${settledBy}）`}`)
+      const handoff = asString(stage.handoff_md)?.trim() ?? ''
+      lines.push('  - 交接事项：')
+      lines.push(handoff === '' ? '    （空）' : indentBlock(truncateText(handoff, MATERIAL_MAX_CHARS), '    '))
+      const issues = Array.isArray(stage.issues) ? stage.issues : []
+      if (issues.length === 0) {
+        lines.push('  - 问题清单：无')
+      } else {
+        lines.push(`  - 问题清单（${issues.length} 条）：`)
+        for (const issue of issues) {
+          const owner = asString(issue?.stage)?.trim() ?? ''
+          const detail = asString(issue?.detail)?.trim() ?? ''
+          lines.push(`    - [${owner === '' ? '未标归属' : owner}] ${detail === '' ? '（未写详情）' : detail}`)
+        }
+      }
+    }
+
+    const settling = asString(stage.settling_task_id)?.trim() ?? ''
+    if (settling !== '') lines.push(`  - 结算在跑：${settling}（未终态，重新结算会复用它）`)
+    const lastSettle = asString(stage.last_settle_task_id)?.trim() ?? ''
+    if (lastSettle !== '') lines.push(`  - 上次结算任务：${lastSettle}`)
   }
   return lines.join('\n')
+}
+
+/** 把一段多行文本按 `prefix` 缩进（用于正文内嵌块）。 */
+function indentBlock(text: string, prefix: string): string {
+  return text
+    .split('\n')
+    .map(line => `${prefix}${line}`)
+    .join('\n')
 }
 
 /* ------------------------- 写工具：成功确认文本 ------------------------- */
@@ -840,9 +980,13 @@ export function formatV3Claimed(task: V3Task, inputs: readonly V3ClaimInput[] = 
     `- lease_id：${leaseId ?? '（平台未下发租约，先用 `echuan_task_get` 核对）'}`,
     `- 租约到期：${asString(task.lease_until) ?? '未知'}`,
     `- 归属项目：${orNone(asString(task.project_id))}`
-      + `｜类别：${asString(task.kind) ?? '未知'}（${workItemKindLabel(asString(task.kind))}）`,
+      + `｜类别：${asString(task.kind) ?? '未知'}（${workItemKindLabel(asString(task.kind))}）`
+      + kindBadge(asString(task.kind)),
     `- 状态：${v3TaskStatusLabel(asString(task.status))}｜尝试次数：${attempt ?? '未知'}/${maxAttempts ?? '未知'}`,
   ]
+
+  const claimedStage = taskStageText(task)
+  if (claimedStage !== undefined) lines.push(`- 所属阶段：${claimedStage}`)
 
   if (inputs.length > 0) {
     lines.push('- 输入物料：')
