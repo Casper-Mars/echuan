@@ -56,7 +56,7 @@ func TestStagesOfNewProject(t *testing.T) {
 		t.Fatalf("list stages = %d (%s)", resp.StatusCode, payload)
 	}
 	list := decodeBody[v3StageListResponse](t, payload)
-	want := platform.DefaultFlowProfile().StageSequence()
+	want := platform.DefaultFlowProfile().Stages
 	if len(want) == 0 {
 		t.Fatal("the built-in default flow has no stage sequence")
 	}

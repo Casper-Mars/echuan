@@ -374,14 +374,17 @@ func TestReportDecideAndFlow(t *testing.T) {
 		t.Errorf("decide status = %s, want done", decided.Status)
 	}
 
-	// The flow rule created exactly one design task.
+	// Config scheme 3 has no derivation: approving a task records the verdict
+	// and creates nothing. What happens next in the stage is the orchestration
+	// agent's job (§3.3), so a design task appearing here would mean the removed
+	// derivation engine is still wired.
 	resp, payload = a.do(t, http.MethodGet, "/v1/tasks?kind=design", nil)
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("list design = %d (%s)", resp.StatusCode, payload)
 	}
 	designs := decodeBody[v3TaskListResponse](t, payload)
-	if len(designs.Items) != 1 {
-		t.Fatalf("design tasks = %d, want 1", len(designs.Items))
+	if len(designs.Items) != 0 {
+		t.Fatalf("design tasks = %d, want 0 (no derivation in config scheme 3)", len(designs.Items))
 	}
 
 	// The decision endpoint reports the reviewed material version.

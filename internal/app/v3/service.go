@@ -28,7 +28,6 @@ type Service struct {
 	leaseTTL    time.Duration
 	flow        platform.FlowConfig
 	logger      *slog.Logger
-	materials   MaterialReader
 	maxAttempts int
 }
 
@@ -50,19 +49,19 @@ func New(st *storedb.Store) *Service {
 	}
 }
 
-// WithFlow installs the flow snapshot the service derives from. It is wired once
-// at startup (cmd/echuan), so a running process keeps the configuration it
-// started with even if the file changes on disk. A zero flow is ignored: it
-// would make every kind lookup fail.
+// WithFlow installs the flow snapshot the service resolves kinds against. It is
+// wired once at startup (cmd/echuan), so a running process keeps the configuration
+// it started with even if the file changes on disk. A zero flow is ignored: it
+// would make every kind lookup fail. R1 guarantees a configured flow has both
+// segments, so both are checked here (a half-filled literal is a caller bug).
 func (s *Service) WithFlow(flow platform.FlowConfig) *Service {
-	if len(flow.Stages) > 0 {
+	if len(flow.Kinds) > 0 && len(flow.Stages) > 0 {
 		s.flow = flow
 	}
 	return s
 }
 
-// WithLogger installs the process logger used by the derivation warnings and by
-// the post-commit derivation line.
+// WithLogger installs the process logger used by the stage and worker warnings.
 func (s *Service) WithLogger(logger *slog.Logger) *Service {
 	if logger != nil {
 		s.logger = logger
@@ -71,7 +70,7 @@ func (s *Service) WithLogger(logger *slog.Logger) *Service {
 }
 
 // WithMaxAttempts sets the attempt budget written into every task this service
-// creates, including the tasks the flow rules derive. Non-positive values are
+// creates. Non-positive values are
 // ignored: platform.Config.normalize rejects them before the wiring runs, so a
 // zero here can only be a caller bug and must not silently become unlimited.
 func (s *Service) WithMaxAttempts(n int) *Service {
@@ -323,38 +322,20 @@ func (s *Service) Decide(ctx context.Context, req DecideRequest) (storev3.Task, 
 		materialPK = &material.ID
 	}
 
-	// The derivation plan is built outside the approval transaction: reading a
-	// plan artifact can fail on operator data, and that failure must answer 409
-	// with the card untouched in in_review (§8.5). The hook then runs inside the
-	// transaction, so a failure while creating the batch rolls the approval back
-	// with the cards.
-	var plan *derivation
-	if req.Decision == enum.Approve {
-		current, err := storev3.GetTask(ctx, s.st.Read(), req.TaskID)
-		if err != nil {
-			return storev3.Task{}, Translate(err)
-		}
-		plan, err = s.planDerivation(ctx, current)
-		if err != nil {
-			return storev3.Task{}, Translate(err)
-		}
-	}
-
+	// Config scheme 3 has no derivation: an approval records the verdict and
+	// nothing else. What happens next in the stage is the orchestration agent's
+	// job, dispatched when the stage opens (§3.3 / §7.3).
 	task, err := storev3.DecideTask(ctx, s.st, storev3.DecideInput{
-		TaskID:       req.TaskID,
-		Decision:     req.Decision,
-		MaterialID:   materialPK,
-		DecidedBy:    req.DecidedBy,
-		Reason:       req.Reason,
-		Now:          s.nowString(),
-		AfterApprove: plan.hook(s),
+		TaskID:     req.TaskID,
+		Decision:   req.Decision,
+		MaterialID: materialPK,
+		DecidedBy:  req.DecidedBy,
+		Reason:     req.Reason,
+		Now:        s.nowString(),
 	})
 	if err != nil {
 		return task, Translate(err)
 	}
-	// Logged after the commit: a line about cards that a rolled-back
-	// transaction did not create would be a lie.
-	plan.log(s)
 	return task, nil
 }
 

@@ -11,16 +11,16 @@ import (
 	storedb "github.com/Casper-Mars/echuan/internal/store"
 )
 
-// Platform task kinds (tech design §4.3).
+// Platform task kinds (tech design §4.3): 编排 (orchestrate) and 结算 (settle).
 //
-// They are the platform's own work cards — 编排 (orchestrate) and 结算 (settle).
 // The stage read model needs their ids for two things: excluding them from the
 // business-card counters (§7.8) and finding a stage's settlement cards (§6.3).
-// The enum constants and the write paths land with the platform-task card; until
-// then these two stay local, so no business code has to spell a bare number.
+// The constants live in the enum package, which is the single source of truth for
+// every persisted enumeration; the write paths that create such tasks land with
+// the stage-gate card.
 const (
-	orchestrateKind enum.TaskKind = 5
-	settleKind      enum.TaskKind = 6
+	orchestrateKind = enum.Orchestrate
+	settleKind      = enum.Settle
 )
 
 // activeStatuses are the non-terminal task states: a card in one of these still

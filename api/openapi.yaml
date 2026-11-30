@@ -304,30 +304,35 @@ paths:
   /v1/flow:
     get:
       operationId: getFlow
-      summary: The effective stage table (configured order, name→id mapping, derive rules)
+      summary: The effective flow in its two scheme-3 segments (kinds[] + stages[])
       description: |
-        Returns the flow the running process loaded: `default` (true when the
+        Returns the flow the running process loaded, in the config scheme 3 shape
+        (tech design flow-stage-refactor-195 §6.2): `default` (true when the
         configuration had no flow section and the built-in default took over),
-        `source` (the YAML path, or `<builtin>`), `fingerprint` (the 12-character
-        digest the derivation events carry, scheme 2) and `stages[]`.
+        `source` (the YAML path, or `<builtin>`), `scheme` (the fingerprint
+        scheme, currently 3), `fingerprint` (the 12-character digest of the
+        effective flow) and the two segments.
 
-        For every stage: `id` (= `tasks.kind`), `name` (the public identifier
-        clients send as `kind`), `label` (display name, = name when unset),
-        `material`, `open_cards` (`single` / `multiple`), `closing`, the card title
-        template `title` ("" = not configured), `description` — the human-readable
-        stage description, not a template, never rendered into a card — `task` the
-        card task-description template as written ("" = empty or not configured)
-        and `derive` (`{mode, to, source, format, items}`).
+        `kinds[]` is the task type catalog: `id` (= `tasks.kind`), `name`
+        (the public identifier clients send as `kind`), `label` (display name,
+        = name when unset), `material` and `platform`. The two platform task
+        types — orchestrate (5, 编排) and settle (6, 结算) — are always listed
+        with `platform: true`; they are built in, never configured, and a client
+        keeps them out of every "create a task" offer.
 
-        There is no flow-level `auto` field: whether an approval derives the next
-        stage is decided per stage by `derive.auto`. The removed configuration keys
-        `flow.auto` and `flow.default_description` are accepted and ignored, so a
-        file that still carries them starts and behaves exactly like one that does
-        not (they never appear in this response nor in the fingerprint).
+        `stages[]` is the stage sequence in execution order (array order is the
+        order): `id` (`project_stages.flow_stage_id`), `name` (the stage key),
+        `label`, `closing` (the last stage only) and `kinds` — the whitelist,
+        business kind *names* only, never a platform type.
 
-        The list is the stage table in configured order; no query parameters. A
-        running process always serves its startup snapshot, so editing the file
-        without a restart changes nothing here.
+        There is no derivation any more: config scheme 3 removed `derive`,
+        `open_cards`, `title`, `task`, `flow.auto` and
+        `flow.default_description`. A configuration file that still carries any of
+        them is rejected at startup with the offending key and a migration hint, so
+        a running process never serves a v2 flow.
+
+        The list is served from the startup snapshot; no query parameters. Editing
+        the file without a restart changes nothing here.
       tags: [tasks]
       responses:
         '200': { description: the effective flow }
