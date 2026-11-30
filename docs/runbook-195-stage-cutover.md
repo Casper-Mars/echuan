@@ -60,7 +60,7 @@ docker compose ps          # 期望：echuan 已不在运行列表
 
 ```bash
 cd <repo>
-# 注意：backup.sh 的 ECHUAN_CONTAINER_NAME 默认是 echuan-v2，而 compose 里容器名默认是 echuan
+# 注意：backup.sh 的 ECHUAN_CONTAINER_NAME 默认是 echuan-v2（backup.sh:59），而 compose 里容器名默认是 echuan
 # （docker-compose.yml: container_name: ${ECHUAN_CONTAINER_NAME:-echuan}），宿主机没有 sqlite3 时
 # 回退路径靠它找容器，所以必须显式传。
 ECHUAN_DATA_DIR=~/echuan-v2-data ECHUAN_CONTAINER_NAME=echuan scripts/backup.sh
@@ -90,14 +90,15 @@ cat "$HOME/echuan-v2-backups/echuan-<YYYYmmdd-HHMMSS>/manifest.txt"
 
 ```bash
 docker compose stop echuan                     # 确保进程已停，SQLite 不会被并发打开
-ls -l ~/echuan-v2-data/                        # 期望：state.db / objects/ / tmp/（没有 -wal 也需要清）
-rm -f ~/echuan-v2-data/state.db
+ls -l ~/echuan-v2-data/                        # 期望：state.db / state.db-wal / state.db-shm / objects/ / tmp/
+# 非优雅停机会留下 -wal/-shm（见 9.3）：三个一起删，别只删 state.db 把旧日志留在目录里
+rm -f ~/echuan-v2-data/state.db ~/echuan-v2-data/state.db-wal ~/echuan-v2-data/state.db-shm
 
 # objects/ 是可选项：库清空后素材元数据没了，对象文件成为孤儿（方案 §10.5）
 # 只在确认不要旧素材时执行：
 # rm -rf ~/echuan-v2-data/objects/*
 
-ls ~/echuan-v2-data/                           # 期望：state.db 已不存在
+ls ~/echuan-v2-data/                           # 期望：state.db / -wal / -shm 都不存在
 ```
 
 - **`scripts/reset-data.sh` 在仓库里不存在**：`ls scripts/` 只有 `backup.sh` / `e2e-worker.sh` /
@@ -130,14 +131,14 @@ ls ~/echuan-v2-data/                           # 期望：state.db 已不存在
 | 收尾阶段 | `closing: true` 至多一个且排在最后 | R12 |
 | 未知字段 | `flow` 段只认 `kinds`、`stages`；子项未知字段直接拒绝 | R13 / R14 |
 | v2 残留 | `derive` / `open_cards` / `title` / `task` / `flow.auto` / `flow.default_description` 全部删掉 | R13 / R14 |
-| kit 侧 preset | `presetByKind` 里 `orchestrate` / `settle` 两条的值改成 Host 上真实存在的最高层 preset id | `kit/src/config.ts:50-52`、`kit/README.md:103` |
+| kit 侧 preset | `presetByKind` 里 `orchestrate` / `settle` 两条的值改成 Host 上真实存在的最高层 preset id | `kit/src/config.ts:51-52`、`kit/README.md:103` |
 
 - **【已本地验证：v2 配置必然启动失败】** 把带 `derive` 的 v2 配置喂给新二进制 → **退出码 1**，报错原文：
   `echuan: <path>/v2.yaml:6: flow.stages[1].derive: 该字段在配置 v3 中已删除 (R13)。配置 v3 把「任务类型」与
   「阶段」拆成两个数组：…（对照说明见 docs/tech/flow-config-v3-195.md）`；且失败发生在迁移之前
   （`data_dir` 里没有生成 `state.db`）——配置错误不会留下半个库。
 - **【已本地验证：`orchestrator` 是占位】** `grep -n "orchestrate: 'orchestrator'" kit/src/config.ts` →
-  退出码 0，命中 `kit/src/config.ts:50`；`kit/README.md:103` 写明「本仓库默认表写的是 `orchestrator`，
+  退出码 0，命中 `kit/src/config.ts:51`（`:50` 是上面那行注释，值在 `:51`/`:52`）；`kit/README.md:103` 写明「本仓库默认表写的是 `orchestrator`，
   那是占位语义：部署时改成真实存在的 preset id」，且 `kit/src/config.ts:42-43` 说明解析不到的 preset
   「只 warn 一条、本轮跳过」——所以**没改的后果是静默的**。
 - **【待上线执行：preset 替换本身】** 需要一个真实存在的 dsh Host preset id；本机没有部署态 Host，
@@ -365,21 +366,49 @@ git checkout <上一版 commit>
 make docker-build && docker tag echuan:local echuan:rollback-195
 git checkout -            # 回到当前分支，别把工作区留在 detached HEAD
 
-# 2) 库回退：恢复升级前快照（唯一凭据；restore.sh 会先把现数据移到 <data>.pre-restore-<时间>）
+# 2) 库回退：恢复升级前快照（唯一凭据）
+#    restore.sh 主路径是「mv 走整个数据目录 → 放回快照 → 最后 rm 掉 state.db-wal/-shm/-journal」
+#    （scripts/restore.sh:117-128），所以它本身是对的；
 docker compose stop echuan
 scripts/restore.sh "$HOME/echuan-v2-backups/echuan-<升级前时间>"
-#    手工等价路径（restore.sh 不可用时）：
-#      cp "$HOME/echuan-v2-backups/echuan-<升级前时间>/state.db" ~/echuan-v2-data/state.db
-#      rsync -a "$HOME/echuan-v2-backups/echuan-<升级前时间>/objects/" ~/echuan-v2-data/objects/
+
+#    手工等价路径（restore.sh 不可用时）——三个文件先一起删，再放快照，顺序不能省：
+DATA=~/echuan-v2-data
+BK="$HOME/echuan-v2-backups/echuan-<升级前时间>"
+rm -f "$DATA/state.db" "$DATA/state.db-wal" "$DATA/state.db-shm"
+cp "$BK/state.db" "$DATA/state.db"
+rsync -a "$BK/objects/" "$DATA/objects/"
+ls -l "$DATA" | grep state        # 期望：只有 state.db，没有 -wal/-shm
 
 # 3) 配置回退：换回 v2 那份 YAML（两份都要回：宿主 + 容器挂载的那份）
 git revert --no-edit <配置 v3 的提交>       # 配置是单独提交时用 revert，保留审计痕迹
 #    或直接还原备份的 configs/echuan.yaml 与 configs/echuan.container.yaml
 
-# 4) 起服并核对
+# 4) 起服并**自验**——只看 /readyz 200 不算回滚成功（它能 200 而库是空的，见 9.3）
 docker compose up -d
-curl -fsS http://127.0.0.1:8721/readyz && curl -fsS http://127.0.0.1:8721/version
+curl -fsS http://127.0.0.1:8721/readyz; echo
+sqlite3 "${ECHUAN_DATA_DIR:-$HOME/echuan-v2-data}/state.db" \
+  "SELECT (SELECT COUNT(*) FROM projects)||'/'||(SELECT COUNT(*) FROM project_stages)||'/'||(SELECT COUNT(*) FROM tasks);"
+curl -sS http://127.0.0.1:8721/v1/projects | jq '.items|length'
 ```
+
+#### 为什么手工恢复必须先删 `state.db-wal` / `state.db-shm`
+
+SQLite 的 WAL 是**数据的一部分**，不是附属垃圾：最后一次 checkpoint 之后写入的页只存在于
+`state.db-wal` 里。非优雅停机（容器被 kill / OOM / 断电 / `docker kill`）时 WAL 没被合并回主库，
+于是目录里会同时留下三个文件，**而 `state.db` 主文件可能只有 4 KB**。
+
+此时只 `cp` 快照覆盖 `state.db`，旧 `-wal` 还在原处：下一次打开时 SQLite 会按「主库 + 日志」的
+方式恢复，用那套旧日志的页去覆盖刚恢复的主库内容。结果是最坏的一种失败——**静默的空库**：
+
+- `cp` 之后的 `state.db` 与快照 sha256 **完全一致**（文件层面看不出问题）；
+- `/readyz` 返回 **200**，`checks.db` / `checks.migration` 都是 `ok`；
+- 但 `projects` / `project_stages` / `tasks` 全是 0，`GET /v1/projects` 空列表。
+
+所以：**回滚成功与否只看数据，不看 /readyz。** 自验至少要有下面任一条非空（最好两条都看）：
+
+1. 三张表行数与备份前记录的一致（上面第 4 步的 `SELECT … projects/project_stages/tasks`）；
+2. `GET /v1/projects` 返回非空，且随便挑一个项目 `GET /v1/stages?project_id=` 有阶段行。
 
 ### 9.1 组合矩阵（谁能起、谁起不来）
 
@@ -387,8 +416,8 @@ curl -fsS http://127.0.0.1:8721/readyz && curl -fsS http://127.0.0.1:8721/versio
 |---|---|---|
 | 新镜像 + v2 配置 | **起不来**：R13/R14 拒绝 | 【已本地验证】退出码 1，报 `flow.stages[1].derive: 该字段在配置 v3 中已删除 (R13)`；且没生成 `state.db` |
 | 旧镜像 + 新库（v4 结构） | **起不来**：schema 版本守卫 | 【已本地验证】用 `main`@`a7048b8` 构建的旧二进制打 v4 库 → 退出码 1，报 `database schema version 4 is newer than the binary's latest migration 3`。**注意**：方案 §9.3 预期的是 `no such column: kind_parallel`，实测先被版本守卫拦下——结论不变（必须连库一起退），但排障时别按老文案找错误 |
-| 旧镜像 + 旧库快照 + v2 配置 | 能起（目标态） | 【待上线执行】本机没有升级前的旧镜像和旧库快照；只验证了「快照→覆盖→重启数据回来」的机制（见 9.3） |
-| 旧镜像 + v3 配置 | **起不来**：R13/R14 | 【待上线执行】同上缺旧二进制；反向组合（新镜像 + v2 配置）已实测同一套校验退出码 1 |
+| 旧镜像 + 旧库快照 + v2 配置 | 能起（目标态） | 【待上线执行】缺两样：升级前的**旧镜像**（本机只能从旧 commit 现场构建，不是发布物）+ 升级前的**旧库快照**（本机没有任何升级前的真实库）。本地只验证了这条路径的机制与前提：快照 `integrity_check = ok`、覆盖时先删 `-wal/-shm`、重启后行数回到 1/3/1（见 9.3） |
+| 旧镜像 + v3 配置 | **起不来**：R13/R14 | 【待上线执行】缺的是**旧镜像**这一件；校验逻辑本身已用「新镜像 + v2 配置」实测退出码 1（同一套 R13/R14 代码），但那不能替代旧镜像自己的启动实测 |
 
 ### 9.2 不可回滚判据（写死）
 
@@ -398,15 +427,41 @@ curl -fsS http://127.0.0.1:8721/readyz && curl -fsS http://127.0.0.1:8721/versio
 3. **空库重建之后，业务上的「回滚」只剩「回到快照重来」**，没有第三个选项（方案 §9.4）。
 4. 因此：**清库前没拿到合格快照 = 这一版没有回滚路径**，此时唯一正确的动作是停下、补备份。
 
-### 9.3 回滚演练（快照恢复机制）
+### 9.3 回滚演练（快照恢复机制，含 WAL 陷阱）
 
-```bash
-# 造数 → 打快照 → 删 state.db（模拟清库）→ 新库起来 → 用快照覆盖回去 → 重启看数据
+演练链：非优雅停机造数据（留 `-wal/-shm`）→ 打快照 → 清库 → 新版本在空库上启动并再次
+非优雅停机（又留一套 `-wal/-shm`）→ 分两种覆盖方式跑一遍。
+
+**【已本地验证：错的那一步】**（只 `cp` 快照，不删 `-wal/-shm`）：
+
+```text
+非优雅停机后目录：  state.db 4 KB + state.db-shm 32 KB + state.db-wal 333 KB
+快照：integrity_check = ok，行数 1/3/1（projects/project_stages/tasks）
+cp 后 sha256：state.db == 快照（文件层面完全一致）
+起服：/readyz -> 200，checks.db/migration 都 ok
+实际行数：0/0/0，GET /v1/projects -> 0 条      ← 静默空库，回滚失败但看不出失败
 ```
-**【已本地验证】**：`snap` 快照 `integrity_check = ok`、sha256 记录在案；`rm state.db` 后新库
-`user_version=4`/`projects=0`/`project_stages=0`；把快照 `cp` 回 `state.db` 后重启 →
-`projects=1`、`project_stages=1`、`GET /v1/stages?project_id=RB1-1` 返回 `{"stages":["intake"]}`、
-`/readyz` 200。即「文件级快照回退」这条路径可用；**容器层（`restore.sh` 走 compose down/up）待上线执行**。
+
+**【已本地验证：修正后】**（`rm -f state.db state.db-wal state.db-shm` 再 `cp` 快照）：
+
+```text
+rm 后目录：只剩 objects/ tmp/（没有 state 相关文件）
+cp exit=0；起服 /readyz -> 200
+实际行数：1/3/1
+GET /v1/projects -> 1 条
+GET /v1/stages?project_id=RB2-1 -> ["open","pending","pending"]
+```
+
+补充两条实测结论：
+
+- 非优雅停机后主库可能只有 4 KB（数据都在 `-wal` 里）——所以**「`state.db` 存在且非空」不能当作
+  「快照可用 / 库已恢复」的判据**；看行数。
+- 清库时只删 `state.db` 而把旧 `-wal/-shm` 留在目录里，实测仍能正常起空库（0/0/0、
+  `schema_version=4`，SQLite 把对不上号的日志丢掉）——但**不要依赖这个行为**，步骤 3 与上面的
+  手工回滚一律三个文件一起删。
+
+**【待上线执行】**：容器层（`restore.sh` 走 compose down/up、`chown -R 10001`）与真实数据目录
+（`~/echuan-v2-data`）上的同一条路径，本机没有部署态，不能跑。
 
 ## 10. 上线后的第一个小时看什么
 
@@ -425,7 +480,7 @@ curl -fsS http://127.0.0.1:8721/readyz && curl -fsS http://127.0.0.1:8721/versio
 | 1 | 启动 WARN **`orchestrator worker missing` 尚未在二进制里落地** | 方案 §8.3 与 §10.2 R1 都把它当唯一单点告警；`grep -rn 'orchestrator worker missing' --include=*.go .` **无命中**（退出码 1）；`docs/worker-ops.md` §2.5 也写明「该行尚未在当前二进制里落地」。**这是缺口，不是没做**：判定流程、处置步骤、kit 侧两条 preset 都已写好，缺的只是这行日志 | **两条一起看**：① `GET /v1/workers` 里没有任何 worker 的 `kinds` 同时含 `orchestrate` 与 `settle`（6.8）；② 对账 SQL C 里 `kind IN (5,6)` 的 `ready` 计数只增不减（6.7）。两条都成立 = 编排 agent 缺席 |
 | 2 | 启动日志 `stage rows ready` 与 `stage entered/settling/settled/advanced/rolled back` 结构化日志同样未落地 | `grep -rn '"stage rows ready"' --include=*.go .` **无命中**；`docs/worker-ops.md` 末尾已声明「排查阶段问题以 `notes_json` 与阶段行为准」 | 用阶段行的 `settled_at`/`decided_by`/`done_at`/`notes_json` + 对账 SQL D/E/F 判定 |
 | 3 | `scripts/reset-data.sh` **不存在** | 方案 §4.5 / §9.2 / §10.5 三处引用它；仓库 `scripts/` 只有 backup / e2e-worker / restore | 手工 `rm -f <data_dir>/state.db`（+ 需要时删 `objects/`），见步骤 3 |
-| 4 | `scripts/backup.sh` 的默认容器名是 `echuan-v2`，compose 起的容器默认叫 `echuan` | `backup.sh:15` `ECHUAN_CONTAINER_NAME:-echuan-v2` vs `docker-compose.yml` `container_name: ${ECHUAN_CONTAINER_NAME:-echuan}` | 调用时显式传 `ECHUAN_CONTAINER_NAME=echuan`（步骤 2 已写在命令里），否则宿主机无 sqlite3 时会误报「容器未运行」 |
+| 4 | `scripts/backup.sh` 的默认容器名是 `echuan-v2`，compose 起的容器默认叫 `echuan` | `backup.sh:59` `CONTAINER="${ECHUAN_CONTAINER_NAME:-echuan-v2}"`（`:15` 只是说明该变量的注释行）vs `docker-compose.yml` `container_name: ${ECHUAN_CONTAINER_NAME:-echuan}` | 调用时显式传 `ECHUAN_CONTAINER_NAME=echuan`（步骤 2 已写在命令里），否则宿主机无 sqlite3 时会误报「容器未运行」 |
 | 5 | `docs/worker-ops.md` §5 仍把 `make e2e` 描述成「v2 断言、当前为红」 | 实测本分支 `make e2e` **退出码 0、九步全 PASS**（脚本已阶段化）；该段文字过期 | 以本文 6.1 为准；文档修订另开卡（本卡只出 runbook，不改既有文档口径） |
 | 6 | `docs/deploy.md` §7「升级流程」仍是 v2 口径 | 里面的 `/v1/work-items/review`、`blocked`/`queued` 语义在 V3 已删除（未注册的 `/v1` 路径统一 404） | 本版切换按本文执行，不要照 deploy.md §7 的升级段操作 |
 
@@ -434,13 +489,14 @@ curl -fsS http://127.0.0.1:8721/readyz && curl -fsS http://127.0.0.1:8721/versio
 | 验收项 | 标注 | 证据（命令 → 退出码 / 关键输出） |
 |---|---|---|
 | 清库：备份在前 | 已本地验证（机制）／待上线执行（脚本本体） | `snap <src> <dst>` → 0，`integrity_check = ok`；快照内 projects/stages 与源库一致。脚本本体见 §11 缺口 4 与步骤 2 的说明 |
-| 清库：删 state.db 的具体命令 | 已本地验证 | `rm -f <data>/state.db` → 重启 `user_version=4`、`projects=0`、`project_stages=0`、`tasks=0`、`/v1/flow scheme=3` |
+| 清库：删 state.db 的具体命令 | 已本地验证 | `rm -f <data>/state.db <data>/state.db-wal <data>/state.db-shm` → 重启 `user_version=4`、`projects=0`、`project_stages=0`、`tasks=0`、`/v1/flow scheme=3`；另测「只删 state.db、留旧 -wal」也能起空库（0/0/0），但清单不依赖该行为 |
 | 清库：无 reset 脚本 | 已本地验证 | `ls scripts` → 0（只有 backup.sh / e2e-worker.sh / restore.sh） |
 | 清库：0004 无 down SQL 的含义 | 已本地验证 | `grep -rn 'down SQL' migrations/` → 0（`0004_stage_layer.sql:18`、`README.md:28`） |
-| 清库：无快照即不可回滚 | 已写死 | 见 §1 第 3 条、§9.2 第 1/4 条 |
+| 清库：无快照即不可回滚 | 已写死 | 见 §1 第 3 条、§9.2 第 1/4 条；机制侧证据见 9.3（`snap` → 0、`integrity_check = ok`） |
+| 清库：旧数据不再存在（不是迁移、是清空） | 已写死 | 见 §1 第 1 条、步骤 3 的「清库后库形状」（`projects/project_stages/tasks` 全 0）与 §13 残余风险；方案 §10.5：`echuan-2` 及旧任务/评审/素材元数据全部消失，要留就升级前在旧平台导出 |
 | 启动顺序：先 kit 再平台 | 待上线执行 | 需要 Host 侧 kit 0.9.0 + 真实 preset；本地只验证了心跳/kinds 语义（`POST /v1/workers/heartbeat` → 204） |
 | 启动顺序：v3 配置检查点（kinds/stages + R1–R17） | 已本地验证 | 新二进制 + v2 配置 → **1**（`derive … 已删除 (R13)`）；`/v1/flow` → `scheme=3`、平台类型 `orchestrate,settle`、阶段 `intake,solution,delivery` |
-| 启动顺序：`presetByKind` 的 `orchestrator` 是占位 | 已本地验证（占位事实）／待上线执行（替换） | `grep -n "orchestrator" kit/src/config.ts` → 0（`:50`、`:52`）；`kit/README.md:103` 写明占位语义 |
+| 启动顺序：`presetByKind` 的 `orchestrator` 是占位 | 已本地验证（占位事实）／待上线执行（替换） | `grep -n "orchestrator" kit/src/config.ts` → 0（`:51`、`:52`）；`kit/README.md:103` 写明占位语义 |
 | 冒烟：`make e2e` | 已本地验证 | `make e2e` → **0**，`全部 9 步通过（PASS 行数 9 = 9 步）` |
 | 冒烟：`/v1/flow` 的 `scheme=3` 与两段结构 | 已本地验证 | `GET /v1/flow` → 200，顶层键 `default,fingerprint,kinds,scheme,source,stages`（8 条断言全 PASS） |
 | 冒烟：建项目出阶段行（首条 open）+ 首张编排任务 | 已本地验证 | `GET /v1/stages?project_id=…` → `open/pending/pending`；`GET /v1/tasks?project_id=…` → 1 张 `orchestrate`/`ready` 挂首阶段 |
@@ -448,6 +504,7 @@ curl -fsS http://127.0.0.1:8721/readyz && curl -fsS http://127.0.0.1:8721/versio
 | 冒烟：结算 → 推进 | 已本地验证 | settle → 201；交付 200 → 阶段行 `settled_at`/`handoff_md`/`issues[0].stage=intake`、阶段仍 open；advance → 200、`done/open/pending`、新编排卡生成 |
 | 冒烟：`/readyz` | 已本地验证 | `GET /readyz` → 200 `{"status":"ok","checks":{"db":"ok","migration":"ok"}}` |
 | 回滚：三者一起退 + 具体写法 | 部分已本地验证／待上线执行 | `git revert` / 镜像 tag / `restore.sh` 见步骤 7；实测矩阵见 9.1（两条「起不来」已实测，两条「旧镜像」待上线） |
+| 回滚：手工路径必须先删 `-wal/-shm`，且回滚成功看行数不看 `/readyz` | 已本地验证（失败与修正两条路径都跑过） | 只 `cp` 快照 → `/readyz` **200** 但行数 **0/0/0**、`/v1/projects` 0 条（`state.db` 的 sha256 与快照一致）；`rm -f state.db state.db-wal state.db-shm` 后 `cp` → 行数 **1/3/1**、`/v1/projects` 1 条、阶段 `["open","pending","pending"]`。见 9.3 |
 | 回滚：哪些情况不可回滚 | 已写死 | §9.2 四条 |
 | 缺口：`orchestrator worker missing` 未落地 → 替代判定 | 已本地验证 | `grep -rn 'orchestrator worker missing' --include=*.go .` → **1**（无命中）；替代判定 `GET /v1/workers` kinds 计数 1/1 + SQL C 输出形状 |
 
