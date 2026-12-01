@@ -160,6 +160,61 @@ func ReportTaskWithOutput(ctx context.Context, s *storedb.Store, in ReportInput)
 	})
 }
 
+// ReportTaskWithoutReview writes the output attachment and closes the task in one
+// transaction: the kind is configured with skipReview, so the delivery needs no
+// gate decision and the card goes straight to done (§6.4 of the #209 design).
+//
+// Two things are deliberately absent. No gate_decisions row: nobody decided, and a
+// review record would claim otherwise. No promoteDependents call either: promotion
+// belongs to an approval that *is* an acceptance, while closing a no-review card is
+// an action on that card alone — a downstream card waiting for it still waits for
+// whatever its stage review decides.
+func ReportTaskWithoutReview(ctx context.Context, s *storedb.Store, in ReportInput) error {
+	return s.Tx(ctx, func(tx *sql.Tx) error {
+		var (
+			pk       int64
+			status   enum.TaskStatus
+			workerID *string
+			current  *string
+		)
+		if err := tx.QueryRowContext(ctx,
+			`SELECT id, status, worker_id, lease_id FROM tasks WHERE task_id = ?`, in.TaskID).
+			Scan(&pk, &status, &workerID, &current); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return fmt.Errorf("%w: %s", ErrTaskNotFound, in.TaskID)
+			}
+			return fmt.Errorf("v3: report task %s: %w", in.TaskID, err)
+		}
+		if status != enum.InProgress || current == nil || *current != in.LeaseID {
+			return fmt.Errorf("%w: %s", ErrLeaseLost, in.TaskID)
+		}
+
+		if _, err := tx.ExecContext(ctx, `
+			INSERT INTO attachments (task_id, material_id, role, sort_no, create_time)
+			VALUES (?, ?, ?, 0, ?)`, pk, in.MaterialID, enum.Output, in.Now); err != nil {
+			return fmt.Errorf("v3: attach output %s: %w", in.TaskID, err)
+		}
+
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE tasks
+			   SET status = ?, lease_id = NULL, lease_until = NULL, worker_id = NULL, update_time = ?
+			 WHERE id = ?`, enum.Done, in.Now, pk); err != nil {
+			return fmt.Errorf("v3: close task %s: %w", in.TaskID, err)
+		}
+		if workerID != nil {
+			if _, err := tx.ExecContext(ctx, `
+				UPDATE workers
+				   SET state = ?, current_task_id = NULL, current_lease_id = NULL, last_seen = ?, update_time = ?
+				 WHERE worker_id = ? AND current_task_id = ?`,
+				enum.WorkerIdle, in.Now, in.Now, *workerID, pk); err != nil {
+				return fmt.Errorf("v3: release worker %s: %w", *workerID, err)
+			}
+		}
+		return appendEvent(ctx, tx, pk, enum.EventReported, "",
+			fmt.Sprintf(`{"material_id":%d,"skip_review":true}`, in.MaterialID), in.Now)
+	})
+}
+
 // ReclaimExpired returns expired in-progress tasks to the pool: ready when
 // attempts remain, failed when the budget is exhausted.
 func ReclaimExpired(ctx context.Context, s *storedb.Store, now string) (int, error) {

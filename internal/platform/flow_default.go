@@ -4,8 +4,8 @@ package platform
 // has no flow section and the built-in default flow takes over.
 const BuiltinFlowSource = "<builtin>"
 
-// builtinFlowYAML is the built-in default flow: the config scheme 3 sample of the
-// tech design (§5.1), field for field (R17).
+// builtinFlowYAML is the built-in default flow: the config sample of the tech design
+// (§5.1, plus the review switch of §5.7), field for field (R17).
 //
 // The kind ids 1–4 keep their built-in names (R6): they are the ids the existing
 // database already uses for tasks.kind, and kit's presetByKind is keyed by them.
@@ -14,13 +14,19 @@ const BuiltinFlowSource = "<builtin>"
 // (design / breakdown) sharing one stage. The last stage is the closing one
 // (R12): finishing it completes the project.
 //
-// The platform task types (orchestrate 5, settle 6) are deliberately absent:
-// they are built in (§4.3) and may not be declared in flow.kinds (R2/R3).
+// The platform ids 5/6 are declared for their review switch only (§5.7 of the #209
+// design): scheme 4 ships reviews off for both platform types — an orchestration
+// card is a stage briefing, and a settlement has never been reviewed — while the
+// four business kinds keep the human gate. The declarations carry nothing else:
+// their name, label and material stay the built-in ones (R2/R6) and they never
+// enter the business kind table.
 const builtinFlowYAML = `kinds:
-  - { id: 1, name: requirement, label: 需求, material: requirement }
-  - { id: 2, name: design, label: 方案, material: design }
-  - { id: 3, name: breakdown, label: 拆解, material: plan }
-  - { id: 4, name: dev, label: 开发, material: report }
+  - { id: 1, name: requirement, label: 需求, material: requirement, skipReview: false }
+  - { id: 2, name: design, label: 方案, material: design, skipReview: false }
+  - { id: 3, name: breakdown, label: 拆解, material: plan, skipReview: false }
+  - { id: 4, name: dev, label: 开发, material: report, skipReview: false }
+  - { id: 5, name: orchestrate, label: 编排, material: report, skipReview: true }
+  - { id: 6, name: settle, label: 结算, material: report, skipReview: true }
 stages:
   - { id: 1, name: intake, label: 立项, description: "需求与范围", kinds: [requirement] }
   - { id: 2, name: solution, label: 方案, kinds: [design, breakdown] }

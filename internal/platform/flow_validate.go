@@ -11,14 +11,15 @@ import (
 // and label.
 const maxNameRunes = 32
 
-// validate runs every startup rule R1–R17 of the config scheme 3 contract
-// (tech design flow-stage-refactor-195 §5.2). Every violation is a configError,
-// so the startup output always contains "<path>:<line>: <reason>: (Rn)" and an
-// operator can look the rule up.
+// validate runs every startup rule R1–R17 of the config scheme 3 contract plus
+// R18 (the review switch of scheme 4) (tech design flow-stage-refactor-195 §5.2,
+// #209 §7.2). Every violation is a configError, so the startup output always
+// contains "<path>:<line>: <reason>: (Rn)" and an operator can look the rule up.
 //
 // R13/R14 are enforced while parsing (an unknown field cannot be represented in
-// the model at all) and R17 is a property of the built-in flow checked by the
-// tests, so neither appears here. R16 is a warning: it is reported through
+// the model at all), R18 while the value is read (a non-boolean cannot be
+// represented either), and R17 is a property of the built-in flow checked by the
+// tests, so none of them appears here. R16 is a warning: it is reported through
 // FlowConfig.Collisions and never blocks startup.
 func (d *flowDoc) validate() error {
 	path := d.path
@@ -42,8 +43,15 @@ func (d *flowDoc) validate() error {
 	return d.validateStages(kindByName)
 }
 
-// validateKinds runs R2–R6 over flow.kinds[] and returns the kind table keyed by
-// name, which R9–R11 resolve against.
+// validateKinds runs R2–R6 over flow.kinds[] and returns the *business* kind table
+// keyed by name, which R9–R11 resolve against.
+//
+// Since config scheme 4 a flow.kinds[] entry may also declare one of the two
+// platform ids (5 orchestrate / 6 settle). Such an entry is write-only: it carries
+// skipReview and nothing else, its identity has to match the built-in table
+// exactly (R2 for label and material, R6 for the name) and it never joins the
+// returned map — every consumer of the kind table keeps seeing the business kinds
+// only, which is what makes this opening narrow (#209 §5.7).
 func (d *flowDoc) validateKinds() (map[string]*kindDoc, error) {
 	path := d.path
 
@@ -55,7 +63,9 @@ func (d *flowDoc) validateKinds() (map[string]*kindDoc, error) {
 		kind := &d.kinds[i]
 		field := fmt.Sprintf("flow.kinds[%d]", kind.index)
 
-		// R2: positive, unique id, never 5 or 6.
+		// R2: positive, unique id. The platform ids 5 and 6 may be declared since
+		// scheme 4, but only to carry skipReview: the identity checks further down
+		// keep their label and material exactly as built in (and R6 their name).
 		if !kind.idSet {
 			return nil, configErrf(path, kind.line, "%s.id: is required (R2)", field)
 		}
@@ -63,11 +73,7 @@ func (d *flowDoc) validateKinds() (map[string]*kindDoc, error) {
 			return nil, configErrf(path, kind.idLine,
 				"%s.id: must be a positive integer, got %d (R2)", field, kind.id)
 		}
-		if platformKind, ok := PlatformKindByID(kind.id); ok {
-			return nil, configErrf(path, kind.idLine,
-				"%s.id: %d is reserved for the platform task type %q (id %d) and may not be declared in flow.kinds (R2)",
-				field, kind.id, platformKind.Name, kind.id)
-		}
+		platformKind, isPlatform := PlatformKindByID(kind.id)
 		if prev, ok := ids[kind.id]; ok {
 			return nil, configErrf(path, kind.idLine,
 				"%s.id: duplicate id %d, already used by flow.kinds[%d] (R2)", field, kind.id, prev)
@@ -91,28 +97,41 @@ func (d *flowDoc) validateKinds() (map[string]*kindDoc, error) {
 		if strings.IndexFunc(name, unicode.IsControl) >= 0 {
 			return nil, configErrf(path, kind.nameLine, "%s.name: must not contain control characters (R3)", field)
 		}
-		if platformKind, ok := PlatformKindByName(name); ok {
-			return nil, configErrf(path, kind.nameLine,
-				"%s.name: %q is the built-in platform task type (id %d) and may not be declared in flow.kinds (R3)",
-				field, name, platformKind.ID)
+		if !isPlatform {
+			// R3 keeps the platform names reserved for the platform: a business kind
+			// may not be called orchestrate / settle, and no two business kinds share
+			// a name. A platform declaration is the built-in name itself (R6 checks
+			// it), so it registers in neither namespace.
+			if platformKind, ok := PlatformKindByName(name); ok {
+				return nil, configErrf(path, kind.nameLine,
+					"%s.name: %q is the built-in platform task type (id %d) and may not be used for a business kind (R3)",
+					field, name, platformKind.ID)
+			}
+			if prev, ok := kindByName[name]; ok {
+				return nil, configErrf(path, kind.nameLine,
+					"%s.name: duplicate kind name %q, already used by flow.kinds[%d] (R3)", field, name, prev.index)
+			}
+			kindByName[name] = kind
+			if prev, ok := tokens[name]; ok {
+				return nil, configErrf(path, kind.nameLine,
+					"%s.name: %q is already used as a label by flow.kinds[%d]; name and label share one namespace (R4)",
+					field, name, prev)
+			}
+			tokens[name] = kind.index
 		}
-		if prev, ok := kindByName[name]; ok {
-			return nil, configErrf(path, kind.nameLine,
-				"%s.name: duplicate kind name %q, already used by flow.kinds[%d] (R3)", field, name, prev.index)
-		}
-		kindByName[name] = kind
-		if prev, ok := tokens[name]; ok {
-			return nil, configErrf(path, kind.nameLine,
-				"%s.name: %q is already used as a label by flow.kinds[%d]; name and label share one namespace (R4)",
-				field, name, prev)
-		}
-		tokens[name] = kind.index
 
-		// R4: label is optional but, when given, trimmed 1–32 characters; the
-		// union of names and labels must be unique so name→id resolution stays
-		// unambiguous.
+		// R4: label is optional but, when given, trimmed 1–32 characters; for a
+		// business kind the union of names and labels must be unique so name→id
+		// resolution stays unambiguous. A platform declaration may not rename its
+		// label either: what the HTTP boundary accepts as 编排 / 结算 is built in
+		// (R2 answers that case with the reserved-identity message).
 		if kind.labelSet {
 			label := strings.TrimSpace(kind.label)
+			if isPlatform && label != platformKind.Label {
+				return nil, configErrf(path, kind.labelLine,
+					"%s.label: id %d is the built-in platform task type %q; a declaration may only carry skipReview, its label stays %q (R2)",
+					field, kind.id, platformKind.Name, platformKind.Label)
+			}
 			if label == "" {
 				return nil, configErrf(path, kind.labelLine, "%s.label: must not be blank (R4)", field)
 			}
@@ -121,7 +140,7 @@ func (d *flowDoc) validateKinds() (map[string]*kindDoc, error) {
 					"%s.label: must be at most %d characters, got %d (R4)",
 					field, maxNameRunes, utf8.RuneCountInString(label))
 			}
-			if label != name {
+			if !isPlatform && label != name {
 				if prev, ok := tokens[label]; ok {
 					return nil, configErrf(path, kind.labelLine,
 						"%s.label: %q is already used by flow.kinds[%d] as a name or label; name and label share one namespace (R4)",
@@ -131,18 +150,30 @@ func (d *flowDoc) validateKinds() (map[string]*kindDoc, error) {
 			}
 		}
 
-		// R5: material category.
-		if !isMaterialName(kind.material) {
+		// R5: material category (business kinds) / R2: the platform material is the
+		// built-in "report" and may not be redefined.
+		if isPlatform {
+			if kind.material != platformKind.Material {
+				return nil, configErrf(path, lineOf(kind.materialLine, kind.line),
+					"%s.material: id %d is the built-in platform task type %q; a declaration may only carry skipReview, its material stays %q (R2)",
+					field, kind.id, platformKind.Name, platformKind.Material)
+			}
+		} else if !isMaterialName(kind.material) {
 			return nil, configErrf(path, lineOf(kind.materialLine, kind.line),
 				"%s.material: must be one of %s, got %q (R5)",
 				field, strings.Join(MaterialNames, ", "), kind.material)
 		}
 
-		// R6: ids 1–4 keep their built-in name.
+		// R6: the reserved ids keep their built-in name — 1–4 (requirement / design
+		// / breakdown / dev) and, since scheme 4, the two platform ids 5 and 6.
 		if builtin, ok := BuiltinNames[kind.id]; ok && name != builtin {
+			reserved := "the built-in kind"
+			if isPlatform {
+				reserved = "the built-in platform task type"
+			}
 			return nil, configErrf(path, kind.idLine,
-				"%s.id: id %d is reserved for the built-in kind %q; a kind with id %d must be named %q (R6)",
-				field, kind.id, builtin, kind.id, builtin)
+				"%s.id: id %d is reserved for %s %q; a kind with id %d must be named %q (R6)",
+				field, kind.id, reserved, builtin, kind.id, builtin)
 		}
 	}
 	return kindByName, nil
@@ -262,6 +293,12 @@ func (d *flowDoc) validateStages(kindByName map[string]*kindDoc) error {
 	// never a deliberate state.
 	for i := range d.kinds {
 		kind := &d.kinds[i]
+		// A platform declaration is reachable by construction (the platform
+		// creates those cards): it is never listed by a stage whitelist (R9), so
+		// R11 does not apply to it.
+		if _, isPlatform := PlatformKindByID(kind.id); isPlatform {
+			continue
+		}
 		name := strings.TrimSpace(kind.name)
 		if _, ok := owner[name]; ok {
 			continue
@@ -294,11 +331,15 @@ func (d *flowDoc) validateStages(kindByName map[string]*kindDoc) error {
 	return nil
 }
 
-// kindDocNames lists the configured kind names in configured order, for the R9
-// error message.
+// kindDocNames lists the configured *business* kind names in configured order, for
+// the R9 error message: a stage whitelist can only name business kinds, so offering
+// a declared platform entry in that list would be an offer nobody can accept.
 func kindDocNames(kinds []kindDoc) []string {
 	out := make([]string, 0, len(kinds))
 	for i := range kinds {
+		if _, isPlatform := PlatformKindByID(kinds[i].id); isPlatform {
+			continue
+		}
 		out = append(out, strings.TrimSpace(kinds[i].name))
 	}
 	return out

@@ -62,11 +62,16 @@ im:
 # 内置、不写进配置。删掉整段 flow 会启用内置默认流程，效果与下面这份逐字段一致。
 # 迁法与对照表见 docs/tech/flow-config-v3-195.md。
 flow:
+  # skipReview：不写 = false = 要审；true = 交付即 done（不进 in_review、不收件箱）。
+  # 缺省：业务四类与 orchestrate 要审，settle 不审。5、6 是平台类型，只允许在这里
+  # 挂 skipReview，身份（name / label / material）必须是内置值。
   kinds:
-    - { id: 1, name: requirement, label: 需求, material: requirement }
-    - { id: 2, name: design, label: 方案, material: design }
-    - { id: 3, name: breakdown, label: 拆解, material: plan }
-    - { id: 4, name: dev, label: 开发, material: report }
+    - { id: 1, name: requirement, label: 需求, material: requirement, skipReview: false }
+    - { id: 2, name: design, label: 方案, material: design, skipReview: false }
+    - { id: 3, name: breakdown, label: 拆解, material: plan, skipReview: false }
+    - { id: 4, name: dev, label: 开发, material: report, skipReview: false }
+    - { id: 5, name: orchestrate, label: 编排, material: report, skipReview: true }
+    - { id: 6, name: settle, label: 结算, material: report, skipReview: true }
   stages:
     - { id: 1, name: intake, label: 立项, description: "需求与范围", kinds: [requirement] }
     - { id: 2, name: solution, label: 方案, kinds: [design, breakdown] }
