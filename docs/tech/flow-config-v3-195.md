@@ -78,6 +78,10 @@ flow:
 | R17 | 内置默认流程（无 flow 段）与仓库样例逐字段一致 | 测试断言 |
 | R18 | kind skipReview 必须是布尔（`true` / `false`）；写 `"yes"`、映射、空值一律拒绝，**不静默取缺省** | 拒绝 |
 
+> 报错里的下标是 **1-based**，且**平台声明也占一条**：`flow.kinds[4]` = `flow.kinds[]` 里的第 4 条。
+> 出厂配置里 `flow.kinds[5]` 就是 `{ id: 5, name: orchestrate, … }` 那条 —— 数与 `id` 恰好相同是巧合，
+> 新增业务类型（id 7 起）之后两者就对不上了，改配置时按「第几条」数，不要按 id 数。
+
 ## 4. 指纹 scheme 4
 
 fingerprint 是「这份配置到底是什么」的 12 位摘要（sha256 前 12 位），启动日志与 GET /v1/flow 都会给出，scheme 字段同时暴露算法版本（现在是 **4**）。
@@ -119,6 +123,8 @@ stage|<id>|<name>|<label>|<kinds 排序后逗号连接>|<closing>       # 按配
 | settle（6） | `true` | 交付写阶段行后直接 done | 一致（结算从来不走审核） |
 
 缺省为什么不统一成一句「全 false」：结算今天就不审，全 false 会把它立刻变成要审，那是行为回退。
+
+**settle 那一行的开关不改变结算行为**：它只进指纹（启动日志与 `GET /v1/flow` 的 fingerprint 因此变化）与配置可读性，把 settle 写成 `skipReview: false` **不会**让结算卡进 in_review，也不会写 gate_decisions。原因是结算交付的语义不同：交付正文里的 JSON 写进阶段行（`handoff_md` / `issues` / `settled_at`）就算完成，不存在「等人点一下」的中间态，所以结算分支在开关判断之前就已经把卡收成 done。想让结算卡进审核不是这个开关的职责（也没有可审核的产物）。
 
 **写 true 时交付路径变什么**：写 output 附件，然后直接 done —— 不进 in_review、不写 gate_decisions、**不提升下游依赖**（免审是对平台卡自己的动作，不构成对下游的验收）、收件箱的待领取 / 待审两桶都不出现它。任务仍在项目列表里、详情可读、正文在附件里可取。
 
