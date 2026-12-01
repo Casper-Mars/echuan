@@ -245,6 +245,30 @@ func setStageStatusTx(ctx context.Context, tx *sql.Tx, stagePK int64,
 	return n == 1, nil
 }
 
+// clearStageSettlementTx wipes the settlement result and the decision marks of one
+// stage: settled_at / settled_by / decided_by / done_at become NULL again, and the
+// two result columns fall back to the defaults an untouched stage carries: an
+// empty handoff and an empty issue list.
+//
+// It is the rollback half of §7.6 (B1): a stage that goes back to open/pending has
+// no settlement and no decision any more, so the gate that reads settled_at must
+// see "never settled" instead of the previous round value. The caller runs it in
+// the same transaction as the status change, so a stage is never observed open
+// while still carrying the marks of the round that was revoked.
+//
+// notes_json is deliberately not touched: the timeline is append-only (§8.1) and
+// is what keeps the revoked round traceable after its marks are gone.
+func clearStageSettlementTx(ctx context.Context, tx *sql.Tx, stagePK int64, now string) error {
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE project_stages
+		   SET settled_at = NULL, settled_by = NULL, decided_by = NULL, done_at = NULL,
+		       handoff_md = '', issues_json = '[]', update_time = ?
+		 WHERE id = ?`, now, stagePK); err != nil {
+		return fmt.Errorf("v3: clear settlement of stage %d: %w", stagePK, err)
+	}
+	return nil
+}
+
 // CreateBusinessTask inserts a business card into the project open stage (§7.2).
 // The stage assignment and the whitelist check happen in the same transaction as
 // the insert, so "which stage" and "is that kind allowed" cannot disagree with the
@@ -640,6 +664,13 @@ type RollbackResult struct {
 // RollbackStage re-opens a done stage and pushes every downstream stage that had
 // moved back to pending (§7.6).
 //
+// Every stage the rollback moves (the target and each suspended one) also loses
+// its settlement result and its decision marks, in the same transaction (B1): the
+// revoked round must not keep answering the advance gate, or the next advance would
+// pass the settled check with the handoff of the round the operator just rolled
+// back. The revoked settlement card is recorded on the rollback note instead, so
+// the round stays traceable through the timeline.
+//
 // Historical cards are deliberately untouched: the cards of a suspended stage are
 // what happened in that stage, and the rollback card lists them for the agent to
 // judge. Rollback does not need a settlement: the reason (and the target issue
@@ -668,6 +699,14 @@ func RollbackStage(ctx context.Context, s *storedb.Store, in RollbackInput) (Rol
 			return err
 		}
 
+		// The settlement card this rollback revokes is the last delivered one of the
+		// target. It is read before the marks are cleared, and it is the only record
+		// the timeline keeps of the round that just lost its result.
+		revoked, err := lastSettleCardTx(ctx, tx, target.pk, enum.Done)
+		if err != nil {
+			return err
+		}
+
 		// Order matters: the downstream stages are pushed back first. Re-opening the
 		// target first would put two stages of the project in status open for the
 		// duration of that statement, and ux_project_stages_open forbids exactly
@@ -682,6 +721,12 @@ func RollbackStage(ctx context.Context, s *storedb.Store, in RollbackInput) (Rol
 			}
 			if !pushed {
 				continue
+			}
+			// A suspended stage goes back to pending without a settlement and
+			// without a decision: it will be done a second time, on its own new
+			// round, and the old marks would make that round look already decided.
+			if err := clearStageSettlementTx(ctx, tx, stage.pk, in.Now); err != nil {
+				return err
 			}
 			if err := appendStageNoteTx(ctx, tx, stage.pk, stageNote{
 				At: in.Now, Action: "suspended", By: in.Actor,
@@ -699,13 +744,16 @@ func RollbackStage(ctx context.Context, s *storedb.Store, in RollbackInput) (Rol
 		if !ok {
 			return fmt.Errorf("%w: stage %s", ErrStageNotDone, target.stageID)
 		}
+		if err := clearStageSettlementTx(ctx, tx, target.pk, in.Now); err != nil {
+			return err
+		}
 
 		if err := insertPlatformCardTx(ctx, tx, target.projectPK, target.pk, orchestrateKind, in.Card, in.Now); err != nil {
 			return err
 		}
 		if err := appendStageNoteTx(ctx, tx, target.pk, stageNote{
 			At: in.Now, Action: "rollback", By: in.Actor, Reason: in.Reason,
-			Task: in.Card.TaskID, Suspended: suspended,
+			Settle: revoked, Task: in.Card.TaskID, Suspended: suspended,
 		}); err != nil {
 			return err
 		}

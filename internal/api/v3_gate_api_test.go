@@ -1,6 +1,7 @@
 package api
 
 import (
+	"encoding/json"
 	"net/http"
 	"strings"
 	"testing"
@@ -530,6 +531,226 @@ func TestGateRollbackAndCompletion(t *testing.T) {
 	})
 	if resp.StatusCode != http.StatusConflict || errorCode(t, payload) != "stage_not_done" {
 		t.Fatalf("rollback to a pending stage = %d %s, want 409 stage_not_done", resp.StatusCode, payload)
+	}
+}
+
+// ── §7.6 回退清结算 (AC-B1) ──────────────────────────────────────────────
+
+// settleStageWithHandoff drives one settlement round of a stage over the API and
+// returns the settlement card it created. Running it twice on one stage is the
+// documented re-settle (§7.4): the delivered card is done, so the second dispatch
+// creates a new card instead of reusing the revoked one.
+func settleStageWithHandoff(t *testing.T, a *apiServer, stageID, handoff string) string {
+	t.Helper()
+	heartbeat(t, a, "w_orch", "orchestrate", "settle")
+	resp, payload := a.do(t, http.MethodPost, "/v1/stages/settle", map[string]any{
+		"stage_id": stageID, "actor": "zhang",
+	})
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("settle %s = %d (%s)", stageID, resp.StatusCode, payload)
+	}
+	settled := decodeBody[v3SettleResponse](t, payload)
+	card := claimCard(t, a, "w_orch", "settle")
+	if card.TaskID != settled.SettleTaskID {
+		t.Fatalf("claimed %s, want the settlement card %s", card.TaskID, settled.SettleTaskID)
+	}
+	materialID := deliverMaterial(t, a, "{\"handoff_md\":\""+handoff+"\",\"issues\":[]}")
+	resp, payload = reportCard(t, a, card.TaskID, card.LeaseID, materialID)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("deliver settlement of %s = %d (%s)", stageID, resp.StatusCode, payload)
+	}
+	return settled.SettleTaskID
+}
+
+// cardOf reads one card through the documented read endpoint.
+func cardOf(t *testing.T, a *apiServer, taskID string) v3TaskResponse {
+	t.Helper()
+	resp, payload := a.do(t, http.MethodGet, "/v1/tasks?id="+taskID, nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("get card %s = %d (%s)", taskID, resp.StatusCode, payload)
+	}
+	return decodeBody[v3TaskResponse](t, payload)
+}
+
+// stageTimeline decodes the notes of one stage into key/value entries (§8.2).
+func stageTimeline(t *testing.T, a *apiServer, projectID, stageID string) []map[string]any {
+	t.Helper()
+	for _, stage := range gateStages(t, a, projectID) {
+		if stage.StageID != stageID {
+			continue
+		}
+		out := make([]map[string]any, 0, len(stage.Notes))
+		for _, raw := range stage.Notes {
+			entry := map[string]any{}
+			if err := json.Unmarshal(raw, &entry); err != nil {
+				t.Fatalf("decode note %s of stage %s: %v", raw, stageID, err)
+			}
+			out = append(out, entry)
+		}
+		return out
+	}
+	t.Fatalf("stage %s is not in the listing of project %s", stageID, projectID)
+	return nil
+}
+
+// lastNoteWithAction returns the last timeline entry with the given action.
+func lastNoteWithAction(t *testing.T, timeline []map[string]any, action string) map[string]any {
+	t.Helper()
+	var found map[string]any
+	for _, entry := range timeline {
+		if entry["action"] == action {
+			found = entry
+		}
+	}
+	if found == nil {
+		t.Fatalf("timeline has no %q entry: %v", action, timeline)
+	}
+	return found
+}
+
+// assertStageMarksClearedAPI pins the values a revoked stage answers over the API:
+// no settlement, no decision, no handoff and an empty issue list (AC-B1).
+func assertStageMarksClearedAPI(t *testing.T, stage v3StageResponse) {
+	t.Helper()
+	if stage.SettledAt != nil {
+		t.Errorf("stage %s settled_at = %q, want null", stage.Key, *stage.SettledAt)
+	}
+	if stage.SettledBy != nil {
+		t.Errorf("stage %s settled_by = %q, want null", stage.Key, *stage.SettledBy)
+	}
+	if stage.DecidedBy != nil {
+		t.Errorf("stage %s decided_by = %q, want null", stage.Key, *stage.DecidedBy)
+	}
+	if stage.DoneAt != nil {
+		t.Errorf("stage %s done_at = %q, want null", stage.Key, *stage.DoneAt)
+	}
+	if stage.HandoffMD != "" {
+		t.Errorf("stage %s handoff_md = %q, want empty", stage.Key, stage.HandoffMD)
+	}
+	if len(stage.Issues) != 0 {
+		t.Errorf("stage %s issues = %s, want []", stage.Key, stage.Issues)
+	}
+}
+
+// TestGateRollbackForcesANewSettlement pins AC-B1-1 / AC-B1-2 / AC-B1-3 over the
+// API: after a rollback the target is "never settled" again, so a plain advance is a
+// settle_required that creates no card; the advance after a new settlement carries
+// the new handoff, and both the downstream orchestration card and the advance note
+// point at the new round. The revoked round stays readable as history — the rollback
+// rewrites no card status.
+func TestGateRollbackForcesANewSettlement(t *testing.T) {
+	a := newGateServer(t)
+	projectID := createProject(t, a, "APP", "回退重结算")
+	stages := gateStages(t, a, projectID)
+	intake, solution := stages[0], stages[1]
+
+	// Round 1: settle stage 1 with the first handoff, then advance. Stage 2 opens
+	// with the orchestration card built from that handoff.
+	firstSettle := settleStageWithHandoff(t, a, intake.StageID, "旧交接：立项初版")
+	resp, payload := a.do(t, http.MethodPost, "/v1/stages/advance", map[string]any{
+		"stage_id": intake.StageID, "actor": "zhang",
+	})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("advance %s = %d (%s)", intake.StageID, resp.StatusCode, payload)
+	}
+	firstAdvance := decodeBody[v3AdvanceResponse](t, payload)
+	if firstAdvance.NextStage == nil || firstAdvance.CreatedTaskID == "" {
+		t.Fatalf("advancing stage 1 = %+v, want stage 2 open with its card", firstAdvance)
+	}
+	firstOrchestration := firstAdvance.CreatedTaskID
+	if body := cardOf(t, a, firstOrchestration).DescriptionMD; !strings.Contains(body, "旧交接：立项初版") {
+		t.Fatalf("orchestration card of round 1 does not quote the first handoff:\n%s", body)
+	}
+
+	// §7.6: roll back to stage 1. Its settlement is revoked, which the response says
+	// by clearing every mark; stage 2 goes back to pending.
+	resp, payload = a.do(t, http.MethodPost, "/v1/stages/rollback", map[string]any{
+		"target_stage_id": intake.StageID, "actor": "zhang", "reason": "并发口径不一致",
+	})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("rollback = %d (%s)", resp.StatusCode, payload)
+	}
+	rolled := decodeBody[v3RollbackResponse](t, payload)
+	if rolled.Stage.Status != enum.StageOpen {
+		t.Fatalf("rollback target status = %s, want open", rolled.Stage.Status)
+	}
+	assertStageMarksClearedAPI(t, rolled.Stage)
+	if len(rolled.Suspended) != 1 || rolled.Suspended[0].StageID != solution.StageID {
+		t.Fatalf("suspended = %+v, want stage 2 alone", rolled.Suspended)
+	}
+	if rolled.Suspended[0].Status != enum.StagePending {
+		t.Errorf("suspended stage status = %s, want pending", rolled.Suspended[0].Status)
+	}
+
+	// The gate reads the marks: a plain advance is refused and creates no card.
+	resp, payload = a.do(t, http.MethodPost, "/v1/stages/advance", map[string]any{
+		"stage_id": intake.StageID, "actor": "zhang",
+	})
+	if resp.StatusCode != http.StatusConflict || errorCode(t, payload) != "settle_required" {
+		t.Fatalf("advance after the rollback = %d %s, want 409 settle_required", resp.StatusCode, payload)
+	}
+	cardIDs := func() []string {
+		ids := make([]string, 0, 4)
+		for _, card := range stageCards(t, a, solution.StageID) {
+			ids = append(ids, card.TaskID)
+		}
+		return ids
+	}
+	afterRefusal := cardIDs()
+	if len(afterRefusal) != 1 || afterRefusal[0] != firstOrchestration {
+		t.Fatalf("cards of stage 2 after the refused advance = %v, want only %s", afterRefusal, firstOrchestration)
+	}
+
+	// Round 2: settle again — a new card, not the revoked one — and advance.
+	secondSettle := settleStageWithHandoff(t, a, intake.StageID, "新交接：口径已统一")
+	if secondSettle == firstSettle {
+		t.Fatalf("re-settle reused the revoked settlement card %s", firstSettle)
+	}
+	resp, payload = a.do(t, http.MethodPost, "/v1/stages/advance", map[string]any{
+		"stage_id": intake.StageID, "actor": "zhang",
+	})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("advance after the re-settlement = %d (%s)", resp.StatusCode, payload)
+	}
+	secondAdvance := decodeBody[v3AdvanceResponse](t, payload)
+	secondOrchestration := secondAdvance.CreatedTaskID
+	if secondOrchestration == "" || secondOrchestration == firstOrchestration {
+		t.Fatalf("orchestration card of round 2 = %q, want a new card", secondOrchestration)
+	}
+
+	body := cardOf(t, a, secondOrchestration).DescriptionMD
+	if !strings.Contains(body, "新交接：口径已统一") {
+		t.Errorf("orchestration card of round 2 does not quote the new handoff:\n%s", body)
+	}
+	if strings.Contains(body, "旧交接：立项初版") {
+		t.Errorf("orchestration card of round 2 still quotes the rolled-back handoff:\n%s", body)
+	}
+
+	// The timeline points at the new round: the rollback note names the revoked
+	// settlement card, the last advance note the new one and the card it opened.
+	timeline := stageTimeline(t, a, projectID, intake.StageID)
+	if got, _ := lastNoteWithAction(t, timeline, "rollback")["settle"].(string); got != firstSettle {
+		t.Errorf("rollback note settle = %q, want the revoked settlement card %s", got, firstSettle)
+	}
+	lastAdvance := lastNoteWithAction(t, timeline, "advance")
+	if got, _ := lastAdvance["settle"].(string); got != secondSettle {
+		t.Errorf("advance note settle = %q, want the new settlement card %s", got, secondSettle)
+	}
+	if got, _ := lastAdvance["task"].(string); got != secondOrchestration {
+		t.Errorf("advance note task = %q, want the new orchestration card %s", got, secondOrchestration)
+	}
+
+	// A rollback rewrites no card: the revoked settlement card is still done and the
+	// round 1 orchestration card still carries what it was created with.
+	if got := cardOf(t, a, firstSettle).Status; got != enum.Done {
+		t.Errorf("revoked settlement card status = %s, want done", got)
+	}
+	firstCard := cardOf(t, a, firstOrchestration)
+	if firstCard.Status != enum.Ready {
+		t.Errorf("round 1 orchestration card status = %s, want ready (untouched)", firstCard.Status)
+	}
+	if !strings.Contains(firstCard.DescriptionMD, "旧交接：立项初版") {
+		t.Errorf("round 1 orchestration card body was rewritten:\n%s", firstCard.DescriptionMD)
 	}
 }
 

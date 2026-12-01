@@ -546,6 +546,213 @@ func TestOpenProjectStageGateTransitionsStillSucceed(t *testing.T) {
 	}
 }
 
+// ── 回退清结算与决策标记 (AC-B1) ──────────────────────────────────────────
+
+// assertStageMarksCleared pins the values a stage row carries after a rollback
+// revoked its round: no settlement, no decision, no handed-down text and no issue
+// list. A stage that went back to open/pending is "never settled" again (B1).
+func assertStageMarksCleared(t *testing.T, stage ProjectStage) {
+	t.Helper()
+	if stage.SettledAt != nil {
+		t.Errorf("stage %s settled_at = %q, want nil (the settlement was revoked)", stage.Key, *stage.SettledAt)
+	}
+	if stage.SettledBy != nil {
+		t.Errorf("stage %s settled_by = %q, want nil", stage.Key, *stage.SettledBy)
+	}
+	if stage.DecidedBy != nil {
+		t.Errorf("stage %s decided_by = %q, want nil", stage.Key, *stage.DecidedBy)
+	}
+	if stage.DoneAt != nil {
+		t.Errorf("stage %s done_at = %q, want nil", stage.Key, *stage.DoneAt)
+	}
+	if stage.HandoffMD != "" {
+		t.Errorf("stage %s handoff_md = %q, want empty (the rolled-back round handed nothing down)", stage.Key, stage.HandoffMD)
+	}
+	if stage.IssuesJSON != "[]" {
+		t.Errorf("stage %s issues_json = %q, want []", stage.Key, stage.IssuesJSON)
+	}
+}
+
+// settleStageForTest drives one stage through the real settlement path — dispatch,
+// claim, deliver — so the stage row carries a delivered result and the stage owns a
+// done settlement card. The gate tests need that card: it is what a rollback revokes.
+func settleStageForTest(t *testing.T, st *storedb.Store, stageID, settleTaskID, handoff, issuesJSON string) {
+	t.Helper()
+	ctx := context.Background()
+	if _, err := SettleStage(ctx, st, SettleInput{
+		StageID: stageID, Actor: "zhang", Now: testNow,
+		Card: PlatformCard{TaskID: settleTaskID, Title: "结算", Body: "x"},
+	}); err != nil {
+		t.Fatalf("settle %s: %v", stageID, err)
+	}
+	seedWorkerKinds(t, st, "w_settle", testNow, enum.Settle)
+	claimed, err := ClaimTask(ctx, st, ClaimInput{
+		Kind: enum.Settle, WorkerID: "w_settle", LeaseID: "l_" + settleTaskID,
+		Now: testNow, LeaseUntil: testUntil,
+	})
+	if err != nil {
+		t.Fatalf("claim settlement of %s: %v", stageID, err)
+	}
+	if claimed.TaskID != settleTaskID {
+		t.Fatalf("claimed %s, want the settlement card %s", claimed.TaskID, settleTaskID)
+	}
+	materialPK, err := CreateMaterialRecord(ctx, st, CreateMaterialInput{
+		MaterialID: "m_" + settleTaskID, Kind: enum.MaterialReport, Title: "结算",
+		UploadedBy: "w_settle", Now: testNow,
+	})
+	if err != nil {
+		t.Fatalf("settlement material of %s: %v", stageID, err)
+	}
+	if err := CompleteSettle(ctx, st, SettleReportInput{
+		TaskID: settleTaskID, LeaseID: "l_" + settleTaskID, MaterialID: materialPK,
+		HandoffMD: handoff, IssuesJSON: issuesJSON, Now: testNow,
+	}); err != nil {
+		t.Fatalf("deliver settlement of %s: %v", stageID, err)
+	}
+}
+
+// TestRollbackClearsTargetSettlementMarks pins AC-B1-1 at the store layer: the
+// rollback target loses its settlement result and its decision marks in the same
+// transaction, so the advance gate answers settle_required again instead of passing
+// on the marks of the round the operator just rolled back — and the refused advance
+// creates no card. The rollback note keeps the revoked settlement card, which is all
+// that is left of that round on the stage row.
+func TestRollbackClearsTargetSettlementMarks(t *testing.T) {
+	st := testStore(t)
+	ctx := context.Background()
+	gateProjectWithStages(t, st)
+
+	settleStageForTest(t, st, "ps_intake", "t_settle_intake", "立项交接",
+		"[{\"stage\":\"solution\",\"detail\":\"并发口径要一致\"}]")
+	if _, err := AdvanceStage(ctx, st, AdvanceInput{
+		StageID: "ps_intake", Actor: "zhang", Now: testNow,
+		Next: &PlatformCard{TaskID: "t_orch_solution", Title: "编排", Body: "x"},
+	}); err != nil {
+		t.Fatalf("advance to solution: %v", err)
+	}
+	before := stageByID(t, st, "ps_intake")
+	if before.SettledAt == nil || before.SettledBy == nil || before.DecidedBy == nil || before.DoneAt == nil {
+		t.Fatalf("stage before the rollback = settled_at %v settled_by %v decided_by %v done_at %v, want all set",
+			before.SettledAt, before.SettledBy, before.DecidedBy, before.DoneAt)
+	}
+
+	if _, err := RollbackStage(ctx, st, RollbackInput{
+		TargetStageID: "ps_intake", Actor: "zhang", Reason: "并发口径不一致", Now: testNow,
+		Card: PlatformCard{TaskID: "t_orch_back", Title: "回退编排", Body: "回退理由：并发口径不一致"},
+	}); err != nil {
+		t.Fatalf("rollback: %v", err)
+	}
+
+	stage := stageByID(t, st, "ps_intake")
+	if stage.Status != enum.StageOpen {
+		t.Fatalf("rollback target status = %s, want open", stage.Status)
+	}
+	assertStageMarksCleared(t, stage)
+
+	// The gate reads the marks, so the second advance is a settle_required again.
+	_, err := AdvanceStage(ctx, st, AdvanceInput{
+		StageID: "ps_intake", Actor: "zhang", Now: testNow,
+		Next: &PlatformCard{TaskID: "t_orch_again", Title: "重复", Body: "x"},
+	})
+	if !errors.Is(err, ErrSettleRequired) {
+		t.Fatalf("advance after the rollback = %v, want ErrSettleRequired", err)
+	}
+	if _, err := GetTask(ctx, st.Read(), "t_orch_again"); !errors.Is(err, ErrTaskNotFound) {
+		t.Errorf("card of the refused advance = %v, want it never created", err)
+	}
+	if got := countStageCards(t, st, "ps_solution", enum.Orchestrate); got != 1 {
+		t.Errorf("orchestration cards of the downstream stage = %d, want 1 (the refused advance created none)", got)
+	}
+
+	// The marks are gone, the timeline is not: the rollback note names the settlement
+	// card whose result was just revoked.
+	notes := stageByID(t, st, "ps_intake").NotesJSON
+	if !containsAll(notes, "\"action\":\"rollback\"", "\"settle\":\"t_settle_intake\"") {
+		t.Errorf("rollback note = %s, want it to name the revoked settlement card t_settle_intake", notes)
+	}
+	// The revoked settlement card itself is history and keeps its status.
+	settleCard, err := GetTask(ctx, st.Read(), "t_settle_intake")
+	if err != nil {
+		t.Fatalf("get the revoked settlement card: %v", err)
+	}
+	if settleCard.Status != enum.Done {
+		t.Errorf("revoked settlement card status = %s, want done (a rollback does not rewrite cards)", settleCard.Status)
+	}
+}
+
+// TestRollbackClearsSuspendedStageMarks pins AC-B1-2 at the store layer, on its own:
+// a downstream stage that had already been completed becomes pending again **and**
+// loses the marks of that round. Keeping them would let the stage be advanced a
+// second time without a new settlement, carrying the old handoff downstream.
+func TestRollbackClearsSuspendedStageMarks(t *testing.T) {
+	st := testStore(t)
+	ctx := context.Background()
+	project := gateProjectWithStages(t, st)
+
+	// Walk the whole project: every stage is settled and advanced, so stage 2 and
+	// stage 3 are done — the two rows a rollback to stage 1 has to push back.
+	settleStageForTest(t, st, "ps_intake", "t_settle_intake", "立项交接", "[]")
+	if _, err := AdvanceStage(ctx, st, AdvanceInput{
+		StageID: "ps_intake", Actor: "zhang", Now: testNow,
+		Next: &PlatformCard{TaskID: "t_orch_solution", Title: "编排", Body: "x"},
+	}); err != nil {
+		t.Fatalf("advance to solution: %v", err)
+	}
+	if _, err := CreateTask(ctx, st, CreateTaskInput{
+		ProjectID: project.ProjectID, TaskID: "t_design", Kind: enum.Design,
+		ProjectStageID: "ps_solution", Title: "方案", MaxAttempts: 3, Now: testNow,
+	}); err != nil {
+		t.Fatalf("create card of the open stage: %v", err)
+	}
+	claimReportApprove(t, st, "t_design", enum.Design)
+	settleStageForTest(t, st, "ps_solution", "t_settle_solution", "方案交接",
+		"[{\"stage\":\"delivery\",\"detail\":\"交付口径待定\"}]")
+	if _, err := AdvanceStage(ctx, st, AdvanceInput{
+		StageID: "ps_solution", Actor: "zhang", Now: testNow,
+		Next: &PlatformCard{TaskID: "t_orch_delivery", Title: "编排", Body: "x"},
+	}); err != nil {
+		t.Fatalf("advance to delivery: %v", err)
+	}
+	settleStageForTest(t, st, "ps_delivery", "t_settle_delivery", "交付交接", "[]")
+	if _, err := AdvanceStage(ctx, st, AdvanceInput{
+		StageID: "ps_delivery", Actor: "zhang", Now: testNow,
+	}); err != nil {
+		t.Fatalf("complete the last stage: %v", err)
+	}
+	for _, stageID := range []string{"ps_solution", "ps_delivery"} {
+		stage := stageByID(t, st, stageID)
+		if stage.Status != enum.StageDone || stage.SettledAt == nil || stage.DoneAt == nil {
+			t.Fatalf("stage %s before the rollback = %s settled_at %v done_at %v, want done and settled",
+				stage.Key, stage.Status, stage.SettledAt, stage.DoneAt)
+		}
+	}
+
+	result, err := RollbackStage(ctx, st, RollbackInput{
+		TargetStageID: "ps_intake", Actor: "zhang", Reason: "并发口径不一致", Now: testNow,
+		Card: PlatformCard{TaskID: "t_orch_back", Title: "回退编排", Body: "回退理由：并发口径不一致"},
+	})
+	if err != nil {
+		t.Fatalf("rollback: %v", err)
+	}
+	if len(result.Suspended) != 2 {
+		t.Fatalf("suspended = %d (%+v), want solution and delivery", len(result.Suspended), result.Suspended)
+	}
+	for _, suspended := range result.Suspended {
+		if suspended.Status != enum.StagePending {
+			t.Errorf("suspended stage %s = %s, want pending", suspended.Key, suspended.Status)
+		}
+	}
+	// Read them again: the response is built from the same rows, but the assertion
+	// belongs to the stored state.
+	for _, stageID := range []string{"ps_solution", "ps_delivery"} {
+		stage := stageByID(t, st, stageID)
+		if stage.Status != enum.StagePending {
+			t.Errorf("stage %s after the rollback = %s, want pending", stage.Key, stage.Status)
+		}
+		assertStageMarksCleared(t, stage)
+	}
+}
+
 // containsAll reports whether every needle appears in haystack.
 func containsAll(haystack string, needles ...string) bool {
 	for _, needle := range needles {
