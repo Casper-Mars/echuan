@@ -375,9 +375,12 @@ func (h *v3Handler) listOrGetProject(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, v3ProjectListResponse{Items: items, NextAfterID: next})
 }
 
+// v3UpdateProjectRequest is the PATCH /v1/projects body. The fields are
+// pointers so that "not sent" (or an explicit JSON null) stays distinguishable
+// from "sent empty": only the former leaves the stored column alone (B4).
 type v3UpdateProjectRequest struct {
-	Name      string `json:"name"`
-	ContextMD string `json:"context_md"`
+	Name      *string `json:"name"`
+	ContextMD *string `json:"context_md"`
 }
 
 func (h *v3Handler) updateProject(w http.ResponseWriter, r *http.Request) {
@@ -530,11 +533,14 @@ func (h *v3Handler) listOrGetTask(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, v3TaskListResponse{Items: items})
 }
 
+// updateTaskRequest is the PATCH /v1/tasks body. Same pointer rule as the
+// project patch: nil (absent or JSON null) means "keep the stored value", while
+// "" / 0 is a value the caller asked for and does clear the field (B4).
 type updateTaskRequest struct {
-	Title         string `json:"title"`
-	DescriptionMD string `json:"description_md"`
-	ContextMD     string `json:"context_md"`
-	Priority      int    `json:"priority"`
+	Title         *string `json:"title"`
+	DescriptionMD *string `json:"description_md"`
+	ContextMD     *string `json:"context_md"`
+	Priority      *int    `json:"priority"`
 }
 
 func (h *v3Handler) updateTask(w http.ResponseWriter, r *http.Request) {

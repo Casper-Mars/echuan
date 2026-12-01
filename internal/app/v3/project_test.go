@@ -168,7 +168,7 @@ func TestUpdateProject(t *testing.T) {
 	project, _ := projects.CreateProject(context.Background(), CreateProjectRequest{ProductID: "APP", Name: "旧名"})
 
 	updated, err := projects.UpdateProject(context.Background(), UpdateProjectRequest{
-		ProjectID: project.ProjectID, Name: "新名", ContextMD: "新上下文", Actor: "cto",
+		ProjectID: project.ProjectID, Name: strPtr("新名"), ContextMD: strPtr("新上下文"), Actor: "cto",
 	})
 	if err != nil {
 		t.Fatalf("UpdateProject: %v", err)
@@ -177,7 +177,7 @@ func TestUpdateProject(t *testing.T) {
 		t.Errorf("updated = %+v", updated)
 	}
 	if _, err := projects.UpdateProject(context.Background(), UpdateProjectRequest{
-		ProjectID: "NOPE-1", Name: "x",
+		ProjectID: "NOPE-1", Name: strPtr("x"),
 	}); StatusOf(err) != 404 {
 		t.Fatalf("update missing = %d (%v), want 404", StatusOf(err), err)
 	}
