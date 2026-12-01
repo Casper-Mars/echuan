@@ -637,7 +637,7 @@ export type ToolMethodName = (typeof TOOL_METHODS)[number]
  * `api/openapi.yaml` 的 `paths` 下原样找到（单测解析 yaml 校验）。
  *
  * 注意：其余工具共用这 22 条 operation（`echuan_worker_info` 零 HTTP）——
- * `updateProduct` / `deleteProduct` 已由 `echuan_product_update` / `echuan_product_delete` 装配；
+ * `updateProduct` 已由 `echuan_product_update` 装配；`deleteProduct` 无对应工具（客户端方法留着，工具面没装）；
  * `listProjects` / `listWorkItems` 各由一个 GET 同时承担「列表」与「按 id 取详情」两种工具语义。
  * V3 方法大多不走这张表（工具层直接按 `/v1/tasks` 等路径调用），`getV3Flow` 随
  * `echuan_stage_list` 新增，按「新方法也登记 operation」的约定补上一行。

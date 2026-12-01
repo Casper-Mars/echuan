@@ -255,20 +255,20 @@ describe('exclude 校验', () => {
 })
 
 describe('preset 工具子路径', () => {
-  it('leader 注册 20 个（10 写 + 10 读），dispose 后全部注销', async () => {
+  it('leader 注册 21 个（11 写 + 10 读），dispose 后全部注销', async () => {
     vi.spyOn(console, 'log').mockImplementation(() => {})
     const fake = createFakeContext()
     apply(fake.ctx, undefined)
     await waitForService(fake)
 
     applyLeader(fake.ctx)
-    expect(fake.registrations).toHaveLength(20)
+    expect(fake.registrations).toHaveLength(21)
     expect(fake.registrations).toEqual([...TOOL_NAMES])
     fake.disposeAll()
     expect(fake.registrations).toEqual([])
   })
 
-  it('requester 注册 17 个：10 读 + 7 写，不含 claim/renew/product_create', async () => {
+  it('requester 注册 17 个：10 读 + 7 写，不含 claim/renew/product_create/product_update', async () => {
     vi.spyOn(console, 'log').mockImplementation(() => {})
     const fake = createFakeContext()
     apply(fake.ctx, undefined)
@@ -277,7 +277,12 @@ describe('preset 工具子路径', () => {
     applyRequester(fake.ctx)
     expect(fake.registrations).toHaveLength(17)
     expect([...fake.registrations].sort()).toEqual([...REQUESTER_TOOL_NAMES].sort())
-    for (const name of ['echuan_task_claim', 'echuan_task_renew', 'echuan_product_create']) {
+    for (const name of [
+      'echuan_task_claim',
+      'echuan_task_renew',
+      'echuan_product_create',
+      'echuan_product_update',
+    ]) {
       expect(fake.registrations).not.toContain(name)
     }
   })
@@ -299,14 +304,14 @@ describe('preset 工具子路径', () => {
   it('host exclude 会传递到子路径', async () => {
     vi.spyOn(console, 'log').mockImplementation(() => {})
     const fake = createFakeContext()
-    // 新增的 `echuan_stage_list` 也走同一套 `exclude`：裁掉后 leader 是 20 - 3 = 17。
+    // 新增的 `echuan_stage_list` 也走同一套 `exclude`：裁掉后 leader 是 21 - 3 = 18。
     apply(fake.ctx, {
       exclude: ['echuan_project_create', 'echuan_task_create', 'echuan_stage_list'],
     })
     await waitForService(fake)
 
     applyLeader(fake.ctx)
-    expect(fake.registrations).toHaveLength(17)
+    expect(fake.registrations).toHaveLength(18)
     expect(fake.registrations).not.toContain('echuan_project_create')
     expect(fake.registrations).not.toContain('echuan_task_create')
     expect(fake.registrations).not.toContain('echuan_stage_list')

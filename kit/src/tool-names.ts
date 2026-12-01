@@ -1,9 +1,10 @@
 /**
  * 工具名清单与 `exclude` 校验（**唯一真源**）。
  *
- * V3 工具面：20 个 = 10 写 + 10 读。
+ * V3 工具面：21 个 = 11 写 + 10 读。
  * - 写：任务执行 6 个（claim/renew/report/create/update/attach）
  *       项目 4 个（create/close/reopen/product_create）
+ *       产品 1 个（product_update；product_delete 尚未装配）
  * - 读：inbox / product_list / project_list / project_get / stage_list /
  *       project_stage_list / task_list / task_get / material_get / worker_info
  *
@@ -22,6 +23,7 @@ export const WRITE_TOOL_NAMES = [
   'echuan_project_close',
   'echuan_project_reopen',
   'echuan_product_create',
+  'echuan_product_update',
 ] as const
 
 export const READ_TOOL_NAMES = [
