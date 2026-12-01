@@ -5,7 +5,7 @@
 // 校验与保存都在 lib/identity（1–64 字符、trim 后非空、不以 agent: 开头）：本文件只负责显示原因。
 import { useEffect, useState } from 'react'
 import { Button, ConfirmModal, TextField } from '../../ui'
-import { saveIdentity } from '../../lib/identity'
+import { DEFAULT_IDENTITY, saveIdentity } from '../../lib/identity'
 import { zIndex } from '../../theme/tokens'
 
 export interface IdentityDialogProps {
@@ -61,7 +61,9 @@ export function IdentityDialog({ opened, identity, onClose }: IdentityDialogProp
           error={error}
           description="推进 / 回退 / 结算会记在这个名字下。平台不做鉴权：它只是一个自述字段，1–64 个字符，不能以 agent: 开头。"
         />
-        <p className="bp-identity__hint">清空并保存 = 回到「未设定」：那时三个阶段动作会全部禁用并给出原因。</p>
+        <p className="bp-identity__hint">
+          {'不需要设置也能用：没填过时用系统默认身份 ' + DEFAULT_IDENTITY + '。清空并保存 = 回到这个默认值。'}
+        </p>
         <div className="bp-identity__actions">
           <Button
             variant="ghost"

@@ -40,9 +40,9 @@ function buildOptions(client: Record<string, any>, identity: WorkerIdentity = { 
 }
 
 describe('V3 工具清单', () => {
-  it('恰好 20 个：10 写 + 10 读，旧 work_* 全部消失', () => {
+  it('恰好 21 个：11 写 + 10 读，旧 work_* 全部消失', () => {
     const { tools } = buildOptions({})
-    expect(tools).toHaveLength(20)
+    expect(tools).toHaveLength(21)
     expect(tools.filter(tool => tool.name.startsWith('echuan_task_'))).toHaveLength(8)
     expect(tools.some(tool => tool.name.startsWith('echuan_work_'))).toBe(false)
     expect(tools.some(tool => tool.name === 'echuan_spec_create')).toBe(false)
@@ -248,6 +248,146 @@ const product = {
   license: 'MIT',
   project_count: 2,
 }
+
+/* ------------------------------------------------------------------ *
+ * echuan_product_update：改产品（issue #207）
+ *
+ * 决策 D2：参数校验全部交平台——id 不走 requireText（空 id 也照发，由平台 400 判定）；
+ * body 只装调用方真的传了的键，`product_id` 不开放（平台会 400 is immutable）。
+ * 本地只在两种「回包不可核对」时抛错：平台 204、回包缺 product_id。
+ * ------------------------------------------------------------------ */
+
+describe('echuan_product_update：改产品（issue #207）', () => {
+  const updated = {
+    ...product,
+    description: '驿传平台',
+    update_time: '2026-11-30T00:00:00.000Z',
+  }
+
+  it('参数 5 项、全部不 required、不开放 product_id', () => {
+    const { byName } = buildOptions({})
+    const tool = byName.get('echuan_product_update')!
+    const parameters = tool.parameters as {
+      properties?: Record<string, { type?: string; required?: boolean }>
+    }
+
+    expect(Object.keys(parameters.properties ?? {})).toEqual(['id', 'name', 'git_url', 'description', 'license'])
+    for (const [key, schema] of Object.entries(parameters.properties ?? {})) {
+      expect(schema.required, `参数 ${key} 不应被标成 required`).not.toBe(true)
+    }
+    expect(parameters.properties).not.toHaveProperty('product_id')
+    expect(tool.description).toContain('product_id')
+  })
+
+  it('空 id 不本地拦：updateProduct 仍被调用 1 次（由平台 400 id is required 判定）', async () => {
+    const updateProduct = vi.fn().mockResolvedValue(ok(updated))
+    const { byName } = buildOptions({ updateProduct })
+
+    const { value } = await runAndRender(byName, 'echuan_product_update', { id: '', name: '新名字' })
+
+    expect(updateProduct).toHaveBeenCalledTimes(1)
+    expect(updateProduct).toHaveBeenCalledWith({ id: '', name: '新名字' })
+    expect(value).toMatchObject({ kind: 'product_updated' })
+  })
+
+  it('完全不传 id 也照发一次（id 落空串，不抛本地校验错）', async () => {
+    const updateProduct = vi.fn().mockResolvedValue(ok(updated))
+    const { byName } = buildOptions({ updateProduct })
+
+    await runAndRender(byName, 'echuan_product_update', { name: '新名字' })
+
+    expect(updateProduct).toHaveBeenCalledTimes(1)
+    expect(updateProduct).toHaveBeenCalledWith({ id: '', name: '新名字' })
+  })
+
+  it('只发传入的键：没传的字段不进 body，硬塞 product_id 也不会外发', async () => {
+    const updateProduct = vi.fn().mockResolvedValue(ok(updated))
+    const { byName } = buildOptions({ updateProduct })
+
+    await runAndRender(byName, 'echuan_product_update', {
+      id: 'ECHUAN',
+      license: 'Apache-2.0',
+      product_id: 'HACK',
+    })
+
+    expect(updateProduct).toHaveBeenCalledTimes(1)
+    // product_id 不在工具参数里：调用方硬塞也只会被忽略，不会进 PATCH body。
+    expect(updateProduct).toHaveBeenCalledWith({ id: 'ECHUAN', license: 'Apache-2.0' })
+  })
+
+  it('成功：规范值含 product_id，文本回显编号 / 名称 / 仓库 / 许可 / 描述 / 项目数 / 更新时间', async () => {
+    const updateProduct = vi.fn().mockResolvedValue(ok(updated))
+    const { byName } = buildOptions({ updateProduct })
+
+    const { value, text } = await runAndRender(byName, 'echuan_product_update', {
+      id: 'ECHUAN',
+      name: '驿传',
+    })
+
+    expect(value).toMatchObject({ kind: 'product_updated', product_id: 'ECHUAN' })
+    expect(text.split('\n')[0]).toBe('✅ 产品已更新：ECHUAN')
+    expect(text).toContain('- product_id：ECHUAN')
+    expect(text).toContain('- 名称：驿传')
+    expect(text).toContain('- 仓库：https://github.com/Casper-Mars/echuan')
+    expect(text).toContain('- 许可：MIT')
+    expect(text).toContain('- 描述：驿传平台')
+    expect(text).toContain('- 项目数：2')
+    expect(text).toContain('- 更新时间：2026-11-30T00:00:00.000Z')
+  })
+
+  it('回包缺字段时渲染「无」，无 project_count / update_time 时不写这两行', async () => {
+    const updateProduct = vi.fn().mockResolvedValue(ok({ product_id: 'ECHUAN' }))
+    const { byName } = buildOptions({ updateProduct })
+
+    const { text } = await runAndRender(byName, 'echuan_product_update', { id: 'ECHUAN', name: 'x' })
+
+    expect(text.split('\n')[0]).toBe('✅ 产品已更新：ECHUAN')
+    expect(text).toContain('- 名称：无')
+    expect(text).toContain('- 仓库：无')
+    expect(text).toContain('- 许可：无')
+    expect(text).toContain('- 描述：无')
+    expect(text).not.toContain('- 项目数：')
+    expect(text).not.toContain('- 更新时间：')
+  })
+
+  it('平台 204 → 本地报 unexpected_empty，不猜结果、不重试', async () => {
+    const updateProduct = vi.fn().mockResolvedValue({ kind: 'empty', status: 204, message: 'no content' })
+    const { byName } = buildOptions({ updateProduct })
+
+    await expect(
+      byName.get('echuan_product_update')!.execute({ id: 'ECHUAN', name: '新名字' } as any, {} as any),
+    ).rejects.toThrow(/204/)
+    expect(updateProduct).toHaveBeenCalledTimes(1)
+  })
+
+  it('回包缺 product_id → 本地报错，不返回无编号的规范值', async () => {
+    const updateProduct = vi.fn().mockResolvedValue(ok({ name: '新名字' }))
+    const { byName } = buildOptions({ updateProduct })
+
+    await expect(
+      byName.get('echuan_product_update')!.execute({ id: 'ECHUAN', name: '新名字' } as any, {} as any),
+    ).rejects.toThrow(/product_id/)
+  })
+
+  it('平台 400（product_id is immutable）透传 code 与平台事实，只发一次请求', async () => {
+    const updateProduct = vi.fn().mockRejectedValue(
+      new EchuanApiError({
+        code: 'invalid_argument',
+        status: 400,
+        message: '产品 ECHUAN 的修改被平台拒绝：product_id is immutable。',
+        platformMessage: 'product "ECHUAN" patch rejected',
+        hint: '下一步：product_id 不可改，改其他字段。',
+        details: [{ field: 'product_id', reason: 'is immutable' }],
+      }),
+    )
+    const { byName } = buildOptions({ updateProduct })
+
+    await expect(
+      byName.get('echuan_product_update')!.execute({ id: 'ECHUAN', name: '新名字' } as any, {} as any),
+    ).rejects.toThrow(/is immutable/)
+    expect(updateProduct).toHaveBeenCalledTimes(1)
+  })
+})
 
 /** 走真实路径：execute 拿规范值，再用该工具的 `output.render` 渲染成模型可见文本。 */
 async function runAndRender(
@@ -884,7 +1024,7 @@ describe('V3 渲染兜底：任何情况都不返回空串', () => {
     expect(text).toContain('t_1')
   })
 
-  it('20 个工具的 render 对空/异常规范值都不返回空串', () => {
+  it('21 个工具的 render 对空/异常规范值都不返回空串', () => {
     const { tools } = buildOptions({})
     const values: unknown[] = [undefined, null, {}, { items: [] }, '']
     for (const tool of tools) {

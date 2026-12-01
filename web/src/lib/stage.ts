@@ -112,7 +112,7 @@ export interface StageActionsInput {
   dataError?: boolean
   /** 提交中（推进/回退/结算请求在飞）：全部禁用防重复 */
   submitting?: boolean
-  /** 页头身份：为空时三个动作全部禁用（actor 是必填的自述字段） */
+  /** 页头身份：正常永远非空（lib/identity 有系统默认身份）；空串只是兜底，三个动作随之禁用 */
   identity?: string
 }
 
@@ -173,7 +173,7 @@ export function stageActions(stage: Stage | null, input: StageActionsInput): Sta
     reason = '阶段数据没读全：先重试，动作暂时全部禁用。'
     reasonTone = 'warn'
   } else if (!hasIdentity && (isOpen || stage.status === 'done')) {
-    reason = '还没有设定身份：推进 / 回退会记在这个名字下，先在页头设定一个名字。'
+    reason = '还没有设定身份：结算 / 推进 / 回退都会记在这个名字下，先在页头设定一个名字。'
     reasonTone = 'warn'
   } else if (!isOpen) {
     reason = '只有进行中的阶段能推进或结算。'
