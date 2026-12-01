@@ -74,8 +74,8 @@ func TestFlowEndpointServesBothSegments(t *testing.T) {
 	if flow.Source != path {
 		t.Errorf("source = %q, want %q", flow.Source, path)
 	}
-	if flow.Scheme != 3 {
-		t.Errorf("scheme = %d, want 3", flow.Scheme)
+	if flow.Scheme != 4 {
+		t.Errorf("scheme = %d, want 4", flow.Scheme)
 	}
 	if len(flow.Fingerprint) != 12 {
 		t.Errorf("fingerprint = %q, want 12 characters", flow.Fingerprint)

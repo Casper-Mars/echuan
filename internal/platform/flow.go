@@ -14,14 +14,20 @@ import (
 // values match enum.MaterialKind, which is what lands in materials.kind.
 var MaterialNames = []string{"requirement", "design", "plan", "report", "context", "other"}
 
-// BuiltinNames maps the ids the existing database already uses to the kind name
-// that id must keep (R6). Renaming them would silently reinterpret every
-// historical task.
+// BuiltinNames maps the reserved ids to the kind name that id must keep (R6).
+// Renaming them would silently reinterpret every historical task.
+//
+// The platform ids 5 and 6 are reserved the same way, which is what lets a
+// flow.kinds[] entry declare them for their review switch only: a declaration
+// that renames them is refused here instead of creating a configurable platform
+// task type (#209 §5.7).
 var BuiltinNames = map[int]string{
 	1: "requirement",
 	2: "design",
 	3: "breakdown",
 	4: "dev",
+	5: "orchestrate",
+	6: "settle",
 }
 
 // Kind is one business task type: one entry of flow.kinds[] (tech design
@@ -30,6 +36,11 @@ var BuiltinNames = map[int]string{
 // A kind is what a task *is*: its id lands in tasks.kind, its name is the public
 // identifier (HTTP kind values, kit preset keys, agent heartbeat lists) and its
 // material is the category of the artifact a task of that kind produces.
+//
+// Since config scheme 4 a kind also carries its review switch: SkipReview false
+// (the default, i.e. the field left out) means a delivery waits for a human
+// decision, SkipReview true means the delivery closes the card as done (§5.7 of
+// the #209 design). The switch is configuration, never a code special case.
 //
 // A kind is deliberately not a stage any more. Config scheme 3 splits the old
 // single flow.stages[] array into flow.kinds[] (this type) and flow.stages[]
@@ -48,6 +59,12 @@ type Kind struct {
 	Label string
 	// Material is the material category a task of this kind produces (R5).
 	Material string
+	// SkipReview is the review switch of this task type. False (the default when
+	// the field is left out) keeps the scheme-3 behaviour: a report moves the card
+	// to in_review and a human decides. True closes the card on delivery: the
+	// output attachment is written, the task goes straight to done, nothing enters
+	// in_review and no gate decision is recorded.
+	SkipReview bool
 }
 
 // LabelOrName returns the display name, falling back to the identifier.
@@ -100,10 +117,14 @@ func (s Stage) LabelOrName() string {
 // PlatformKind is one of the two task types the platform owns (§4.3): 编排
 // (orchestrate, id 5) and 结算 (settle, id 6).
 //
-// They are built in and never configured: they may not appear in flow.kinds[]
-// (R2/R3), may not appear in a stage whitelist (R9) and are only ever created by
-// the platform itself. GET /v1/flow still returns them, marked platform: true, so
-// a client can render them and tell them apart from the business kinds.
+// Their *identity* is built in and never configurable: the id, the name, the label
+// and the material in this table are what the platform creates, they may not join
+// a stage whitelist (R9) and they never enter FlowConfig.Kinds. Since config scheme
+// 4 exactly one thing about them is configuration — the review switch: they may be
+// declared in flow.kinds[] with nothing but skipReview, which is why R2 validates
+// their identity instead of forbidding the entry (tech design #209 §5.7). GET
+// /v1/flow still returns them as built-in rows marked platform: true, so a client
+// can render them and tell them apart from the business kinds.
 type PlatformKind struct {
 	// ID is the id stored in tasks.kind (5 or 6).
 	ID int
@@ -120,6 +141,20 @@ type PlatformKind struct {
 var platformKinds = []PlatformKind{
 	{ID: int(enum.Orchestrate), Name: "orchestrate", Label: "编排", Material: "report"},
 	{ID: int(enum.Settle), Name: "settle", Label: "结算", Material: "report"},
+}
+
+// platformSkipReviewDefaults is the review switch of each platform task type when
+// the configuration says nothing about it (§5.7 of the #209 design).
+//
+// The two defaults deliberately differ: an orchestration card is a hand-off to a
+// human and stays reviewed (false), while a settlement has never been reviewed —
+// its delivery is parsed into the stage row and the card goes straight to done
+// (§7.7) — so its default has to stay "not reviewed" (true). Writing both as false
+// would turn every settlement into an in_review card, which is a behaviour
+// regression, not a default.
+var platformSkipReviewDefaults = map[int]bool{
+	int(enum.Orchestrate): false,
+	int(enum.Settle):      true,
 }
 
 // PlatformKinds returns the built-in platform task types in id order. The
@@ -176,11 +211,17 @@ func PlatformKindByNameOrLabel(value string) (PlatformKind, bool) {
 // orchestration agent when the stage opens, not by a rule in this file.
 type FlowConfig struct {
 	// Kinds is the business task type table, in configured order. Ids are what
-	// lands in tasks.kind.
+	// lands in tasks.kind. A declaration of a platform id (5/6) never lands here:
+	// it only fills PlatformSkipReview.
 	Kinds []Kind
 	// Stages is the ordered stage sequence. The array order is the execution
 	// order; project creation materialises one row per entry (D1).
 	Stages []Stage
+	// PlatformSkipReview is the review switch of the two built-in platform task
+	// types, keyed by id (5 orchestrate / 6 settle). The parser always fills both
+	// ids — an undeclared type carries its built-in default — so a lookup never
+	// depends on whether the configuration wrote the entry (tech design #209 §5.7).
+	PlatformSkipReview map[int]bool
 	// Source names where the flow came from: BuiltinFlowSource when the config
 	// file has no flow section, otherwise the config file path.
 	Source string
@@ -233,6 +274,28 @@ func (f FlowConfig) KindLabel(name string) string {
 	return name
 }
 
+// SkipReview reports whether a task of this kind (tasks.kind) is delivered
+// straight to done instead of waiting for a human decision.
+//
+// It is the one lookup the report path uses, so business kinds and the two
+// platform types are answered by the same call: a business kind reads its own
+// switch, a platform type reads PlatformSkipReview with the built-in default as
+// the fallback (so a hand-built FlowConfig in a test still answers sensibly). An
+// id the flow does not know is reviewed — the conservative answer, and the same
+// one scheme 3 gave for every kind.
+func (f FlowConfig) SkipReview(kindID int) bool {
+	if kind, ok := f.KindByID(kindID); ok {
+		return kind.SkipReview
+	}
+	if platformKind, ok := PlatformKindByID(kindID); ok {
+		if value, ok := f.PlatformSkipReview[platformKind.ID]; ok {
+			return value
+		}
+		return platformSkipReviewDefaults[platformKind.ID]
+	}
+	return false
+}
+
 // StageByID returns the configured stage of one id (flow_stage_id).
 func (f FlowConfig) StageByID(id int) (Stage, bool) {
 	for _, stage := range f.Stages {
@@ -266,19 +329,24 @@ func (f FlowConfig) ClosingStage() (Stage, bool) {
 
 // FingerprintScheme is the version of the fingerprint input string. It is part of
 // that string, so a scheme change can never collide with a value computed by an
-// older binary. Scheme 3 is the kinds/stages split; scheme 2 was the per-stage
-// derivation switch layout that no longer exists.
-const FingerprintScheme = 3
+// older binary. Scheme 4 adds the review switch (kind and platform segments);
+// scheme 3 was the kinds/stages split; scheme 2 was the per-stage derivation
+// switch layout that no longer exists.
+const FingerprintScheme = 4
 
 // Fingerprint is the 12-character digest of the effective flow, used by the
 // startup log and by GET /v1/flow to record which configuration a process runs.
 // It is content-only (no timestamps, no file path), so two loads of the same
 // configuration always agree.
 //
-// The digest covers both segments of the scheme-3 contract:
+// The digest covers all three segments of the scheme-4 contract:
 //
 //   - the kind segment, sorted by id: the catalog order is not semantics, so
 //     listing the same kinds in another order keeps the digest stable;
+//   - the platform segment, in id order: the review switch of orchestrate and
+//     settle is configuration, so flipping either of them has to move the digest.
+//     Both ids are always encoded, declared or not, because the effective switch
+//     is what the process runs with — an undeclared type contributes its default;
 //   - the stage segment, in configured order: the array order *is* the execution
 //     order, so reordering, adding or removing a stage must move the digest.
 //
@@ -293,7 +361,13 @@ func (f FlowConfig) Fingerprint() string {
 	copy(kinds, f.Kinds)
 	sort.SliceStable(kinds, func(i, j int) bool { return kinds[i].ID < kinds[j].ID })
 	for _, kind := range kinds {
-		fmt.Fprintf(&b, "kind|%d|%s|%s|%s\n", kind.ID, kind.Name, kind.Label, kind.Material)
+		fmt.Fprintf(&b, "kind|%d|%s|%s|%s|%t\n",
+			kind.ID, kind.Name, kind.Label, kind.Material, kind.SkipReview)
+	}
+	for _, platformKind := range platformKinds {
+		fmt.Fprintf(&b, "platform|%d|%s|%s|%s|%t\n",
+			platformKind.ID, platformKind.Name, platformKind.Label, platformKind.Material,
+			f.SkipReview(platformKind.ID))
 	}
 	for _, stage := range f.Stages {
 		fmt.Fprintf(&b, "stage|%d|%s|%s|%s|%t\n",

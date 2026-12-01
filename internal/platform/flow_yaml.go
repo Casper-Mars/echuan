@@ -119,6 +119,25 @@ func yamlBool(path string, n *yaml.Node, field string) (bool, error) {
 	return v, nil
 }
 
+// yamlSkipReview parses one kind's review switch (R18). It is yamlBool with two
+// differences that only this field needs: every rejection names R18, and a value
+// that is not a plain boolean (a mapping, a list, an empty value) is refused here
+// instead of degrading to "false" — a switch that silently reads as "review" when
+// the operator wrote \"yes\" would hide the mistake until somebody wonders why the
+// card still waits in in_review.
+func yamlSkipReview(path string, n *yaml.Node, field string) (bool, error) {
+	if n.Kind != yaml.ScalarNode || n.Tag == "!!null" {
+		return false, configErrf(path, n.Line, "%s: must be a boolean (R18)", field)
+	}
+	raw := strings.TrimSpace(n.Value)
+	v, convErr := strconv.ParseBool(strings.ToLower(raw))
+	if convErr != nil {
+		return false, configErrf(path, n.Line,
+			"%s: must be a boolean (true / false), got %q (R18)", field, raw)
+	}
+	return v, nil
+}
+
 // yamlStringList parses a sequence of strings.
 func yamlStringList(path string, n *yaml.Node, field string) ([]string, error) {
 	if n.Kind != yaml.SequenceNode {
@@ -182,6 +201,12 @@ type kindDoc struct {
 
 	material     string
 	materialLine int
+
+	// skipReview is the review switch (R18): false when the field is absent,
+	// which is the scheme-3 behaviour for every kind.
+	skipReview     bool
+	skipReviewSet  bool
+	skipReviewLine int
 }
 
 // stageDoc is one configured stage with its source lines.
@@ -342,9 +367,18 @@ func parseKind(path string, node *yaml.Node, index int) (kindDoc, error) {
 				return kindDoc{}, err
 			}
 			kind.material, kind.materialLine = v, key.Line
+		case "skipReview":
+			// Scheme 4: the review switch. It is parsed for every entry, including
+			// the two platform ids — that switch is the only thing a platform
+			// declaration contributes (§5.7).
+			v, err := yamlSkipReview(path, value, field+".skipReview")
+			if err != nil {
+				return kindDoc{}, err
+			}
+			kind.skipReview, kind.skipReviewSet, kind.skipReviewLine = v, true, key.Line
 		default:
 			return kindDoc{}, configErrf(path, key.Line,
-				"%s: unknown field %q (allowed: id, name, label, material) (R13)", field, key.Value)
+				"%s: unknown field %q (allowed: id, name, label, material, skipReview) (R13)", field, key.Value)
 		}
 	}
 	return kind, nil
@@ -448,14 +482,32 @@ func parseStage(path string, node *yaml.Node, index int) (stageDoc, error) {
 func (d *flowDoc) flowConfig(source string) (FlowConfig, error) {
 	flow := FlowConfig{Source: source}
 
+	// The platform switch table starts from the built-in defaults, so both ids are
+	// always present: a configuration that says nothing about orchestrate or
+	// settle still gets an answer that matches today's behaviour.
+	flow.PlatformSkipReview = make(map[int]bool, len(platformKinds))
+	for _, platformKind := range platformKinds {
+		flow.PlatformSkipReview[platformKind.ID] = platformSkipReviewDefaults[platformKind.ID]
+	}
+
 	flow.Kinds = make([]Kind, 0, len(d.kinds))
 	for i := range d.kinds {
 		kind := &d.kinds[i]
+		// A declared platform id contributes its review switch and nothing else:
+		// its identity stays the built-in one (R2/R6), so it never reaches the
+		// business kind table every other consumer reads.
+		if platformKind, ok := PlatformKindByID(kind.id); ok {
+			if kind.skipReviewSet {
+				flow.PlatformSkipReview[platformKind.ID] = kind.skipReview
+			}
+			continue
+		}
 		flow.Kinds = append(flow.Kinds, Kind{
-			ID:       kind.id,
-			Name:     strings.TrimSpace(kind.name),
-			Label:    strings.TrimSpace(kind.label),
-			Material: kind.material,
+			ID:         kind.id,
+			Name:       strings.TrimSpace(kind.name),
+			Label:      strings.TrimSpace(kind.label),
+			Material:   kind.material,
+			SkipReview: kind.skipReview,
 		})
 	}
 
