@@ -8,9 +8,9 @@
 
 1. **定时心跳**：上报 `state`（`busy` = 手里有未交付的 work item，`idle` = 没有）、`kinds`（本 worker 能做的任务类型 name，含两个平台类型）与 metadata，并带上平台下发的 `worker_id`（仅存内存）。
 2. **投递派单**：心跳只做注册；任务用 `POST /v1/tasks/claim` 拉取。领到后按 `project_id` + `presetByKind` 找/建会话（sessionId = `<project>--<preset>`，分隔符见 `session.ts` 的 `SESSION_ID_SEPARATOR`——宿主 per-record 存储要求键无 `:`；cwd 取会话数最多的 workspace），再投给该会话的 agent。不做 kind → agent 的分流；需要角色 / 模型隔离就拆 worker。
-3. **提供 20 个工具**（10 写 + 10 读；由 preset 子路径注册，可用 `exclude` 按 agent 裁剪，见「配置」）：
+3. **提供 21 个工具**（11 写 + 10 读；由 preset 子路径注册，可用 `exclude` 按 agent 裁剪，见「配置」）：
    - 任务写：`echuan_task_claim`（领卡）、`echuan_task_renew`（续租）、`echuan_task_report`（交交付物，转 `in_review`）、`echuan_task_create`（建卡）、`echuan_task_update`（改未领取的卡）、`echuan_task_attach`（挂附件）
-   - 项目与产品写：`echuan_project_create`（建项目容器，不建卡）、`echuan_project_close`（关项目）、`echuan_project_reopen`（重开项目）、`echuan_product_create`（建产品）
+   - 项目与产品写：`echuan_project_create`（建项目容器，不建卡）、`echuan_project_close`（关项目）、`echuan_project_reopen`（重开项目）、`echuan_product_create`（建产品）、`echuan_product_update`（改产品）
    - 读：`echuan_inbox`（待办）、`echuan_product_list`（产品列表 / 详情）、`echuan_project_list`（项目列表）、`echuan_project_get`（项目详情）、`echuan_stage_list`（配置两段：任务类型目录 + 阶段序列与白名单）、`echuan_project_stage_list`（阶段行：交接事项与问题清单在阶段上）、`echuan_task_list`（任务列表）、`echuan_task_get`（任务详情）、`echuan_material_get`（资料正文）、`echuan_worker_info`（worker 诊断，零 HTTP）
 
 `echuan_worker_info` 只读进程内状态（心跳开关、声明的任务类型 name、打码的 `worker_id`、派单目标 agent、inflight 工作项与租约），**不发任何 HTTP 请求、不写盘、不改状态**；`ctx.agents` 缺失时只降级展示。
@@ -29,6 +29,7 @@
 | `echuan_project_close` | `POST /v1/projects/close?id=` | `id`，可选 `force`（`true` 会取消未完成任务） | 关闭确认 |
 | `echuan_project_reopen` | `POST /v1/projects/reopen?id=` | `id` | 重开确认；已取消的任务不会复活 |
 | `echuan_product_create` | `POST /v1/products` | `product_id`、`name`、`git_url`（均必填），可选 `description`、`license` | 产品 |
+| `echuan_product_update` | `PATCH /v1/products?id=` | `id`（走 query）与可选 `name` / `git_url` / `description` / `license`（共 5 个参数；**省略即保留**——只发调用方真的传了的键） | 更新后的产品（回包缺 `product_id` 时本地报错，无法核对改的是哪个产品）；`product_id` 不可改（平台 400 `is immutable`），故不开放该参数；**错误一律交平台**：空 `id` 不在本地拦，请求照发、由平台 400 `id is required` 判定 |
 
 **任务类型 name（`kind`）的词汇属于平台**：kit 只校验形态（非空、trim 后 ≤32 字符），不维护枚举；名字写错照发请求，平台 400（含「可用类型: …」清单）原样透出。有两处本地知识是**故意的**：`orchestrate` / `settle`（含中文 `编排` / `结算` 与 `"5"` / `"6"`）在 `echuan_task_create` 里本地拒绝——它们不是「拼错的业务类型」，而是平台类型，平台也会 400 `platform_kind`。
 
@@ -65,11 +66,11 @@
 | `echuan_material_get` | `GET /v1/materials?id=` | `id`（必填） | 资料正文 |
 | `echuan_worker_info` | 无（零 HTTP） | 无 | 进程内 worker 诊断 |
 
-20 个工具对应 24 条 HTTP operation（登记在 `src/client.ts` 的 `TOOL_OPERATIONS`，`echuan_worker_info` 零 HTTP）：项目 / 任务各由一个 `GET` 同时承担列表与按 id 取详情；阶段行也由 `GET /v1/stages` 一个端点承担「按项目列」与「按 id 取」。
+21 个工具对应 24 条 HTTP operation（登记在 `src/client.ts` 的 `TOOL_OPERATIONS`，`echuan_worker_info` 零 HTTP）：项目 / 任务各由一个 `GET` 同时承担列表与按 id 取详情；阶段行也由 `GET /v1/stages` 一个端点承担「按项目列」与「按 id 取」。
 
 写工具在本地先校验：必填字段为空或全空白、`echuan_task_attach` 的 `role` 不是 `input` / `output`、类型 name 超过 32 字符，都直接报 `invalid_argument`、**不发请求**；`echuan_task_create` 传平台类型报 `platform_kind`（同样零请求）；平台错误（400 / 404 / 409 / 413）原样透出 code 与 message，`details` 的 `field` / `reason` 会附加到错误文本（如 `（title: is required）`），不自动重试。
 
-`exclude` 只影响**本进程注册哪些工具**：不改工具定义、参数或平台 HTTP 契约，也不影响心跳与派单；不写 `exclude` 时按子路径名单全量注册（`tools/leader` 20 个、`tools/requester` 17 个、`tools/readonly` 10 个只读）。
+`exclude` 只影响**本进程注册哪些工具**：不改工具定义、参数或平台 HTTP 契约，也不影响心跳与派单；不写 `exclude` 时按子路径名单全量注册（`tools/leader` 21 个、`tools/requester` 17 个、`tools/readonly` 10 个只读）。
 
 **不提供**：验收、返工、取消、改状态——所有审批类动作一律没有。**不代交报告**：交付必须由 agent 自己调 `echuan_task_report`。**不缓存、不落盘**：`worker_id` 只在内存，进程重启后重新注册（会拿到新的 `w_` id）；工具本身不写本地磁盘（物料与简报都只落在平台侧）。
 
@@ -168,7 +169,7 @@ dsh plugin --profile <name> add ./dsh-echuan-0.9.0.tgz
     baseUrl: http://127.0.0.1:8720        # 平台地址，结尾斜杠会被去掉
     actor: agent:echuan                   # X-Actor 声明式身份，不是 worker_id
     requestTimeoutMs: 35000               # 单请求超时
-    exclude: []                           # 不注册的工具名；默认 [] = 全量 20 个
+    exclude: []                           # 不注册的工具名；默认 [] = 全量 21 个
     worker:
       poll:
         enable: true                      # 默认关闭；打开才会定时心跳
@@ -189,7 +190,7 @@ dsh plugin --profile <name> add ./dsh-echuan-0.9.0.tgz
 - `worker.presetByKind` 为空（`{}`）时**不启动心跳循环**：没有映射就没有可接的 kind，心跳发出去只会每轮 400。此时只 warn 一条，工具仍可正常调用（但 `echuan_task_claim` 因没有 `worker_id` 会在本地拒绝）。
 - `worker.poll.enable=false` 是默认值：不建定时器、零请求；**手动领卡需要先注册**（见上一条）。
 - `metadata` 序列化后超过 8KiB 时插件**不启动心跳循环**并 warn 一条（不是截断），避免每轮都被平台拒。
-- `exclude` 默认 `[]`（不排除，全量 20 个）；工具名写错或含空白项时**插件激活直接失败**（`TypeError`，错误里列出未知项与合法名单），不会静默少注册。
+- `exclude` 默认 `[]`（不排除，全量 21 个）；工具名写错或含空白项时**插件激活直接失败**（`TypeError`，错误里列出未知项与合法名单），不会静默少注册。
 - **一个 worker 一个身份，一个项目按角色拆会话**：派单先按 `kind` 查本机
   `worker.presetByKind` 得到 preset，再按 `project_id` + preset ensureSession，
   会话键 = `项目号--preset`（分隔符见 `session.ts` 的 `SESSION_ID_SEPARATOR`，宿主
@@ -201,7 +202,7 @@ dsh plugin --profile <name> add ./dsh-echuan-0.9.0.tgz
 
 ### 按 agent 裁剪工具（exclude）
 
-同一份 kit 可以装进多个 profile：工具由 preset 子路径注册——`dsh-echuan/tools/leader` 20 个（10 写 + 10 读）、`dsh-echuan/tools/requester` 17 个（10 读 + 7 写）、`dsh-echuan/tools/readonly` 10 个只读；再用 `exclude` 在这份名单上继续裁剪。过滤只发生在**注册层**——工具定义、参数校验与平台 HTTP 契约都不变，心跳 / 派单也不受影响。
+同一份 kit 可以装进多个 profile：工具由 preset 子路径注册——`dsh-echuan/tools/leader` 21 个（11 写 + 10 读）、`dsh-echuan/tools/requester` 17 个（10 读 + 7 写）、`dsh-echuan/tools/readonly` 10 个只读；再用 `exclude` 在这份名单上继续裁剪。过滤只发生在**注册层**——工具定义、参数校验与平台 HTTP 契约都不变，心跳 / 派单也不受影响。
 
 插件日志只报 `[dsh-echuan] host 服务就绪；工具由 preset 子路径注册`，不再输出「已注册 N 个工具」的条数行。
 
@@ -214,7 +215,7 @@ dsh plugin --profile <name> add ./dsh-echuan-0.9.0.tgz
     exclude: []
 ```
 
-**worker（只留领卡 / 续租 / 交报告 + 全部只读）**：在 leader 名单上排除其余 7 个写工具，注册 13 个（3 写 + 10 读）：
+**worker（只留领卡 / 续租 / 交报告 + 全部只读）**：在 leader 名单上排除其余 8 个写工具，注册 13 个（3 写 + 10 读）：
 
 ```yaml
 - id: echuan
@@ -233,11 +234,13 @@ dsh plugin --profile <name> add ./dsh-echuan-0.9.0.tgz
       - echuan_project_close
       - echuan_project_reopen
       - echuan_product_create
+      - echuan_product_update
 ```
 
-> 上面是 **dev-only worker** 的裁剪示例。业务任务（`requirement` / `design` / `breakdown` / `dev`）都用 `echuan_task_report` 交付、`summary_md` 就是正文，不需要额外写工具；只有会话里要建任务 / 管项目时才需要上面这些写工具，或直接不传 `exclude`（全量 20 个）。**编排 agent 例外**：它必须能用 `echuan_task_create` 建业务任务，别把它裁掉。
+> 上面是 **dev-only worker** 的裁剪示例。业务任务（`requirement` / `design` / `breakdown` / `dev`）都用 `echuan_task_report` 交付、`summary_md` 就是正文，不需要额外写工具；只有会话里要建任务 / 管项目时才需要上面这些写工具，或直接不传 `exclude`（全量 21 个）。**编排 agent 例外**：它必须能用 `echuan_task_create` 建业务任务，别把它裁掉。
 
 - 名称必须与上文工具表**逐字一致**；写错（拼错一个字母、或写成本进程未声明的名字）会让插件激活直接失败，日志里给出未知项与合法名单。
+- `echuan_product_update` 已是合法排除项：它在 `tools/leader` 名单里，写进 `exclude` 即可按 agent 收窄改产品权限；工具未装配时它在清单外，写进去会因「未知工具名」让插件激活直接失败，现在不会了。
 - 条目会先 `trim` 再去重（保序）；空白项视为配置错误。
 - 全部排除也合法（注册 0 个工具），心跳与派单照常（是否需要心跳只由 `worker.poll.enable` 与 `worker.presetByKind` 是否为空决定）。
 
@@ -315,7 +318,7 @@ curl -fsS --get --data-urlencode 'id=<worker_id>' http://127.0.0.1:8720/v1/worke
 
 1. **安装准入**：按发布形态 `npm pack` 后装进全新 dsh 环境；
 2. **patch 组合**：`dsh --profile <p> --dump-config` 能把 echuan 插件组进配置树；
-3. **运行时装配**：冷启动 profile，断言 20 个工具与 1 个技能真的注册。
+3. **运行时装配**：冷启动 profile，断言 21 个工具与 1 个技能真的注册。
 
 不兼容时自动开 issue（label `dsh-compat`），恢复后自动关闭。本地跑同一条路径：
 

@@ -15,7 +15,7 @@
 - **零外部依赖**：SQLite + 本地对象目录，不需要独立数据库或对象存储
 - **工作项即派单实体**：四类队列（需求 / 方案 / 拆解 / 开发）统一建模
 - **人工门禁**：需求、方案、任务批次三处评审，决策绑定资料版本
-- **Agent 友好**：仓库内 `kit/` 提供 dsh（Cordis 4）插件，23 个工具覆盖全流程
+- **Agent 友好**：仓库内 `kit/` 提供 dsh（Cordis 4）插件，21 个工具覆盖全流程
 
 ## 目录
 
@@ -229,7 +229,7 @@ v2 的 `derive`、`open_cards`、`title`、`task`、`flow.auto`、
 
 ## Agent 接入（kit）
 
-`kit/` 是同仓的 dsh（Cordis 4）插件，把平台 HTTP 契约封装成 23 个工具，
+`kit/` 是同仓的 dsh（Cordis 4）插件，把平台 HTTP 契约封装成 21 个工具，
 覆盖产品/项目创建、需求与方案写入、计划提交、任务领取、报告回传、资料下载等完整生命周期。
 
 ```bash
@@ -325,7 +325,7 @@ make docker-down      # 停止（数据保留）
 │   ├── store/           # SQLite 持久化
 │   └── web/             # go:embed 的前端产物
 ├── web/                 # React + Vite 前端源码
-├── kit/                 # dsh Agent 插件（23 个工具）
+├── kit/                 # dsh Agent 插件（21 个工具）
 ├── api/openapi.yaml     # HTTP 接口契约
 ├── docs/                # 部署、项目规格、Worker 运维
 ├── migrations/          # SQLite schema 迁移
