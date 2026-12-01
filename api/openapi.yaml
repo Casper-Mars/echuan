@@ -495,12 +495,15 @@ paths:
 
         Concurrent or repeated calls: exactly one succeeds, the others answer 409
         `stage_not_open`.
+
+        A closed project refuses the advance with 409 `conflict` before any stage
+        moves and before any card is created.
       tags: [stages]
       responses:
         '200': { description: 'the completed stage, the opened stage (or null) and the created card' }
         '400': { description: invalid_argument }
         '404': { description: not_found }
-        '409': { description: 'stage_not_open / settle_required / stage_has_open_cards' }
+        '409': { description: 'conflict (项目已关闭) / stage_not_open / settle_required / stage_has_open_cards' }
   /v1/stages/rollback:
     post:
       operationId: rollbackStage
@@ -514,12 +517,15 @@ paths:
         and the target opens with a rollback orchestration card that carries the
         reason and the issues attributed to it. Rollback does not require a
         settlement.
+
+        A closed project refuses the rollback with 409 `conflict` before any stage
+        moves and before any card is created.
       tags: [stages]
       responses:
         '200': { description: 'the re-opened stage, the suspended stages and the created card' }
         '400': { description: invalid_argument }
         '404': { description: not_found }
-        '409': { description: stage_not_done }
+        '409': { description: 'conflict (项目已关闭) / stage_not_done' }
   /v1/inbox:
     get:
       operationId: listInbox

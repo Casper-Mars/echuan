@@ -68,6 +68,20 @@ func countStageCards(t *testing.T, st *storedb.Store, stageID string, kind enum.
 	return n
 }
 
+// countProjectCards counts every card the project holds, whatever its stage or
+// kind. The closed-project guard is "nothing was created", so its assertions
+// compare before and after instead of a hard-coded number.
+func countProjectCards(t *testing.T, st *storedb.Store, projectID string) int {
+	t.Helper()
+	var n int
+	if err := st.Read().QueryRowContext(context.Background(), `
+		SELECT COUNT(*) FROM tasks t JOIN projects p ON p.id = t.project_id
+		 WHERE p.project_id = ?`, projectID).Scan(&n); err != nil {
+		t.Fatalf("count cards of project %s: %v", projectID, err)
+	}
+	return n
+}
+
 // TestAdvanceStageMovesOneStageOnce pins §7.5 + §6.7: the open stage completes,
 // the next one opens with exactly one orchestration card, and a second attempt is
 // a stage_not_open conflict rather than a second card.
@@ -411,6 +425,124 @@ func TestRollbackStageSuspendsDownstream(t *testing.T) {
 		Card: PlatformCard{TaskID: "t_orch_nope", Title: "x", Body: "x"},
 	}); !errors.Is(err, ErrStageNotDone) {
 		t.Fatalf("rollback to a pending stage = %v, want ErrStageNotDone", err)
+	}
+}
+
+// ── 关项守卫：已关闭项目拒绝推进 / 回退，且不造卡 (AC-B3) ─────────────────
+
+// TestClosedProjectStageGateRefusesAdvance is AC-B3-1 / AC-B3-2 at the store
+// layer: a closed project answers ErrProjectClosed and the guard runs before the
+// transaction writes anything — the stage that would have moved stays open, the
+// downstream stage stays pending and the card that would have opened it never
+// exists.
+func TestClosedProjectStageGateRefusesAdvance(t *testing.T) {
+	st := testStore(t)
+	ctx := context.Background()
+	project := gateProjectWithStages(t, st)
+
+	// Everything an advance needs is in place, so the closed project is the only
+	// possible reason for the refusal.
+	markSettled(t, st, "ps_intake")
+	if err := CloseProject(ctx, st, project.ProjectID, false, "cto", testNow); err != nil {
+		t.Fatalf("close project: %v", err)
+	}
+	cardsBefore := countProjectCards(t, st, project.ProjectID)
+
+	_, err := AdvanceStage(ctx, st, AdvanceInput{
+		StageID: "ps_intake", Actor: "zhang", Now: testNow,
+		Next: &PlatformCard{TaskID: "t_orch_solution", Title: "阶段编排：方案", Body: "# 编排"},
+	})
+	if !errors.Is(err, ErrProjectClosed) {
+		t.Fatalf("advance of a closed project = %v, want ErrProjectClosed", err)
+	}
+	if got := countProjectCards(t, st, project.ProjectID); got != cardsBefore {
+		t.Errorf("cards after the refused advance = %d, want %d (nothing created)", got, cardsBefore)
+	}
+	if _, err := GetTask(ctx, st.Read(), "t_orch_solution"); !errors.Is(err, ErrTaskNotFound) {
+		t.Errorf("card of the refused advance = %v, want it never created", err)
+	}
+	if stage := stageByID(t, st, "ps_intake"); stage.Status != enum.StageOpen || stage.SettledAt == nil {
+		t.Errorf("stage after the refused advance = %s settled_at=%v, want it untouched",
+			stage.Status, stage.SettledAt)
+	}
+	if stage := stageByID(t, st, "ps_solution"); stage.Status != enum.StagePending {
+		t.Errorf("downstream stage after the refused advance = %s, want pending", stage.Status)
+	}
+}
+
+// TestClosedProjectStageGateRefusesRollback is AC-B3-1 / AC-B3-3 at the store
+// layer: a closed project answers ErrProjectClosed and nothing moves — the target
+// stays done, the downstream stage stays open and no rollback card is created.
+func TestClosedProjectStageGateRefusesRollback(t *testing.T) {
+	st := testStore(t)
+	ctx := context.Background()
+	project := gateProjectWithStages(t, st)
+
+	// Reach a state a rollback would otherwise accept: the target is done and the
+	// downstream stage is open.
+	markSettled(t, st, "ps_intake")
+	if _, err := AdvanceStage(ctx, st, AdvanceInput{
+		StageID: "ps_intake", Actor: "zhang", Now: testNow,
+		Next: &PlatformCard{TaskID: "t_orch_solution", Title: "编排", Body: "x"},
+	}); err != nil {
+		t.Fatalf("advance to solution: %v", err)
+	}
+	if err := CloseProject(ctx, st, project.ProjectID, false, "cto", testNow); err != nil {
+		t.Fatalf("close project: %v", err)
+	}
+	cardsBefore := countProjectCards(t, st, project.ProjectID)
+
+	_, err := RollbackStage(ctx, st, RollbackInput{
+		TargetStageID: "ps_intake", Actor: "zhang", Reason: "并发口径不一致", Now: testNow,
+		Card: PlatformCard{TaskID: "t_orch_back", Title: "回退编排", Body: "回退理由：并发口径不一致"},
+	})
+	if !errors.Is(err, ErrProjectClosed) {
+		t.Fatalf("rollback of a closed project = %v, want ErrProjectClosed", err)
+	}
+	if got := countProjectCards(t, st, project.ProjectID); got != cardsBefore {
+		t.Errorf("cards after the refused rollback = %d, want %d (nothing created)", got, cardsBefore)
+	}
+	if _, err := GetTask(ctx, st.Read(), "t_orch_back"); !errors.Is(err, ErrTaskNotFound) {
+		t.Errorf("rollback card = %v, want it never created", err)
+	}
+	if stage := stageByID(t, st, "ps_intake"); stage.Status != enum.StageDone {
+		t.Errorf("rollback target after the refusal = %s, want it still done", stage.Status)
+	}
+	if stage := stageByID(t, st, "ps_solution"); stage.Status != enum.StageOpen {
+		t.Errorf("downstream stage after the refusal = %s, want it still open", stage.Status)
+	}
+}
+
+// TestOpenProjectStageGateTransitionsStillSucceed is AC-B3-4: the guard reads the
+// project status only. An open project advances and rolls back exactly as before,
+// creating its cards.
+func TestOpenProjectStageGateTransitionsStillSucceed(t *testing.T) {
+	st := testStore(t)
+	ctx := context.Background()
+	gateProjectWithStages(t, st)
+	markSettled(t, st, "ps_intake")
+
+	advanced, err := AdvanceStage(ctx, st, AdvanceInput{
+		StageID: "ps_intake", Actor: "zhang", Now: testNow,
+		Next: &PlatformCard{TaskID: "t_orch_solution", Title: "编排", Body: "x"},
+	})
+	if err != nil {
+		t.Fatalf("advance of an open project: %v", err)
+	}
+	if advanced.NextStage == nil || advanced.CreatedTaskID != "t_orch_solution" {
+		t.Fatalf("advance = %+v, want stage 2 open with its card", advanced)
+	}
+
+	rolled, err := RollbackStage(ctx, st, RollbackInput{
+		TargetStageID: "ps_intake", Actor: "zhang", Reason: "并发口径不一致", Now: testNow,
+		Card: PlatformCard{TaskID: "t_orch_back", Title: "回退编排", Body: "回退理由：并发口径不一致"},
+	})
+	if err != nil {
+		t.Fatalf("rollback of an open project: %v", err)
+	}
+	if rolled.Stage.Status != enum.StageOpen || rolled.CreatedTaskID != "t_orch_back" {
+		t.Errorf("rollback = %s / %q, want the target open with its card",
+			rolled.Stage.Status, rolled.CreatedTaskID)
 	}
 }
 
