@@ -141,6 +141,15 @@ export default function TaskDetailRoute() {
   // 结算任务被误发 decide（旧前端缓存）时后端 409 settle_no_review：落成行内错误条，不弹 toast。
   // 派生自评审提交错误：本界面不会给结算任务渲染评审区，所以只有「别处发过 decide」才会走到这里。
   const settleNoReview = settleTask && detail.submitError !== null
+  // 免审类型的卡（`review_required=false`）被误发 decide（旧前端缓存 / 旧 agent）：后端 409
+  // `review_not_required`。它与结算的 `settle_no_review` 是两条不同的恢复路径，所以另给一条提示：
+  // 复用结算那句会把编排卡指向阶段面板的「重新结算」，指错了地方（方案 §5.4）。
+  const reviewNotRequired =
+    detail.submitError !== null && detail.submitError.code === 'review_not_required'
+  // `done` + `review_required=false` = 交付即完结。只写状态 done 会让人以为「这张卡审过了」，
+  // 详情必须把这句说出来（AC-6 的可读性）。结算卡有自己的专属文案，不在这里重复渲染。
+  const deliveredNoReview =
+    task !== null && task.status === 'done' && task.review_required === false && !settleTask
 
   useEffect(() => {
     setTab('detail')
@@ -415,6 +424,15 @@ export default function TaskDetailRoute() {
                     </div>
                   ) : null}
 
+                  {/* 免审类型的卡被误发 decide：后端 409 review_not_required → 自己的提示（不复用结算那句） */}
+                  {reviewNotRequired ? (
+                    <div data-ui="review-not-required">
+                      <Alert tone="danger" title="这张卡不需要审核">
+                        {'它是免审类型：交付即完结，没有「通过 / 驳回」这一步，点哪个都会被拒。要改结果，让对方重新交付一次。（409 review_not_required）'}
+                      </Alert>
+                    </div>
+                  ) : null}
+
                   {tab === 'stage-record' && hasStage ? (
                     <StageRecordTab
                       projectId={projectId}
@@ -432,6 +450,15 @@ export default function TaskDetailRoute() {
                       />
                       <LeaseBar task={task} />
                       {showRejectBanner ? <RejectBanner task={task} /> : null}
+                      {/* done + review_required=false：交付即完结（本类型免审）。只写 done 会让人以为
+                          「这张卡审过了」；免审类型没有人审过它，也没有可审的东西（AC-6 的可读性）。 */}
+                      {deliveredNoReview ? (
+                        <div data-ui="delivered-no-review">
+                          <Alert tone="info" title="交付即完结（本类型免审）">
+                            {'这个任务类型不需要人点「通过」：交付正文交上来时它就已经完结。要改结果，让对方重新交付一次；阶段层面的结论在阶段面板里。'}
+                          </Alert>
+                        </div>
+                      ) : null}
                       {/* 平台任务的说明条：编排任务照常评审（终态 = 人 decide）；结算任务交付即完成，
                           评审区**整块不渲染**（不是禁用）——界面上不能出现「通过结算」这类按钮。 */}
                       {task.kind === 'orchestrate' ? (

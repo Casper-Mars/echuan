@@ -69,6 +69,16 @@ export interface Task {
   stage_key?: string | null
   /** 阶段显示名快照；徽标/详情用这个，不走配置反查 */
   stage_label?: string | null
+  /**
+   * 这个**任务类型**现在要不要人审（后端派生字段，方案 §5.3）= `!skipReview(kind)`。
+   *
+   * `false` 表示这类卡「交付即完结」：交付直接 done、不进 in_review，decide 会被
+   * 409 `review_not_required` 拒掉。它是派生值不是历史记录——配置一改，老卡的取值也跟着变；
+   * 「当时谁审过」看 `GET /v1/decisions`。
+   *
+   * 声明为可选只为兼容更早的服务端（缺字段 = 不渲染免审说明），新服务端恒返回。
+   */
+  review_required?: boolean
   create_time: string
   update_time: string
 }

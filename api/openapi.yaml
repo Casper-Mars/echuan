@@ -207,12 +207,23 @@ paths:
       summary: List tasks or fetch one by id
       description: |
         Every task carries `kind` = the stage name, plus `kind_id`,
-        `kind_label` and `material_kind`. A card whose stage the configuration no
-        longer has answers `kind` = `kind_label` = `kind(<id>)` and an empty
-        `material_kind` instead of failing. The `kind` filter accepts the same
-        spellings as creation (name, label or numeric id). `stage_id` restricts the
-        answer to one stage (`ps_...`): the stage panel asks for its own cards
-        instead of pulling the whole project and grouping client-side.
+        `kind_label`, `material_kind` and `review_required`. A card whose stage
+        the configuration no longer has answers `kind` = `kind_label` =
+        `kind(<id>)`, an empty `material_kind` and `review_required: true`
+        instead of failing. The `kind` filter accepts the same spellings as
+        creation (name, label or numeric id). `stage_id` restricts the answer to
+        one stage (`ps_...`): the stage panel asks for its own cards instead of
+        pulling the whole project and grouping client-side.
+
+        `review_required` is a **derived** boolean (§5.3), present on both the
+        list and the detail form: it is `!skipReview(kind)` of the running flow —
+        `false` means this task type is delivered straight to done (the shipped
+        orchestrate and settle), `true` means a delivery waits in `in_review` for
+        a human. It takes part in no decision; its one consumer is the UI, which
+        uses it to say 「交付即完结（本类型免审）」 on a done card. Because it is
+        derived, changing `flow.kinds[].skipReview` also changes the value for
+        historical cards: it describes what this type needs **now**, not whether
+        somebody reviewed a card back then (that is `GET /v1/decisions`).
       tags: [tasks]
       parameters:
         - name: stage_id
@@ -296,12 +307,33 @@ paths:
     post:
       operationId: decideTask
       summary: Approve or reject a task
+      description: |
+        Body `{task_id, decision, decided_by, reason?, material_id?}`; `decision`
+        is `approve` or `reject`, and a reject without `reason` is a 400.
+
+        The task **type is judged before the status** (tech design
+        flow-stage-refactor-195 §5.4), because a card of a no-review type never
+        waits in `in_review`:
+
+        - a kind the running flow configures with `skipReview: true` (orchestrate
+          in the shipped configuration) answers 409 `review_not_required` for
+          **both** approve and reject: the delivery already closed the card, so
+          there is no review to answer. The message says 「交付即完结，不需要审核」;
+        - a settlement card keeps its own 409 `settle_no_review`: a settlement is
+          delivered straight to done and its result lives on the stage row, so the
+          recovery is re-settling on the stage panel, not calling decide here;
+        - only then is the status checked: a reviewed kind that is not `in_review`
+          answers the generic 409 `conflict` (message `invalid task transition`).
+
+        None of the three refusals is a 2xx, and `review_not_required` is **not** a
+        synonym for the generic transition conflict: a client tells 「这张卡不需要
+        审核」 from 「现在还不能审核」 by the code alone, without parsing the message.
       tags: [tasks]
       responses:
         '200': { description: decided }
         '400': { description: invalid decision or missing reason }
         '404': { description: task or material not found }
-        '409': { description: task is not in review }
+        '409': { description: 'review_not_required / settle_no_review / conflict (not in review)' }
   /v1/tasks/reset:
     post:
       operationId: resetTask

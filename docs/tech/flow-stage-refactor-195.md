@@ -415,6 +415,7 @@ WHERE t.kind = ? AND t.status = ready AND p.status = open
 | 推进时阶段还没有结算结果 | 409 | `settle_required` |
 | 结算 JSON 非法或缺 `handoff_md`（`report` 时拒绝） | 409 | `settle_invalid` |
 | 对结算任务调通用 `decide` | 409 | `settle_no_review`（结算任务不进评审，交付即完成） |
+| 对免审类型（`skipReview: true`，出厂配置里的编排）的任务调 `decide` | 409 | `review_not_required`（本类型交付即完结，approve / reject 都拒；判定顺序先用类型、再看 status，§5.4） |
 | 回退目标不是 `done` | 409 | `stage_not_done` |
 | 没有 open 阶段时建任务 | 409 | `no_open_stage` |
 | 业务 kind 不在当前阶段白名单 | 409 | `kind_not_in_stage` |

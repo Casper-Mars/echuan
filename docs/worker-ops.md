@@ -226,6 +226,7 @@ SELECT ordinal, status, COUNT(*) FROM project_stages WHERE project_id = ? GROUP 
 | 400 | `platform_kind` | 手工建平台任务：`POST /v1/tasks` 的 `kind` 是 `orchestrate` / `settle`（含中文 `编排` / `结算` 与 `"5"` / `"6"`） | 平台类型只由平台在阶段转移时创建；改成本阶段白名单里的业务类型（见 §2.5） |
 | 409 | `settle_invalid` | 结算正文不是合法 JSON、缺 `handoff_md`、`issues[]` 结构非法、或 `issues[].stage` 解析不到本项目任一阶段 | 按消息里的说明改正文，用**同一个 `lease_id`** 重交（任务仍是 `in_progress`，别重新领） |
 | 409 | `settle_required` / `settle_no_review` | 推进时阶段上还没有结算结果 / 对结算任务调了通用 `decide` | 先派结算并让编排 agent 交结果；结算任务交付即 `done`，不走评审 |
+| 409 | `review_not_required` | 对**免审类型**（`flow.kinds[].skipReview: true`，出厂配置里的编排）的卡调了 `decide`——approve / reject 都一样，带不带 `reason` 都一样 | 这张卡不需要审核：它的类型交付即完结。要改结果让对方重交一次；换 decision 或换前端重试都还是这个码（判定顺序：先类型、后 status） |
 | 409 | `stage_not_open` / `stage_not_done` / `stage_has_open_cards` / `no_open_stage` / `kind_not_in_stage` | 阶段状态不允许该动作（重复点、并发被抢、回退目标不是 `done`）、本阶段还有未完成业务任务、没有 open 阶段就建任务、kind 不在当前阶段白名单 | 重新读 `GET /v1/stages?project_id=` 与阶段白名单再决定；不要原样重试 |
 | 404 | `not_found` | 产品/项目/任务/物料不存在；`GET /v1/workers?id=` 的 id 不在册（从未注册或已被保留期清理）；**未注册的 `/v1` 路径**（V3 已删除的旧路由也走这里） | 查询语义用 404；路径写错就改路径 |
 | 409 | `conflict` | 状态冲突：`invalid task transition`（如硬删在跑的卡）、`lease lost`（续租/报告时租约过期或 lease_id 不匹配）、`unfinished`（未结清的项目关闭没带 force）、项目已关闭、claim 时 worker 未注册（message 含「未注册」）或已持卡（message 含「已持卡」） | 重新读取状态再决定；租约丢失就重新领卡，旧结果不能再提交；未注册就先发心跳 |
@@ -235,7 +236,7 @@ SELECT ordinal, status, COUNT(*) FROM project_stages WHERE project_id = ? GROUP 
 补充：
 
 - V3 的 claim / 租约类 409 仍用 `code=conflict`，**具体原因看 `message`**（`lease lost` / `invalid task transition` / `unfinished` / 「未注册」/「已持卡」）。claim 的两种 409 都是 `conflict`：心跳是 upsert（没有「未知 worker」错误路径），在册校验与「一个 Worker 只持一张卡」约束因此都折算成同一种码，客户端按 message 文案区分处置。
-- 阶段闸门（§2.5）的 409 **有各自的 code**（`settle_invalid` / `settle_required` / `settle_no_review` / `stage_not_open` / `stage_not_done` / `stage_has_open_cards` / `no_open_stage` / `kind_not_in_stage`），按 code 处置即可，不必解析 message。
+- 阶段闸门（§2.5）的 409 **有各自的 code**（`settle_invalid` / `settle_required` / `settle_no_review` / `review_not_required` / `stage_not_open` / `stage_not_done` / `stage_has_open_cards` / `no_open_stage` / `kind_not_in_stage`），按 code 处置即可，不必解析 message。
 - 心跳本身只回 204 或 400，**永远不返回 409**。
 
 ---
