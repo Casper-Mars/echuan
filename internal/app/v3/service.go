@@ -3,6 +3,7 @@ package v3
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"strings"
 	"time"
@@ -366,6 +367,26 @@ func (s *Service) Decide(ctx context.Context, req DecideRequest) (storev3.Task, 
 	}
 	if req.Decision == enum.Reject && strings.TrimSpace(req.Reason) == "" {
 		return storev3.Task{}, invalid("reason is required on reject")
+	}
+
+	// The task type is judged before the status (§5.4). A kind the flow delivers
+	// straight to done never waits in in_review, so a decide on one of its cards
+	// can only be a client mistake: it answers 409 review_not_required instead of
+	// the generic invalid_transition a done card would otherwise produce.
+	//
+	// A settlement card is asked first and keeps its own code (settle_no_review):
+	// settle is skipReview by default, so skipping this step would relabel every
+	// settlement mistake as review_not_required and lose the frontend's
+	// "re-settle on the stage panel" copy.
+	card, err := storev3.GetTask(ctx, s.st.Read(), req.TaskID)
+	if err != nil {
+		return storev3.Task{}, Translate(err)
+	}
+	if card.Kind == enum.Settle {
+		return storev3.Task{}, Translate(fmt.Errorf("%w: %s", storev3.ErrSettleNoReview, req.TaskID))
+	}
+	if s.flow.SkipReview(int(card.Kind)) {
+		return storev3.Task{}, reviewNotRequired(card)
 	}
 
 	var materialPK *int64

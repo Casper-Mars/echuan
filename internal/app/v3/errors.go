@@ -116,6 +116,21 @@ func workerBusy(workerID string) *Error {
 	return conflict("worker %q 已持卡（busy），同一时间只能持有一张卡；请先上报交付或等租约过期后再 claim", workerID)
 }
 
+// reviewNotRequired is the 409 of a decide on a card whose task type is
+// delivered straight to done (tech design §5.4): there is no review to answer,
+// so approve and reject are both refused. It carries a code of its own because
+// the generic invalid_transition would read as "wrong moment, come back later",
+// while the truth is "this kind is never reviewed".
+//
+// A settlement card keeps settle_no_review: the frontend binds that code to the
+// "re-settle on the stage panel" copy, which would point an orchestration card
+// at the wrong place.
+func reviewNotRequired(task storev3.Task) *Error {
+	return conflictCode("review_not_required",
+		"task %s（%s）：本类型免审，交付即完结，不需要审核（409 review_not_required）",
+		task.TaskID, task.Kind)
+}
+
 // NoWorkError is returned by Claim when the queue is empty. It carries 204 so
 // the HTTP layer can answer "no content" without a body.
 type NoWorkError struct{}
