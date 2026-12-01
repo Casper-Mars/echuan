@@ -153,6 +153,12 @@ type NewStage struct {
 	// Key is the stage name snapshot; Label the display name snapshot.
 	Key   string
 	Label string
+	// Ordinal is the position of the stage in the configured sequence (1..M),
+	// not the position of the row in this slice: a project that starts at the
+	// Nth stage materialises rows N..M and keeps those numbers (issue #209 A-3).
+	// The store writes it verbatim; advance (ordinal + 1) and rollback
+	// (ordinal > ?) walk these numbers, so renumbering a suffix would break both.
+	Ordinal int
 	// KindIDs is the whitelist snapshot stored as kinds_json.
 	KindIDs []int
 }
@@ -246,7 +252,9 @@ type CreateProjectInput struct {
 	// Stages is the stage sequence materialised in the same transaction
 	// (§7.1). The first entry opens (status = open), the rest wait. An empty
 	// slice creates no stage rows: the caller owns the sequence (the application
-	// layer reads it from the flow configuration).
+	// layer reads it from the flow configuration). It may be a suffix of that
+	// sequence (a project created with start_stage): the ordinals carry the
+	// configured positions, so the store never renumbers them.
 	Stages []NewStage
 	// OpenCard is the orchestration card the first stage opens with (§7.1 step 3).
 	// The application layer renders the text; nil means "open the stage without a

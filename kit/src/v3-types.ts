@@ -218,7 +218,7 @@ export interface V3Stage {
   key: string
   /** 阶段显示名快照。 */
   label: string
-  /** 执行顺序（1..N）。 */
+  /** 配置序列里的位置（1..M），不是项目内第几条：中间起步的项目行号是 N..M。 */
   ordinal: number
   /** 三态：`pending` / `open` / `done`（「已退回」是前端派生，不落库）。 */
   status: 'pending' | 'open' | 'done'
@@ -249,12 +249,25 @@ export interface V3Stage {
 
 export interface V3StageList {
   items: V3Stage[]
+  /**
+   * 配置里的阶段总数 M（issue #209 A-3），**不是** `items.length`。
+   * 从第 N 段起步的项目只有 N..M 行（`items.length = M - N + 1`），
+   * 而它仍属于一条 M 段的序列；「第 x / y 段」的分母只能取这个值。
+   * 单阶段查询（`?id=`）不带该字段。
+   */
+  stage_total: number
 }
 
 export interface V3ProjectCreateInput {
   product_id: string
   name: string
   context_md?: string
+  /**
+   * 起始阶段（配置里的阶段 name，如 `delivery`，大小写敏感）：只物化该段及其后的阶段，
+   * `ordinal` 沿用配置位置（N..M）。缺省 / 空串 = 从第一阶段起步（今天的行为）。
+   * 未知 name 或非字符串都是 400 invalid_argument，details.field = start_stage。
+   */
+  start_stage?: string
 }
 
 export interface V3TaskCreateInput {

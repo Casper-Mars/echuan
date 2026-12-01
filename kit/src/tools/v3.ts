@@ -471,17 +471,25 @@ export function createV3WriteTools(options: EchuanToolOptions): ToolDefinition[]
     ),
     writeTool(
       'echuan_project_create',
-      '创建项目容器（POST /v1/projects）：product_id / name / context_md；不会创建任何任务。',
+      '创建项目容器（POST /v1/projects）：product_id / name / context_md / start_stage；不会创建任何任务。'
+        + ' start_stage 是配置里的阶段 name（如 delivery），可指定从哪个阶段起步，缺省为第一个阶段；'
+        + '指定后只物化该段及其后的阶段（ordinal 沿用配置位置，被跳过的阶段在项目里不存在，'
+        + '也不能做结算 / 回退 / 挂任务的目标）。',
       {
         product_id: { type: 'string', required: true },
         name: { type: 'string', required: true },
         context_md: { type: 'string' },
+        start_stage: {
+          type: 'string',
+          description: '起始阶段 name（见 echuan_stage_list 的阶段序列）；省略 = 第一个阶段',
+        },
       },
       async args => {
         const result = await client.createV3Project({
           product_id: requireText(args.product_id, 'product_id'),
           name: requireText(args.name, 'name'),
           context_md: typeof args.context_md === 'string' ? args.context_md : undefined,
+          start_stage: typeof args.start_stage === 'string' ? args.start_stage : undefined,
         } as any)
         if (result.kind === 'empty') throw new EchuanValidationError('平台返回 204', 'unexpected_empty', 'project_id')
         return { kind: 'project_created', project: result.data, text: formatV3ProjectCreated(result.data) }
@@ -653,7 +661,9 @@ export function createV3ReadTools(options: EchuanToolOptions): ToolDefinition[] 
     readTool(
       'echuan_project_stage_list',
       '阶段行（GET /v1/stages）：给 project_id 列一个项目的全部阶段（按 ordinal），给 id 取单个阶段；'
-        + '结算结果（handoff_md / issues / settled_at）就记在阶段行上。',
+        + '结算结果（handoff_md / issues / settled_at）就记在阶段行上。'
+        + '条目数可能少于配置阶段数：从第 N 段起步的项目只有 N..M 行，「第 x / y 段」的分母是响应里的'
+        + ' stage_total（配置阶段总数），不是条目数。',
       {
         project_id: { type: 'string', description: '项目编号；与 id 二选一' },
         id: { type: 'string', description: '阶段编号 ps_<ULID>；与 project_id 二选一' },

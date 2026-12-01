@@ -79,6 +79,14 @@ func taskLines(flow platform.FlowConfig, tasks []storev3.Task) string {
 	return strings.Join(lines, "\n") + "\n"
 }
 
+// stageTotal is the denominator every stage card uses: the number of stages the
+// running flow configures (M), not the number of rows the project materialised.
+// A project that started at the Nth stage has M-N+1 rows but still belongs to an
+// M-stage sequence, so its cards must read "第 N/M 阶段" (issue #209 A-3).
+func stageTotal(flow platform.FlowConfig) int {
+	return len(flow.Stages)
+}
+
 // quotedBlock renders a block of prose as a markdown quote.
 func quotedBlock(body string) string {
 	trimmed := strings.TrimSpace(body)
@@ -113,6 +121,12 @@ type orchestrateRequest struct {
 	handoff    string
 	reason     string
 	issues     []settleIssue
+	// startFrom is the configured position this project started at, set only by
+	// project creation (issue #209 A-2): 0 or 1 means "from the first stage",
+	// N > 1 means "this project has no upstream stages at all". It is a fact
+	// about the project, not about the call, so advance and rollback leave it 0
+	// and their card text stays exactly what it was.
+	startFrom int
 }
 
 // orchestrateCard renders the stage orchestration card (§7.3). One template, three
@@ -130,14 +144,22 @@ func orchestrateCard(flow platform.FlowConfig, at time.Time, maxAttempts int,
 	var b strings.Builder
 	fmt.Fprintf(&b, "# %s\n\n", title)
 	fmt.Fprintf(&b, "可用任务类型（白名单）：%s\n\n", whitelistText(flow, req.kinds))
-	b.WriteString("上游给的说明：\n")
-	if strings.TrimSpace(req.reason) != "" {
-		fmt.Fprintf(&b, "> 回退理由：%s\n", strings.TrimSpace(req.reason))
-		for _, issue := range req.issues {
-			fmt.Fprintf(&b, "> - [%s] %s\n", issue.Stage, issue.Detail)
-		}
+	// A project that started mid-flow has no upstream stage, so it has no handoff
+	// to read: the body says so once, instead of quoting an empty handoff as if
+	// one stage had handed nothing down (issue #209 A-9). The upstream-handoff
+	// block and the rollback-reason block are both absent in that case.
+	if req.startFrom > 1 && strings.TrimSpace(req.reason) == "" && strings.TrimSpace(req.handoff) == "" {
+		fmt.Fprintf(&b, "本项目从第 %d 阶段起步、无上游交接：这是本项目的第一个阶段，没有上一段留下的说明。\n", req.startFrom)
 	} else {
-		b.WriteString(quotedBlock(req.handoff))
+		b.WriteString("上游给的说明：\n")
+		if strings.TrimSpace(req.reason) != "" {
+			fmt.Fprintf(&b, "> 回退理由：%s\n", strings.TrimSpace(req.reason))
+			for _, issue := range req.issues {
+				fmt.Fprintf(&b, "> - [%s] %s\n", issue.Stage, issue.Detail)
+			}
+		} else {
+			b.WriteString(quotedBlock(req.handoff))
+		}
 	}
 	b.WriteString("\n本阶段现有任务：\n")
 	b.WriteString(taskLines(flow, req.existing))
@@ -202,15 +224,11 @@ func (s *Service) SettleStage(ctx context.Context, stageID, actor string) (store
 	if err != nil {
 		return storev3.SettleResult{}, Translate(err)
 	}
-	stages, err := storev3.ListProjectStages(ctx, s.st.Read(), stage.ProjectCode)
-	if err != nil {
-		return storev3.SettleResult{}, Translate(err)
-	}
 	existing, err := storev3.ListTasks(ctx, s.st.Read(), storev3.TaskFilter{StageID: stage.StageID, Limit: 200})
 	if err != nil {
 		return storev3.SettleResult{}, Translate(err)
 	}
-	card, err := settleCard(s.flow, s.now(), s.attemptLimit(0), stage.Label, stage.Ordinal, len(stages), existing)
+	card, err := settleCard(s.flow, s.now(), s.attemptLimit(0), stage.Label, stage.Ordinal, stageTotal(s.flow), existing)
 	if err != nil {
 		return storev3.SettleResult{}, err
 	}
@@ -256,7 +274,7 @@ func (s *Service) AdvanceStage(ctx context.Context, stageID, actor string) (stor
 		built, err := orchestrateCard(s.flow, s.now(), s.attemptLimit(0), orchestrateRequest{
 			stageLabel: next.Label,
 			ordinal:    next.Ordinal,
-			total:      len(stages),
+			total:      stageTotal(s.flow),
 			kinds:      stageKindIDs(next),
 			existing:   existing,
 			handoff:    stage.HandoffMD,
@@ -291,10 +309,6 @@ func (s *Service) RollbackStage(ctx context.Context, targetStageID, actor, reaso
 	if err != nil {
 		return storev3.RollbackResult{}, Translate(err)
 	}
-	stages, err := storev3.ListProjectStages(ctx, s.st.Read(), target.ProjectCode)
-	if err != nil {
-		return storev3.RollbackResult{}, Translate(err)
-	}
 	existing, err := storev3.ListTasks(ctx, s.st.Read(), storev3.TaskFilter{StageID: target.StageID, Limit: 200})
 	if err != nil {
 		return storev3.RollbackResult{}, Translate(err)
@@ -302,7 +316,7 @@ func (s *Service) RollbackStage(ctx context.Context, targetStageID, actor, reaso
 	card, err := orchestrateCard(s.flow, s.now(), s.attemptLimit(0), orchestrateRequest{
 		stageLabel: target.Label,
 		ordinal:    target.Ordinal,
-		total:      len(stages),
+		total:      stageTotal(s.flow),
 		kinds:      stageKindIDs(target),
 		existing:   existing,
 		reason:     strings.TrimSpace(reason),

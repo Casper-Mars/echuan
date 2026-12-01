@@ -68,7 +68,12 @@ type CreateProjectRequest struct {
 	ProductID string
 	Name      string
 	ContextMD string
-	Actor     string
+	// StartStage is the configured stage name (flow.stages[].name) the project
+	// starts at (issue #209 A-1). Empty / blank means "the first stage", i.e.
+	// exactly today's behaviour. A value the running flow does not know is a
+	// 400 whose details.field is start_stage; no row is created.
+	StartStage string
+	Actor      string
 }
 
 // CreateProject validates and inserts one project together with its stage rows
@@ -81,21 +86,32 @@ func (s *ProjectService) CreateProject(ctx context.Context, req CreateProjectReq
 	if strings.TrimSpace(req.Name) == "" {
 		return storev3.Project{}, invalid("name is required")
 	}
+	// The start position is resolved before anything is written: an unknown
+	// start_stage answers 400 with no project and no stage row (§5.1).
+	start, err := s.resolveStartStage(req.StartStage)
+	if err != nil {
+		return storev3.Project{}, err
+	}
 	now := formatTime(s.now())
-	stages, err := s.newStageRows(now)
+	stages, err := s.newStageRows(now, start)
 	if err != nil {
 		return storev3.Project{}, Translate(err)
 	}
-	// The first stage opens with its orchestration card (§7.3): the stage row and
-	// the card are created in the project transaction, so "stage 1 is open" and
-	// "stage 1 has the card that arranges its work" is one fact.
+	// The first materialised stage opens with its orchestration card (§7.3): the
+	// stage row and the card are created in the project transaction, so "stage N is
+	// open" and "stage N has the card that arranges its work" is one fact.
+	//
+	// The card carries the configured position (ordinal N) and the configured
+	// total (M, not the row count): a project that started at stage N of M must
+	// read as "第 N/M 阶段", not "第 1/(M-N+1) 阶段" (issue #209 A-3).
 	var openCard *storev3.PlatformCard
 	if len(stages) > 0 {
 		card, err := orchestrateCard(s.flow, s.now(), s.maxAttempts, orchestrateRequest{
 			stageLabel: stages[0].Label,
-			ordinal:    1,
-			total:      len(stages),
+			ordinal:    stages[0].Ordinal,
+			total:      s.StageTotal(),
 			kinds:      stages[0].KindIDs,
+			startFrom:  start + 1,
 		})
 		if err != nil {
 			return storev3.Project{}, err
@@ -116,13 +132,22 @@ func (s *ProjectService) CreateProject(ctx context.Context, req CreateProjectReq
 
 // newStageRows turns the configured stage sequence (flow.stages[], config scheme
 // 3) into the rows the project opens with (§7.1 step 2): one ps_<ULID> per
-// configured stage, in configured order. The first row opens and the rest wait —
-// that split, and the ordinal, belong to the store, which writes them in the
-// project's transaction.
-func (s *ProjectService) newStageRows(now string) ([]storev3.NewStage, error) {
+// materialised stage, in configured order, starting at index `start` (0-based).
+//
+// The ordinal written on the row is the configured position (start+1 .. M), not
+// the position inside the slice: a project that starts at the Nth stage has rows
+// N..M and its stage 1 + N - 1 is still "the Nth stage" for advance, rollback
+// and the card denominators (issue #209 A-3). The first row opens and the rest
+// wait — that split belongs to the store, which writes it in the project's
+// transaction together with the project insert.
+func (s *ProjectService) newStageRows(now string, start int) ([]storev3.NewStage, error) {
 	sequence := s.flow.Stages
-	out := make([]storev3.NewStage, 0, len(sequence))
-	for _, stage := range sequence {
+	if start < 0 || start >= len(sequence) {
+		return nil, invalid("start_stage: no stage to materialise at position %d", start+1)
+	}
+	out := make([]storev3.NewStage, 0, len(sequence)-start)
+	for i := start; i < len(sequence); i++ {
+		stage := sequence[i]
 		stageID, err := newStageID(now)
 		if err != nil {
 			return nil, err
@@ -132,10 +157,52 @@ func (s *ProjectService) newStageRows(now string) ([]storev3.NewStage, error) {
 			FlowStageID: stage.ID,
 			Key:         stage.Name,
 			Label:       stage.LabelOrName(),
+			Ordinal:     i + 1,
 			KindIDs:     stage.KindIDs,
 		})
 	}
 	return out, nil
+}
+
+// resolveStartStage maps start_stage (a configured stage name) onto the 0-based
+// index of that stage in the configured sequence (§5.1). Blank means "the first
+// stage" and is not an error: a client that sends "" asked for no start stage.
+// The match is case sensitive — the name is the stage identity, not a label.
+//
+// A miss is a 400 whose details.field is start_stage and whose reason lists the
+// names the running flow actually has: a client that guessed a stage of another
+// flow has no way to recover from a bare "invalid stage".
+func (s *ProjectService) resolveStartStage(raw string) (int, error) {
+	name := strings.TrimSpace(raw)
+	if name == "" {
+		return 0, nil
+	}
+	for i, stage := range s.flow.Stages {
+		if stage.Name == name {
+			return i, nil
+		}
+	}
+	return 0, invalidField("start_stage", "unknown stage %q, want one of: %s", name, s.stageNames())
+}
+
+// StageTotal is the number of stages the running flow configures (M). It is the
+// denominator every stage card and the stage list response use: a project may
+// have fewer rows than that (it started mid-flow), but the sequence it belongs
+// to still has M positions (issue #209 A-3).
+func (s *ProjectService) StageTotal() int {
+	return len(s.flow.Stages)
+}
+
+// stageNames renders the configured stage names for error messages.
+func (s *ProjectService) stageNames() string {
+	names := make([]string, 0, len(s.flow.Stages))
+	for _, stage := range s.flow.Stages {
+		names = append(names, stage.Name)
+	}
+	if len(names) == 0 {
+		return "（无）"
+	}
+	return strings.Join(names, " / ")
 }
 
 // newStageID renders one stage business id (`ps_<ULID>`). The ULID is derived
