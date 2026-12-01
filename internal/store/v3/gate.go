@@ -532,6 +532,13 @@ func AdvanceStage(ctx context.Context, s *storedb.Store, in AdvanceInput) (Advan
 		if err != nil {
 			return err
 		}
+		// A closed project accepts no gate transition. The guard sits first in the
+		// transaction, before any conditional update and before the card of the next
+		// stage is written, so a closed project never moves a stage and never gets a
+		// card out of a refused advance.
+		if stage.projectStatus != enum.ProjectOpen {
+			return fmt.Errorf("%w: %s", ErrProjectClosed, stage.projectCode)
+		}
 		if stage.status != enum.StageOpen {
 			return fmt.Errorf("%w: stage %s is %s", ErrStageNotOpen, stage.stageID, stage.status)
 		}
@@ -643,6 +650,11 @@ func RollbackStage(ctx context.Context, s *storedb.Store, in RollbackInput) (Rol
 		target, err := loadGateStageTx(ctx, tx, in.TargetStageID)
 		if err != nil {
 			return err
+		}
+		// Same guard as AdvanceStage, for the same reason: a closed project is not
+		// reopened behind the operator's back, and a refused rollback leaves no card.
+		if target.projectStatus != enum.ProjectOpen {
+			return fmt.Errorf("%w: %s", ErrProjectClosed, target.projectCode)
 		}
 		if target.status != enum.StageDone {
 			return fmt.Errorf("%w: stage %s is %s", ErrStageNotDone, target.stageID, target.status)
