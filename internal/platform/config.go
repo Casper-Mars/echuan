@@ -76,7 +76,7 @@ func DefaultConfig() Config {
 		DataDir:                "~/.echuan",
 		ReadPoolSize:           4,
 		LeaseTTL:               90 * time.Second,
-		MaxAttempts:            3,
+		MaxAttempts:            300,
 		PollTimeout:            25 * time.Second,
 		ReviewStaleHours:       72,
 		MaterialMaxBytes:       20971520,
