@@ -1131,3 +1131,36 @@ export function formatV3ProductCreated(product: Product): string {
     '下一步：用 `echuan_project_create`（带 product_id）建项目容器。',
   ].join('\n')
 }
+
+/**
+ * 产品编号：`product_id` 优先，兼容只回 `id` 的旧形态；两者都缺时返回空串。
+ *
+ * 改产品的规范值要带 product_id（模型拿它做后续核对），所以编号由这里统一取一次。
+ */
+export function productIdOf(product: Product): string {
+  return asString(product.product_id) ?? asString(product.id) ?? ''
+}
+
+/**
+ * 改产品成功：首行回显改的是哪个产品，随后是名称 / 仓库 / 许可 / 描述（缺失写「无」）。
+ *
+ * 平台回包里带 `project_count` / `update_time` 时一并回显，缺键就不写这一行（不编造默认值）；
+ * 描述不截断——单条产品详情，模型需要看全。
+ */
+export function formatV3ProductUpdated(product: Product): string {
+  const productId = productIdOf(product) || '（编号缺失）'
+  const lines = [
+    `✅ 产品已更新：${productId}`,
+    `- product_id：${productId}`,
+    `- 名称：${orNone(asString(product.name))}`,
+    `- 仓库：${orNone(asString(product.git_url))}`,
+    `- 许可：${orNone(asString(product.license))}`,
+    `- 描述：${orNone(asString(product.description))}`,
+  ]
+  const projectCount = asNumber(product.project_count)
+  if (projectCount !== undefined) lines.push(`- 项目数：${projectCount}`)
+  const updated = asString(product.update_time)
+  if (updated !== undefined && updated !== '') lines.push(`- 更新时间：${updated}`)
+  lines.push('下一步：用 `echuan_product_list`（带 id）复核；product_id 不可改，改它会被平台 400 拒绝。')
+  return lines.join('\n')
+}

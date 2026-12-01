@@ -1,5 +1,5 @@
 /**
- * V3 工具面：20 个工具（10 写 + 10 读）。
+ * V3 工具面：21 个工具（11 写 + 10 读）。
  *
  * 与 v2 的差异：
  * - `work_*` 全部改为 `task_*`；交付物统一走任务附件；
@@ -14,6 +14,7 @@ import type { EchuanToolOptions, WorkerIdentity } from './write.js'
 import { EchuanValidationError } from '../errors.js'
 import { assertFlowCompat, isPlatformKind } from '../flow-compat.js'
 import { createWorkerInfoTool } from './worker-info.js'
+import type { Product } from '../client.js'
 import {
   formatMaterial,
   formatV3Attached,
@@ -26,6 +27,7 @@ import {
   formatV3ProjectReopened,
   formatV3Products,
   formatV3ProductCreated,
+  formatV3ProductUpdated,
   formatV3Reported,
   formatV3Renewed,
   formatV3StageList,
@@ -36,6 +38,7 @@ import {
   formatV3TaskUpdated,
   isRecord,
   NO_WORK_TEXT,
+  productIdOf,
   renderTextValue,
   toToolError,
 } from './render.js'
@@ -528,6 +531,49 @@ export function createV3WriteTools(options: EchuanToolOptions): ToolDefinition[]
         } as any)
         if (result.kind === 'empty') throw new EchuanValidationError('平台返回 204', 'unexpected_empty', 'product_id')
         return { kind: 'product_created', product: result.data, text: formatV3ProductCreated(result.data) }
+      },
+    ),
+    writeTool(
+      'echuan_product_update',
+      '修改产品（PATCH /v1/products?id=）：name / git_url / description / license 任选，只发传入的字段。'
+        + 'product_id 不可改（平台会以 400 is immutable 拒绝），因此不开放该参数。'
+        + '空 id 也不在本地拦：请求照发，由平台的 400「id is required」判定。',
+      {
+        id: { type: 'string', description: '产品编号，走 query ?id=' },
+        name: { type: 'string' },
+        git_url: { type: 'string' },
+        description: { type: 'string' },
+        license: { type: 'string' },
+      },
+      async args => {
+        // 决策 D2：参数校验全部交平台——id 不走 requireText（空 id 也照发，由平台 400 判定）；
+        // body 只装调用方真的传了的键，product_id 不开放，也就不可能被本地塞进去。
+        const result = await client.updateProduct({
+          id: typeof args.id === 'string' ? args.id : '',
+          ...(typeof args.name === 'string' ? { name: args.name } : {}),
+          ...(typeof args.git_url === 'string' ? { git_url: args.git_url } : {}),
+          ...(typeof args.description === 'string' ? { description: args.description } : {}),
+          ...(typeof args.license === 'string' ? { license: args.license } : {}),
+        } as any)
+        if (result.kind === 'empty') {
+          throw new EchuanValidationError('平台对改产品返回 204，没有回包可核对', 'unexpected_empty', 'id')
+        }
+        // 规范值必须带 product_id：模型靠它确认改的是哪个产品，缺了就判不出结果，宁可本地报错。
+        const product = result.data as unknown as Product
+        const productId = productIdOf(product)
+        if (productId === '') {
+          throw new EchuanValidationError(
+            '平台对改产品的回包缺少 product_id（只有 id 也没有），无法核对改的是哪个产品',
+            'unexpected_empty',
+            'id',
+          )
+        }
+        return {
+          kind: 'product_updated',
+          product_id: productId,
+          product,
+          text: formatV3ProductUpdated(product),
+        }
       },
     ),
   ]
