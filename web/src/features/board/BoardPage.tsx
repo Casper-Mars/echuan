@@ -323,7 +323,7 @@ export function BoardPage() {
               而「现在以谁的身份操作」必须始终可见。为空时三个阶段动作全部禁用并给原因。 */}
           <div className="bp-head__identity">
             <IdentityBadge identity={identity} onEdit={() => setIdentityOpen(true)} />
-            <span className="bp-head__identityHint">推进 / 回退会记在这个名字下（自述，不做校验）</span>
+            <span className="bp-head__identityHint">结算 / 推进 / 回退会记在这个名字下（自述，不做校验）</span>
           </div>
         </div>
         <div className="bp-head__actions">
