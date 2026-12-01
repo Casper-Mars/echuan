@@ -24,6 +24,10 @@ type Error struct {
 	Status  int
 	Code    string
 	Message string
+	// Field names the request field the error is about, when the error is a
+	// field-level validation failure (start_stage and friends). The API layer
+	// turns it into details.field; an empty value means "not about one field".
+	Field string
 }
 
 func (e *Error) Error() string { return e.Message }
@@ -55,6 +59,25 @@ func CodeOf(err error) string {
 
 func invalid(format string, args ...any) *Error {
 	return &Error{Status: 400, Code: "invalid_argument", Message: fmt.Sprintf(format, args...)}
+}
+
+// invalidField is the 400 of a named request field: same code as invalid, plus
+// the field so the response carries details.field (§5.1). Callers use it where
+// the recovery is "fix that one value", not "read the message".
+func invalidField(field, format string, args ...any) *Error {
+	err := invalid(format, args...)
+	err.Field = field
+	return err
+}
+
+// FieldOf returns the request field carried by err ("" when err is not a
+// field-level application error).
+func FieldOf(err error) string {
+	var appErr *Error
+	if errors.As(err, &appErr) {
+		return appErr.Field
+	}
+	return ""
 }
 
 // invalidCode is the 400 with a documented code of its own (platform_kind,

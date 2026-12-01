@@ -11,12 +11,13 @@ import (
 // stages (§7.1), the stage query answers the DTO fields of §6.3, and a card can
 // carry the stage it belongs to (§4.2).
 
-// stageRows is the sequence the tests below materialise.
+// stageRows is the sequence the tests below materialise: the ordinals are the
+// configured positions, which the store now writes verbatim (issue #209 A-3).
 func stageRows() []NewStage {
 	return []NewStage{
-		{StageID: "ps_intake", FlowStageID: 1, Key: "intake", Label: "立项", KindIDs: []int{1}},
-		{StageID: "ps_solution", FlowStageID: 2, Key: "solution", Label: "方案", KindIDs: []int{2, 3}},
-		{StageID: "ps_delivery", FlowStageID: 3, Key: "delivery", Label: "实施", KindIDs: []int{4}},
+		{StageID: "ps_intake", FlowStageID: 1, Key: "intake", Label: "立项", Ordinal: 1, KindIDs: []int{1}},
+		{StageID: "ps_solution", FlowStageID: 2, Key: "solution", Label: "方案", Ordinal: 2, KindIDs: []int{2, 3}},
+		{StageID: "ps_delivery", FlowStageID: 3, Key: "delivery", Label: "实施", Ordinal: 3, KindIDs: []int{4}},
 	}
 }
 
@@ -28,8 +29,10 @@ func seedProjectWithStages(t *testing.T, st interface {
 	t.Helper()
 }
 
-// TestCreateProjectMaterialisesStages pins §7.1: one row per configured stage,
-// ordinal 1..N, the first one open and every row carrying its snapshot.
+// TestCreateProjectMaterialisesStages pins §7.1 under the ordinal-is-configuration-
+// position rule (issue #209 A-3): the rows carry the ordinals the caller asked
+// for, the first one opens and every row carries its snapshot. The caller writes
+// the ordinals, so this test proves the store does not renumber them.
 func TestCreateProjectMaterialisesStages(t *testing.T) {
 	st := testStore(t)
 	ctx := context.Background()
@@ -54,8 +57,10 @@ func TestCreateProjectMaterialisesStages(t *testing.T) {
 	open := 0
 	for i, stage := range stages {
 		want := stageRows()[i]
-		if stage.Ordinal != i+1 {
-			t.Errorf("stage %d ordinal = %d, want %d", i, stage.Ordinal, i+1)
+		// The ordinal is the configured position the caller supplied, not the
+		// slice index: a suffix (N..M) keeps its configured numbers.
+		if stage.Ordinal != want.Ordinal {
+			t.Errorf("stage %d ordinal = %d, want %d", i, stage.Ordinal, want.Ordinal)
 		}
 		if stage.StageID != want.StageID || stage.Key != want.Key || stage.Label != want.Label {
 			t.Errorf("stage %d = %s/%s/%s, want %s/%s/%s", i,
@@ -103,7 +108,7 @@ func TestCreateProjectMaterialisesStages(t *testing.T) {
 		t.Fatalf("open stages = %d, want exactly 1", open)
 	}
 	if stages[0].Status != enum.StageOpen {
-		t.Error("ordinal 1 is not the open stage")
+		t.Error("the first materialised stage is not the open stage")
 	}
 
 	// GetProjectStage answers the same row by its business id.
@@ -241,5 +246,61 @@ func TestCreateTaskUnknownStage(t *testing.T) {
 	})
 	if err == nil {
 		t.Fatal("CreateTask with an unknown stage succeeded, want ErrStageNotFound")
+	}
+}
+
+// TestCreateProjectWithSuffixStages is the store side of issue #209 A-2/A-5: a
+// project created at the Nth stage materialises rows N..M, keeps those ordinals
+// (N is not renumbered to 1), opens exactly the first materialised row and
+// refuses a duplicate ordinal / a second open row exactly as before.
+func TestCreateProjectWithSuffixStages(t *testing.T) {
+	st := testStore(t)
+	ctx := context.Background()
+	seedProduct(t, st, "APP")
+
+	suffix := stageRows()[1:] // solution (2), delivery (3)
+	project, err := CreateProject(ctx, st, CreateProjectInput{
+		ProductID: "APP", Name: "中间起步", Now: testNow, Stages: suffix,
+	})
+	if err != nil {
+		t.Fatalf("create project: %v", err)
+	}
+
+	stages, err := ListProjectStages(ctx, st.Read(), project.ProjectID)
+	if err != nil {
+		t.Fatalf("list stages: %v", err)
+	}
+	if len(stages) != len(suffix) {
+		t.Fatalf("stages = %d, want %d", len(stages), len(suffix))
+	}
+	for i, stage := range stages {
+		if stage.Ordinal != suffix[i].Ordinal {
+			t.Errorf("stage %d ordinal = %d, want %d (configured position)", i, stage.Ordinal, suffix[i].Ordinal)
+		}
+		want := enum.StagePending
+		if i == 0 {
+			want = enum.StageOpen
+		}
+		if stage.Status != want {
+			t.Errorf("stage %d status = %s, want %s", i, stage.Status, want)
+		}
+	}
+	// The skipped stage is absent: no row, no placeholder.
+	if _, err := GetProjectStage(ctx, st.Read(), "ps_intake"); err == nil {
+		t.Error("the skipped stage ps_intake exists, want ErrStageNotFound")
+	}
+
+	// The unique-open and unique-ordinal constraints still hold on a suffix.
+	next, err := CreateProject(ctx, st, CreateProjectInput{
+		ProductID: "APP", Name: "重复序号", Now: testNow,
+		Stages: []NewStage{
+			// Different configured ids, same ordinal: only UNIQUE(project, ordinal)
+			// can refuse this, so the assertion is about the ordinal, not the id.
+			{StageID: "ps_dup_a", FlowStageID: 1, Key: "intake", Label: "立项", Ordinal: 2},
+			{StageID: "ps_dup_b", FlowStageID: 2, Key: "solution", Label: "方案", Ordinal: 2},
+		},
+	})
+	if err == nil {
+		t.Fatalf("duplicate ordinal accepted (project %s), want a unique violation", next.ProjectID)
 	}
 }

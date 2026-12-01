@@ -39,9 +39,14 @@ func countRows(t *testing.T, a *apiServer, query string, args ...any) int {
 	return n
 }
 
-// TestStagesOfNewProject is the acceptance point of §7.1 over HTTP: creating a
-// project materialises one row per configured stage, ordinal 1..N, exactly one of
-// them open — and it creates no task.
+// TestStagesOfNewProject is the acceptance point of §7.1 over HTTP: a project
+// created without start_stage materialises every configured stage, ordinal 1..M
+// (the configured positions), exactly one of them open — and it creates no task.
+//
+// The ordinal of a row is the position in the configured sequence, not the
+// position inside the project (issue #209 A-3): a project created at the Nth
+// stage has rows N..M, so "1..M without gaps" is only true for a project that
+// started at the first stage — which is this one.
 func TestStagesOfNewProject(t *testing.T) {
 	// The built-in default flow: this test pins the stage sequence a project
 	// materialises from the shipped configuration.
@@ -72,11 +77,16 @@ func TestStagesOfNewProject(t *testing.T) {
 	if len(list.Items) != len(want) {
 		t.Fatalf("stages = %d, want %d (one row per configured stage)", len(list.Items), len(want))
 	}
+	// stage_total is the configured stage count M, never the row count: it is the
+	// denominator a client renders "第 x / y 段" with (§5.2).
+	if list.StageTotal != len(want) {
+		t.Errorf("stage_total = %d, want %d (the configured stage count)", list.StageTotal, len(want))
+	}
 
 	open := 0
 	for i, stage := range list.Items {
 		if stage.Ordinal != i+1 {
-			t.Errorf("stage %d ordinal = %d, want %d (1..N without gaps)", i, stage.Ordinal, i+1)
+			t.Errorf("stage %d ordinal = %d, want %d (configured position)", i, stage.Ordinal, i+1)
 		}
 		if stage.Key != want[i].Name {
 			t.Errorf("stage %d key = %q, want %q", i, stage.Key, want[i].Name)

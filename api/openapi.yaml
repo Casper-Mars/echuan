@@ -71,10 +71,31 @@ paths:
     post:
       operationId: createProject
       summary: Create a project container
+      description: |
+        Body `{product_id, name, context_md?, start_stage?}`. The project is a
+        container plus its stage rows; creating one never creates business work.
+
+        `start_stage` is an **optional** stage name (`flow.stages[].name`, e.g.
+        `delivery`), matched case sensitively. Absent, empty or blank means "start
+        at the first stage" — byte for byte the pre-#209 behaviour. When it is
+        given, only that stage and the stages after it are materialised: the
+        project has `M - N + 1` stage rows whose `ordinal` values are the
+        configured positions `N..M` (**not** renumbered to `1..M-N+1`), and only
+        the row at `ordinal = N` is `open`. The skipped stages do not exist in the
+        project at all: no placeholder row, and they cannot be a settlement,
+        rollback or card target. The opening orchestration card reads
+        "第 N/M 阶段" and, when N > 1, says the project started mid-flow with no
+        upstream handoff (no upstream body, no rollback reason).
+
+        Errors: a name the running flow does not have is 400 `invalid_argument`
+        with `details.field = start_stage` and the usable names in `details.reason`;
+        a `start_stage` that is not a JSON string (number / object / boolean) is
+        also 400 `invalid_argument` with `details.field = start_stage`. Neither
+        creates a project or a stage row.
       tags: [projects]
       responses:
         '201': { description: created }
-        '400': { description: invalid argument }
+        '400': { description: 'invalid argument (unknown or non-string start_stage)' }
         '404': { description: product not found }
     get:
       operationId: listOrGetProject
@@ -364,8 +385,15 @@ paths:
       description: |
         Read-only stage model (tech design flow-stage-refactor-195 §6.1/§6.3).
         Exactly one of `id` / `project_id` is required: `?id=<ps_...>` answers
-        one stage object, `?project_id=` answers `{items: [...]}` in execution
-        order (`ordinal` 1..N).
+        one stage object, `?project_id=` answers
+        `{items: [...], stage_total: M}` in execution order (`ordinal`).
+
+        **`stage_total` is the number of stages the running flow configures (M),
+        not the number of items.** A project created with `start_stage` has rows
+        `N..M` only, so `len(items)` is `M - N + 1` while the sequence it belongs
+        to still has M positions: render "第 x / y 段" with `stage_total` as y,
+        never with `len(items)`. The single-stage form (`?id=`) has no
+        `stage_total`: one stage needs no denominator.
 
         There is no "current stage" field: exactly one row of a project answers
         `status: open`, and the client picks that row. The two derived ids

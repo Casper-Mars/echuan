@@ -83,6 +83,9 @@ export function BoardPage() {
     load: () => api.listStages(projectId),
   })
   const stages = stagesAuto.data?.items ?? EMPTY_STAGES
+  // 分母取 stage_total（配置阶段总数 M），不取条目数：中间起步的项目只有 M-N+1 行（issue #209 A-3）。
+  // 响应还没到时回落到条目数，只为让首帧不是「第 x / 0 段」。
+  const stageTotal = stagesAuto.data?.stage_total ?? stages.length
   const stagesLoading = stagesAuto.data === undefined && stagesAuto.error === ''
   const openStage = openStageOf(stages)
 
@@ -507,6 +510,7 @@ export function BoardPage() {
         projectId={projectId}
         stageId={stageId}
         stages={stages}
+        stageTotal={stageTotal}
         identity={identity}
         onClose={() => gotoStage('')}
         onEditIdentity={() => setIdentityOpen(true)}

@@ -139,6 +139,10 @@ export interface Stage {
   key: string
   /** 显示名快照：配置改了不影响在跑项目 */
   label: string
+  /**
+   * 在**配置序列**里的位置（1..M），不是项目内的第几条：从第 N 段起步的项目行号是 N..M。
+   * 与 `StageList.stage_total` 配对渲染「第 ordinal / stage_total 段」。
+   */
   ordinal: number
   status: StageStatus
   kinds?: StageKind[]
@@ -196,6 +200,20 @@ export interface Worker {
 
 export interface ListResponse<T> {
   items: T[]
+}
+
+/**
+ * `GET /v1/stages?project_id=` 的响应（issue #209 A-3）。
+ *
+ * `stage_total` 是**配置里的阶段总数 M**，不是 `items.length`：从第 N 段起步的项目只有
+ * N..M 行（`items.length = M - N + 1`），而它仍属于一条 M 段的序列。
+ * 「第 x / y 段」的分母只能取 `stage_total`；取条目数会把中间起步的项目显示成
+ * 「第 N / (M-N+1) 段」，这是本接口明确不再支持的口径。
+ *
+ * 单阶段形式（`GET /v1/stages?id=`）返回裸 `Stage`，不带该字段：一段不需要分母。
+ */
+export interface StageList extends ListResponse<Stage> {
+  stage_total: number
 }
 
 /**
