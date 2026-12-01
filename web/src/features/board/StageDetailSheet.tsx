@@ -134,6 +134,16 @@ export function StageDetailSheet({
 
   const onSettle = useCallback(async () => {
     if (!shown || submitting) return
+    // 身份是 actor 的唯一来源：为空时一个请求都不发。服务端会回 400 actor is required，
+    // 而那条报错对用户没有下一步；这里直接指回页头身份入口。
+    if (identity.trim() === '') {
+      setNotice({
+        tone: 'warning',
+        title: '先设定身份，再结算',
+        text: '结算会记在这个名字下：点页头的身份，填一个名字（1–64 个字符）后再点结算。',
+      })
+      return
+    }
     setSubmitting(true)
     setNotice(null)
     try {

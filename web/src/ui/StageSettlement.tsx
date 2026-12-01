@@ -51,6 +51,9 @@ export function StageSettlement({
   const issues = stage.issues ?? []
   const lastSettleTask = stage.last_settle_task_id || ''
   const settlingTask = stage.settling_task_id || ''
+  // 空态主按钮只在 open 阶段出现；能不能点由 stageActions 的 canSettle 说（身份、结算在跑、
+  // 阶段数据没读全都算在那一份里）——按钮显示了却点不动发不出，才是本次修的 bug。
+  const emptyActionVisible = !readonly && stage.status === 'open'
   const resettleReason = !stage.status || stage.status !== 'open'
     ? '只有进行中的阶段能重新结算'
     : settling
@@ -110,8 +113,11 @@ export function StageSettlement({
           <EmptyState
             title="尚未结算"
             description="结算会派一张任务给编排 agent：它把这一段的交接事项与问题清单写回来，结果直接记在这条阶段上，不用你审批。"
-            actionLabel={!readonly && stage.status === 'open' ? (actions.canSettle ? '结算' : '结算') : undefined}
-            onAction={!readonly && stage.status === 'open' ? onSettle : undefined}
+            actionLabel={emptyActionVisible ? '结算' : undefined}
+            actionDisabled={!actions.canSettle}
+            actionTitle={actions.canSettle ? undefined : actions.reason}
+            actionDescribedBy={actions.canSettle ? undefined : 'decision-reason'}
+            onAction={emptyActionVisible ? onSettle : undefined}
           />
         )}
       </section>

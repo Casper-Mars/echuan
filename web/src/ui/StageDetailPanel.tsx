@@ -106,6 +106,10 @@ export function StageDetailPanel({
     </span>
   )
 
+  // 底栏的结算按钮有两个语义（派结算 / 重新结算），可点性分别取 canSettle / canResettle：
+  // 只看 canSettle 会让「已结算 + 身份未设定」重新可点，点下去就是一个空 actor 请求。
+  const settleEnabled = actions.settled ? actions.canResettle : actions.canSettle
+
   const footer = (
     <div className="ui-stage-panel__footer">
       <Button variant="ghost" size="md" onClick={onClose}>
@@ -117,9 +121,9 @@ export function StageDetailPanel({
           variant="ghost"
           size="md"
           className="ui-stage-panel__footSettle"
-          disabled={!actions.canSettle && !actions.settled}
-          title={!actions.canSettle && !actions.settled ? actions.reason : undefined}
-          describedBy={!actions.canSettle && !actions.settled ? 'decision-reason' : undefined}
+          disabled={!settleEnabled}
+          title={settleEnabled ? undefined : actions.reason}
+          describedBy={settleEnabled ? undefined : 'decision-reason'}
           onClick={actions.settled ? onResettle : onSettle}
         >
           {actions.settling ? '结算进行中' : actions.settled ? '重新结算' : '结算'}
