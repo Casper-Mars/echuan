@@ -970,6 +970,32 @@ describe('V3 写工具：成功即带关键编号的确认文本', () => {
     expect(reopened.text).toContain('项目已重开：ECHUAN-2')
   })
 
+  it('project_create 透传 start_stage（issue #209 A-1），缺省不发明字段', async () => {
+    const createV3Project = vi.fn().mockResolvedValue(ok(project))
+    const { byName } = buildOptions({ createV3Project })
+
+    await runAndRender(byName, 'echuan_project_create', {
+      product_id: 'ECHUAN',
+      name: '中间起步',
+      start_stage: 'delivery',
+    })
+    expect(createV3Project).toHaveBeenCalledWith({
+      product_id: 'ECHUAN',
+      name: '中间起步',
+      context_md: undefined,
+      start_stage: 'delivery',
+    })
+
+    // 不传就是 undefined：工具层不替调用方补一个 start_stage（语义是「从第一阶段起步」）。
+    await runAndRender(byName, 'echuan_project_create', { product_id: 'ECHUAN', name: '全量' })
+    expect(createV3Project).toHaveBeenLastCalledWith({
+      product_id: 'ECHUAN',
+      name: '全量',
+      context_md: undefined,
+      start_stage: undefined,
+    })
+  })
+
   it('task_update / task_attach / task_renew 都有确认文本', async () => {
     const updateV3Task = vi.fn().mockResolvedValue(ok({ ...task, title: '改后的标题' }))
     const attachV3 = vi.fn().mockResolvedValue(

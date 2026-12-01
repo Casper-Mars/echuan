@@ -59,6 +59,11 @@ type v3StageResponse struct {
 
 type v3StageListResponse struct {
 	Items []v3StageResponse `json:"items"`
+	// StageTotal is the number of stages the running flow configures (M). It is
+	// the denominator of "第 x / y 段": a project created with start_stage = the
+	// Nth stage has M-N+1 rows but still belongs to an M-stage sequence (§5.2).
+	// Clients must not use len(items) as the total any more.
+	StageTotal int `json:"stage_total"`
 }
 
 func (h *v3Handler) stageDTO(stage storev3.ProjectStage) v3StageResponse {
@@ -145,7 +150,7 @@ func (h *v3Handler) listOrGetStage(w http.ResponseWriter, r *http.Request) {
 	for _, stage := range stages {
 		items = append(items, h.stageDTO(stage))
 	}
-	writeJSON(w, http.StatusOK, v3StageListResponse{Items: items})
+	writeJSON(w, http.StatusOK, v3StageListResponse{Items: items, StageTotal: h.projects.StageTotal()})
 }
 
 // ── stage actions (§6.1) ────────────────────────────────────────────────

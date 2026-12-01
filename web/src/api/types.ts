@@ -69,6 +69,16 @@ export interface Task {
   stage_key?: string | null
   /** 阶段显示名快照；徽标/详情用这个，不走配置反查 */
   stage_label?: string | null
+  /**
+   * 这个**任务类型**现在要不要人审（后端派生字段，方案 §5.3）= `!skipReview(kind)`。
+   *
+   * `false` 表示这类卡「交付即完结」：交付直接 done、不进 in_review，decide 会被
+   * 409 `review_not_required` 拒掉。它是派生值不是历史记录——配置一改，老卡的取值也跟着变；
+   * 「当时谁审过」看 `GET /v1/decisions`。
+   *
+   * 声明为可选只为兼容更早的服务端（缺字段 = 不渲染免审说明），新服务端恒返回。
+   */
+  review_required?: boolean
   create_time: string
   update_time: string
 }
@@ -139,6 +149,10 @@ export interface Stage {
   key: string
   /** 显示名快照：配置改了不影响在跑项目 */
   label: string
+  /**
+   * 在**配置序列**里的位置（1..M），不是项目内的第几条：从第 N 段起步的项目行号是 N..M。
+   * 与 `StageList.stage_total` 配对渲染「第 ordinal / stage_total 段」。
+   */
   ordinal: number
   status: StageStatus
   kinds?: StageKind[]
@@ -196,6 +210,20 @@ export interface Worker {
 
 export interface ListResponse<T> {
   items: T[]
+}
+
+/**
+ * `GET /v1/stages?project_id=` 的响应（issue #209 A-3）。
+ *
+ * `stage_total` 是**配置里的阶段总数 M**，不是 `items.length`：从第 N 段起步的项目只有
+ * N..M 行（`items.length = M - N + 1`），而它仍属于一条 M 段的序列。
+ * 「第 x / y 段」的分母只能取 `stage_total`；取条目数会把中间起步的项目显示成
+ * 「第 N / (M-N+1) 段」，这是本接口明确不再支持的口径。
+ *
+ * 单阶段形式（`GET /v1/stages?id=`）返回裸 `Stage`，不带该字段：一段不需要分母。
+ */
+export interface StageList extends ListResponse<Stage> {
+  stage_total: number
 }
 
 /**

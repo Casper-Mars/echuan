@@ -80,12 +80,24 @@ im:
 # 迁法与对照表见 docs/tech/flow-config-v3-195.md。
 flow:
   # 业务任务类型目录。id 1–4 沿用内置名（requirement / design / breakdown / dev），
-  # 新增类型用 7 及以上（5、6 保留给平台类型）。
+  # 新增类型用 7 及以上。
+  #
+  # skipReview：该类型的交付是否需要人工审核。不写 = false = 要审（进 in_review，
+  # 等人 decide）；写 true = 免审：交付时写附件后直接 done，不进 in_review、不写
+  # 审核记录、不收件箱、也不提升下游。开关属于配置，改这一行重启即生效，回退只需
+  # 改回 false。六类的缺省：业务四类与 orchestrate 缺省要审（false），settle 缺省
+  # 不审（true，结算从来不走审核）。
+  #
+  # 5、6 是平台类型（编排 / 结算），身份（id / name / label / material）内置不可改；
+  # 这里声明它们只为挂 skipReview：只能写 skipReview，改别的会被 R2/R6 拒绝。
+  # 下面六条全部显式写出，是为了「看配置就知道谁要审」，不靠背缺省。
   kinds:
-    - { id: 1, name: requirement, label: 需求, material: requirement }
-    - { id: 2, name: design, label: 方案, material: design }
-    - { id: 3, name: breakdown, label: 拆解, material: plan }
-    - { id: 4, name: dev, label: 开发, material: report }
+    - { id: 1, name: requirement, label: 需求, material: requirement, skipReview: false }
+    - { id: 2, name: design, label: 方案, material: design, skipReview: false }
+    - { id: 3, name: breakdown, label: 拆解, material: plan, skipReview: false }
+    - { id: 4, name: dev, label: 开发, material: report, skipReview: false }
+    - { id: 5, name: orchestrate, label: 编排, material: report, skipReview: true }
+    - { id: 6, name: settle, label: 结算, material: report, skipReview: true }
   # 阶段序列：数组顺序即执行顺序；closing: true 只能出现在最后一个阶段。
   stages:
     - { id: 1, name: intake, label: 立项, description: "需求与范围", kinds: [requirement] }

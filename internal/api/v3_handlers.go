@@ -119,6 +119,14 @@ type v3TaskResponse struct {
 	ProjectStageID *string `json:"project_stage_id"`
 	StageKey       *string `json:"stage_key"`
 	StageLabel     *string `json:"stage_label"`
+	// ReviewRequired is the derived review switch of this card's task type
+	// (tech design §5.3): true when a delivery waits in in_review for a human,
+	// false when the kind is configured skipReview and the delivery closes the
+	// card as done. It is derived from the running flow on every read — never
+	// stored — so flipping the configuration also flips it for historical cards.
+	// The UI uses it for exactly one thing: rendering 「交付即完结」 on a done
+	// card instead of pretending done and reviewed are the same thing.
+	ReviewRequired bool `json:"review_required"`
 }
 
 func (h *v3Handler) taskDTO(t storev3.Task) v3TaskResponse {
@@ -147,6 +155,11 @@ func (h *v3Handler) taskDTO(t storev3.Task) v3TaskResponse {
 		ProjectStageID: t.ProjectStage,
 		StageKey:       t.StageKey,
 		StageLabel:     t.StageLabel,
+		// §5.3: review_required is !skipReview(kind), read from the one flow
+		// snapshot the process loaded. An id the configuration no longer has
+		// answers true (reviewed): a historical card must never silently claim it
+		// was delivered-and-closed.
+		ReviewRequired: !h.flow.SkipReview(int(t.Kind)),
 	}
 }
 
@@ -251,7 +264,13 @@ func (h *v3Handler) fail(w http.ResponseWriter, r *http.Request, err error) {
 			"request_id", RequestIDFromContext(r.Context()),
 			"method", r.Method, "path", r.URL.Path, "error", err)
 	}
-	writeError(w, r, status, code, err.Error(), nil)
+	// A field-level application error names its field: the client then has one
+	// value to fix (start_stage), not just a prose message (§5.1).
+	var details []ErrorDetail
+	if field := appv3.FieldOf(err); field != "" {
+		details = []ErrorDetail{{Field: field, Reason: err.Error()}}
+	}
+	writeError(w, r, status, code, err.Error(), details)
 }
 
 func invalidEnum(w http.ResponseWriter, r *http.Request, field, raw string) {
@@ -281,6 +300,11 @@ type v3CreateProjectRequest struct {
 	ProductID string `json:"product_id"`
 	Name      string `json:"name"`
 	ContextMD string `json:"context_md"`
+	// StartStage is the configured stage name the project starts at (§5.1).
+	// Absent or blank means the first stage: today's behaviour, unchanged.
+	// Declared as a string on purpose — a number / object / boolean is refused
+	// by the decoder as details.field = start_stage before any write happens.
+	StartStage string `json:"start_stage"`
 }
 
 func (h *v3Handler) createProject(w http.ResponseWriter, r *http.Request) {
@@ -290,10 +314,11 @@ func (h *v3Handler) createProject(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	project, err := h.projects.CreateProject(r.Context(), appv3.CreateProjectRequest{
-		ProductID: body.ProductID,
-		Name:      body.Name,
-		ContextMD: body.ContextMD,
-		Actor:     ActorFromContext(r.Context()),
+		ProductID:  body.ProductID,
+		Name:       body.Name,
+		ContextMD:  body.ContextMD,
+		StartStage: body.StartStage,
+		Actor:      ActorFromContext(r.Context()),
 	})
 	if err != nil {
 		h.fail(w, r, err)

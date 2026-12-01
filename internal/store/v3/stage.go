@@ -155,10 +155,14 @@ func appendStageNoteTx(ctx context.Context, tx *sql.Tx, stagePK int64, note stag
 
 // insertProjectStagesTx writes the stage rows of a new project (§7.1).
 //
-// The first stage opens and the rest wait; the caller transaction also holds the
-// project insert, so a half-materialised project can never be committed. When the
-// caller supplies the opening card, it is created in the same transaction: "the
-// first stage is open" and "it has its orchestration card" are one fact (§7.3).
+// The rows are the sequence the caller asked for, not necessarily every configured
+// stage: a project created with start_stage = the Nth stage materialises N..M and
+// keeps the configured ordinals (issue #209 A-3), so the row count is M-N+1 while
+// the ordinal set is {N..M}. The first row of the slice opens and the rest wait;
+// the caller transaction also holds the project insert, so a half-materialised
+// project can never be committed. When the caller supplies the opening card, it is
+// created in the same transaction: "the first stage is open" and "it has its
+// orchestration card" are one fact (§7.3).
 func insertProjectStagesTx(ctx context.Context, tx *sql.Tx, projectPK int64,
 	stages []NewStage, openCard *PlatformCard, actor, now string) error {
 	var firstStagePK int64
@@ -172,6 +176,13 @@ func insertProjectStagesTx(ctx context.Context, tx *sql.Tx, projectPK int64,
 			return fmt.Errorf("v3: encode kinds of stage %s: %w", stage.Key, err)
 		}
 
+		// The ordinal comes from the caller (configured position), never from the
+		// slice index: a suffix keeps its configured numbers (issue #209 A-3).
+		if stage.Ordinal < 1 {
+			return fmt.Errorf("v3: stage %s of project %d has ordinal %d, want >= 1",
+				stage.Key, projectPK, stage.Ordinal)
+		}
+
 		status := enum.StagePending
 		if i == 0 {
 			status = enum.StageOpen
@@ -182,7 +193,7 @@ func insertProjectStagesTx(ctx context.Context, tx *sql.Tx, projectPK int64,
 			                            ordinal, status, kinds_json, notes_json, create_time, update_time)
 			VALUES (?, ?, ?, ?, ?, ?, ?, ?, '[]', ?, ?)`,
 			stage.StageID, projectPK, stage.FlowStageID, stage.Key, stage.Label,
-			i+1, int(status), string(kindsJSON), now, now)
+			stage.Ordinal, int(status), string(kindsJSON), now, now)
 		if err != nil {
 			if isUniqueViolation(err) {
 				return fmt.Errorf("%w: stage %s of project %d: %v", storedb.ErrUniqueViolation, stage.Key, projectPK, err)

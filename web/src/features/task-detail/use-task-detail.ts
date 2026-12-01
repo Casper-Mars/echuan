@@ -34,13 +34,20 @@ export interface DetailError {
   message: string
   /** 技术细节：`HTTP <status> · <METHOD> <endpoint>`，错误条弱化展示 */
   meta: string
+  /**
+   * 服务端错误码（`body.code`）。页面按 code 分支而不是按文案：
+   * `settle_no_review` 与 `review_not_required` 是两条不同的恢复路径（方案 §5.4），
+   * 靠解析 message 区分它们等于把契约写进正则。
+   */
+  code: string
 }
 
 /** 错误 → 错误条两段文案（HTTP status 与端点都保留，便于用户/值班定位） */
 export function toDetailError(err: unknown, endpoint: string, method = 'GET'): DetailError {
   const status = err instanceof ApiError ? `HTTP ${err.status} · ` : ''
   const text = err instanceof ApiError || err instanceof Error ? err.message : String(err)
-  return { message: text, meta: `${status}${method} ${endpoint}` }
+  const code = err instanceof ApiError ? err.code : ''
+  return { message: text, meta: `${status}${method} ${endpoint}`, code }
 }
 
 /**

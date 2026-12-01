@@ -94,6 +94,7 @@ func testStages(code string) []storev3.NewStage {
 		FlowStageID: 1,
 		Key:         "intake",
 		Label:       "立项",
+		Ordinal:     1,
 		KindIDs:     []int{int(enum.Requirement), int(enum.Design), int(enum.Breakdown), int(enum.Dev)},
 	}}
 }

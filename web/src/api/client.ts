@@ -6,6 +6,7 @@ import type {
   Project,
   ProjectMaterial,
   Stage,
+  StageList,
   Task,
   TaskKind,
   TaskStatus,
@@ -128,9 +129,11 @@ export const api = {
 
   /**
    * `GET /v1/stages`：阶段读模型（方案 §6.3）。`id` 与 `project_id` 二选一，
-   * `id` 返回单条，`project_id` 返回该项目全部阶段（按 ordinal 升序，服务端保证）。
+   * `id` 返回单条，`project_id` 返回该项目全部阶段（按 ordinal 升序，服务端保证）
+   * 与 `stage_total`（配置阶段总数 M）。分母用它，不用 `items.length`：
+   * 中间起步的项目只有 M-N+1 行（issue #209 A-3）。
    */
-  listStages: (projectId: string) => request<ListResponse<Stage>>(`/v1/stages${q({ project_id: projectId })}`),
+  listStages: (projectId: string) => request<StageList>(`/v1/stages${q({ project_id: projectId })}`),
   getStage: (id: string) => request<Stage>(`/v1/stages${q({ id })}`),
 
   /**

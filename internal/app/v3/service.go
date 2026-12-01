@@ -3,6 +3,7 @@ package v3
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"strings"
 	"time"
@@ -299,9 +300,18 @@ func (s *Service) Renew(ctx context.Context, taskID, leaseID string) (string, er
 
 // Report writes the output attachment and moves the task to in_review.
 //
-// A settlement card is the one exception (§7.4 / §7.7): its delivery is parsed and
-// written into the stage row, and the card goes straight to done — a settlement is
-// never reviewed, so it never enters in_review.
+// Two kinds skip the review, and they are deliberately different things:
+//
+//   - a settlement card (§7.4 / §7.7): its delivery is parsed and written into the
+//     stage row, and the card goes straight to done — a settlement is never
+//     reviewed, so it never enters in_review;
+//   - any kind the running flow configures with skipReview: true (scheme 4, #209
+//     §6.4): the output attachment is written and the card closes as done, with no
+//     gate decision and no downstream promotion. An orchestration card is the
+//     shipped example — a stage briefing is not an acceptance anybody signs.
+//
+// The switch is read from the flow snapshot, never from the task kind, so flipping
+// it is a configuration change: flow.kinds[].skipReview (absent = reviewed).
 func (s *Service) Report(ctx context.Context, taskID, leaseID, materialID string) (storev3.Task, error) {
 	if strings.TrimSpace(taskID) == "" || strings.TrimSpace(leaseID) == "" || strings.TrimSpace(materialID) == "" {
 		return storev3.Task{}, invalid("task_id, lease_id and material_id are required")
@@ -317,12 +327,19 @@ func (s *Service) Report(ctx context.Context, taskID, leaseID, materialID string
 	if err != nil {
 		return storev3.Task{}, Translate(err)
 	}
-	if err := storev3.ReportTaskWithOutput(ctx, s.st, storev3.ReportInput{
+	in := storev3.ReportInput{
 		TaskID:     taskID,
 		LeaseID:    leaseID,
 		MaterialID: material.ID,
 		Now:        s.nowString(),
-	}); err != nil {
+	}
+	// The review switch decides which write model runs; both write the same output
+	// attachment, they differ only in where the card lands.
+	report := storev3.ReportTaskWithOutput
+	if s.flow.SkipReview(int(task.Kind)) {
+		report = storev3.ReportTaskWithoutReview
+	}
+	if err := report(ctx, s.st, in); err != nil {
 		return storev3.Task{}, Translate(err)
 	}
 	return s.GetTask(ctx, taskID)
@@ -350,6 +367,26 @@ func (s *Service) Decide(ctx context.Context, req DecideRequest) (storev3.Task, 
 	}
 	if req.Decision == enum.Reject && strings.TrimSpace(req.Reason) == "" {
 		return storev3.Task{}, invalid("reason is required on reject")
+	}
+
+	// The task type is judged before the status (§5.4). A kind the flow delivers
+	// straight to done never waits in in_review, so a decide on one of its cards
+	// can only be a client mistake: it answers 409 review_not_required instead of
+	// the generic invalid_transition a done card would otherwise produce.
+	//
+	// A settlement card is asked first and keeps its own code (settle_no_review):
+	// settle is skipReview by default, so skipping this step would relabel every
+	// settlement mistake as review_not_required and lose the frontend's
+	// "re-settle on the stage panel" copy.
+	card, err := storev3.GetTask(ctx, s.st.Read(), req.TaskID)
+	if err != nil {
+		return storev3.Task{}, Translate(err)
+	}
+	if card.Kind == enum.Settle {
+		return storev3.Task{}, Translate(fmt.Errorf("%w: %s", storev3.ErrSettleNoReview, req.TaskID))
+	}
+	if s.flow.SkipReview(int(card.Kind)) {
+		return storev3.Task{}, reviewNotRequired(card)
 	}
 
 	var materialPK *int64

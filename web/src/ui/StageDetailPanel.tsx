@@ -25,7 +25,10 @@ export interface StageDetailPanelProps {
   opened: boolean
   projectId: string
   stage: Stage | null
-  /** 项目里一共几段（头部「第 2 / 3 段」） */
+  /**
+   * 配置里的阶段总数 M（头部「第 2 / 3 段」的分母）：由容器传 `stage_total`，
+   * 不是阶段列表的条目数——从第 N 段起步的项目只有 M-N+1 条（issue #209 A-3）。
+   */
   totalStages: number
   /** 阶段列表（问题清单的归属映射；缺省就只显示原值） */
   stages?: Stage[]

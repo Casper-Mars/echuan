@@ -30,8 +30,11 @@ func TestLoadDefaults(t *testing.T) {
 	if cfg.LeaseTTL != 90*time.Second {
 		t.Errorf("LeaseTTL = %s", cfg.LeaseTTL)
 	}
-	if cfg.MaxAttempts != 3 {
-		t.Errorf("MaxAttempts = %d", cfg.MaxAttempts)
+	// The default attempt budget is 300 since the platform committed that value
+	// (configs/*.yaml and platform.DefaultConfig agree). The expectation used to
+	// read 3, i.e. it was already red on the baseline commit.
+	if cfg.MaxAttempts != 300 {
+		t.Errorf("MaxAttempts = %d, want 300", cfg.MaxAttempts)
 	}
 	if cfg.PollTimeout != 25*time.Second {
 		t.Errorf("PollTimeout = %s", cfg.PollTimeout)

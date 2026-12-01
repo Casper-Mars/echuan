@@ -1325,6 +1325,7 @@ export function createClient(
         name: requireNonEmpty(input?.name, 'name'),
       }
       if (input?.context_md !== undefined) body.context_md = input.context_md
+      if (input?.start_stage !== undefined) body.start_stage = input.start_stage
       return requestJson<V3Project>(ctx, { method: 'POST', path: '/v1/projects', body })
     },
 

@@ -19,8 +19,13 @@ export interface StageDetailSheetProps {
   projectId: string
   /** 面板当前阶段 id；空串 = 面板关闭 */
   stageId: string
-  /** 看板已拉的阶段列表（问题清单归属映射 + 总数） */
+  /** 看板已拉的阶段列表（问题清单归属映射；条目数**不是**阶段总数） */
   stages: Stage[]
+  /**
+   * 配置里的阶段总数 M（`GET /v1/stages` 的 `stage_total`）：面板头部「第 x / y 段」的分母。
+   * 不能用 `stages.length`——从第 N 段起步的项目只有 M-N+1 行（issue #209 A-3）。
+   */
+  stageTotal: number
   identity: string
   onClose: () => void
   onEditIdentity: () => void
@@ -38,6 +43,7 @@ export function StageDetailSheet({
   projectId,
   stageId,
   stages,
+  stageTotal,
   identity,
   onClose,
   onEditIdentity,
@@ -171,7 +177,7 @@ export function StageDetailSheet({
         projectId={projectId}
         stage={shown}
         stages={stages}
-        totalStages={stages.length}
+        totalStages={stageTotal}
         loading={loading && shown === null}
         error={error}
         onRetry={() => {

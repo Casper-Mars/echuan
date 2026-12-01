@@ -24,6 +24,10 @@ type Error struct {
 	Status  int
 	Code    string
 	Message string
+	// Field names the request field the error is about, when the error is a
+	// field-level validation failure (start_stage and friends). The API layer
+	// turns it into details.field; an empty value means "not about one field".
+	Field string
 }
 
 func (e *Error) Error() string { return e.Message }
@@ -55,6 +59,25 @@ func CodeOf(err error) string {
 
 func invalid(format string, args ...any) *Error {
 	return &Error{Status: 400, Code: "invalid_argument", Message: fmt.Sprintf(format, args...)}
+}
+
+// invalidField is the 400 of a named request field: same code as invalid, plus
+// the field so the response carries details.field (§5.1). Callers use it where
+// the recovery is "fix that one value", not "read the message".
+func invalidField(field, format string, args ...any) *Error {
+	err := invalid(format, args...)
+	err.Field = field
+	return err
+}
+
+// FieldOf returns the request field carried by err ("" when err is not a
+// field-level application error).
+func FieldOf(err error) string {
+	var appErr *Error
+	if errors.As(err, &appErr) {
+		return appErr.Field
+	}
+	return ""
 }
 
 // invalidCode is the 400 with a documented code of its own (platform_kind,
@@ -91,6 +114,21 @@ func workerNotRegistered(workerID string) *Error {
 // report (or wait for the lease to expire), never a blind retry.
 func workerBusy(workerID string) *Error {
 	return conflict("worker %q 已持卡（busy），同一时间只能持有一张卡；请先上报交付或等租约过期后再 claim", workerID)
+}
+
+// reviewNotRequired is the 409 of a decide on a card whose task type is
+// delivered straight to done (tech design §5.4): there is no review to answer,
+// so approve and reject are both refused. It carries a code of its own because
+// the generic invalid_transition would read as "wrong moment, come back later",
+// while the truth is "this kind is never reviewed".
+//
+// A settlement card keeps settle_no_review: the frontend binds that code to the
+// "re-settle on the stage panel" copy, which would point an orchestration card
+// at the wrong place.
+func reviewNotRequired(task storev3.Task) *Error {
+	return conflictCode("review_not_required",
+		"task %s（%s）：本类型免审，交付即完结，不需要审核（409 review_not_required）",
+		task.TaskID, task.Kind)
 }
 
 // NoWorkError is returned by Claim when the queue is empty. It carries 204 so
