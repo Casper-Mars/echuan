@@ -216,22 +216,42 @@ func ReopenProject(ctx context.Context, s *storedb.Store, projectID, actor, now 
 	return nil
 }
 
-// UpdateProjectContext updates the mutable container fields.
-func UpdateProjectContext(ctx context.Context, s *storedb.Store, projectID, name, contextMD, actor, now string) error {
-	res, err := s.Write().ExecContext(ctx, `
-		UPDATE projects
-		   SET name = ?, context_md = ?, update_time = ?, last_actor = ?
-		 WHERE project_id = ?`,
-		name, contextMD, now, actor, projectID)
+// UpdateProjectInput is the write model for editing a project container. The
+// mutable fields are pointers: nil means "the caller did not send it" and the
+// stored column keeps its value (B4), while a supplied empty string clears it.
+type UpdateProjectInput struct {
+	ProjectID string
+	Name      *string
+	ContextMD *string
+	Actor     string
+	Now       string
+}
+
+// UpdateProjectContext updates the supplied mutable container fields. update_time
+// and last_actor always move: the row was written.
+func UpdateProjectContext(ctx context.Context, s *storedb.Store, in UpdateProjectInput) error {
+	sets := []string{"update_time = ?", "last_actor = ?"}
+	args := []any{in.Now, in.Actor}
+	if in.Name != nil {
+		sets = append(sets, "name = ?")
+		args = append(args, *in.Name)
+	}
+	if in.ContextMD != nil {
+		sets = append(sets, "context_md = ?")
+		args = append(args, *in.ContextMD)
+	}
+	args = append(args, in.ProjectID)
+	res, err := s.Write().ExecContext(ctx,
+		"UPDATE projects SET "+strings.Join(sets, ", ")+" WHERE project_id = ?", args...)
 	if err != nil {
-		return fmt.Errorf("v3: update project %s: %w", projectID, err)
+		return fmt.Errorf("v3: update project %s: %w", in.ProjectID, err)
 	}
 	n, err := res.RowsAffected()
 	if err != nil {
-		return fmt.Errorf("v3: update project %s: rows: %w", projectID, err)
+		return fmt.Errorf("v3: update project %s: rows: %w", in.ProjectID, err)
 	}
 	if n == 0 {
-		return fmt.Errorf("%w: %s", ErrProjectNotFound, projectID)
+		return fmt.Errorf("%w: %s", ErrProjectNotFound, in.ProjectID)
 	}
 	return nil
 }

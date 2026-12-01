@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/Casper-Mars/echuan/internal/domain/enum"
 	storedb "github.com/Casper-Mars/echuan/internal/store"
@@ -14,17 +15,22 @@ import (
 var ErrTaskHasDependents = errors.New("v3: task has dependents")
 
 // UpdateTaskContentInput is the write model for editing an unclaimed task.
+// Every mutable field is a pointer: nil means "the caller did not send it" and
+// the stored column is left alone, so a one-field patch cannot blank the other
+// three (B4). A supplied zero value ("", 0) is a real value and does clear the
+// column.
 type UpdateTaskContentInput struct {
 	TaskID        string
-	Title         string
-	DescriptionMD string
-	ContextMD     string
-	Priority      int
+	Title         *string
+	DescriptionMD *string
+	ContextMD     *string
+	Priority      *int
 	Now           string
 }
 
 // UpdateTaskContent edits title/description/context/priority of a pending or
-// ready task. Started tasks are immutable: their context is already in a
+// ready task, touching only the supplied fields. update_time always moves: the
+// row was written. Started tasks are immutable: their context is already in a
 // worker's hands.
 func UpdateTaskContent(ctx context.Context, s *storedb.Store, in UpdateTaskContentInput) (Task, error) {
 	var out Task
@@ -33,12 +39,30 @@ func UpdateTaskContent(ctx context.Context, s *storedb.Store, in UpdateTaskConte
 		if err != nil {
 			return err
 		}
-		res, err := tx.ExecContext(ctx, `
-			UPDATE tasks
-			   SET title = ?, description_md = ?, context_md = ?, priority = ?, update_time = ?
-			 WHERE id = ? AND status IN (?, ?)`,
-			in.Title, in.DescriptionMD, in.ContextMD, in.Priority, in.Now,
-			pk, enum.Pending, enum.Ready)
+		// Column names are internal constants, so building the SET list is a
+		// matter of which fields arrived; the values stay parameterised.
+		sets := []string{"update_time = ?"}
+		args := []any{in.Now}
+		if in.Title != nil {
+			sets = append(sets, "title = ?")
+			args = append(args, *in.Title)
+		}
+		if in.DescriptionMD != nil {
+			sets = append(sets, "description_md = ?")
+			args = append(args, *in.DescriptionMD)
+		}
+		if in.ContextMD != nil {
+			sets = append(sets, "context_md = ?")
+			args = append(args, *in.ContextMD)
+		}
+		if in.Priority != nil {
+			sets = append(sets, "priority = ?")
+			args = append(args, *in.Priority)
+		}
+		args = append(args, pk, enum.Pending, enum.Ready)
+		res, err := tx.ExecContext(ctx,
+			"UPDATE tasks SET "+strings.Join(sets, ", ")+" WHERE id = ? AND status IN (?, ?)",
+			args...)
 		if err != nil {
 			return fmt.Errorf("v3: update task %s: %w", in.TaskID, err)
 		}

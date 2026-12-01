@@ -82,7 +82,8 @@ func TestUpdateTask(t *testing.T) {
 	createReadyTask(t, svc, projectID, "t_a", enum.Dev)
 
 	updated, err := svc.UpdateTask(context.Background(), UpdateTaskRequest{
-		TaskID: "t_a", Title: "新标题", DescriptionMD: "新描述", ContextMD: "新上下文", Priority: 5,
+		TaskID: "t_a", Title: strPtr("新标题"), DescriptionMD: strPtr("新描述"),
+		ContextMD: strPtr("新上下文"), Priority: intPtr(5),
 	})
 	if err != nil {
 		t.Fatalf("UpdateTask: %v", err)
@@ -95,12 +96,12 @@ func TestUpdateTask(t *testing.T) {
 	if _, err := svc.Claim(context.Background(), "w1", enum.Dev); err != nil {
 		t.Fatalf("Claim: %v", err)
 	}
-	_, err = svc.UpdateTask(context.Background(), UpdateTaskRequest{TaskID: "t_a", Title: "x"})
+	_, err = svc.UpdateTask(context.Background(), UpdateTaskRequest{TaskID: "t_a", Title: strPtr("x")})
 	if got := StatusOf(err); got != 409 {
 		t.Fatalf("update in_progress status = %d (%v), want 409", got, err)
 	}
 
-	_, err = svc.UpdateTask(context.Background(), UpdateTaskRequest{TaskID: "t_missing", Title: "x"})
+	_, err = svc.UpdateTask(context.Background(), UpdateTaskRequest{TaskID: "t_missing", Title: strPtr("x")})
 	if got := StatusOf(err); got != 404 {
 		t.Fatalf("update missing status = %d (%v), want 404", got, err)
 	}
