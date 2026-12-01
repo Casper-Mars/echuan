@@ -112,7 +112,7 @@ export interface StageActionsInput {
   dataError?: boolean
   /** 提交中（推进/回退/结算请求在飞）：全部禁用防重复 */
   submitting?: boolean
-  /** 页头身份：为空时三个动作全部禁用（actor 是必填的自述字段） */
+  /** 页头身份：正常永远非空（lib/identity 有系统默认身份）；空串只是兜底，三个动作随之禁用 */
   identity?: string
 }
 
