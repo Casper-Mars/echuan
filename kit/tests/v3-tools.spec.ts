@@ -40,9 +40,9 @@ function buildOptions(client: Record<string, any>, identity: WorkerIdentity = { 
 }
 
 describe('V3 工具清单', () => {
-  it('恰好 19 个：10 写 + 9 读，旧 work_* 全部消失', () => {
+  it('恰好 20 个：10 写 + 10 读，旧 work_* 全部消失', () => {
     const { tools } = buildOptions({})
-    expect(tools).toHaveLength(19)
+    expect(tools).toHaveLength(20)
     expect(tools.filter(tool => tool.name.startsWith('echuan_task_'))).toHaveLength(8)
     expect(tools.some(tool => tool.name.startsWith('echuan_work_'))).toBe(false)
     expect(tools.some(tool => tool.name === 'echuan_spec_create')).toBe(false)
@@ -427,55 +427,56 @@ describe('V3 读工具：成功即非空中文文本', () => {
 
 
 /**
- * `GET /v1/flow` 的回包（照平台真实投影抄，冗余字段是**故意**留的：
- * 渲染必须只取 id / name / 阶段描述，其余一律不出现）。
+ * `GET /v1/flow` 的回包（配置 scheme 3，方案 §6.2：两段 kinds[] + stages[]）。
+ *
+ * 冗余字段是**故意**留的：渲染只取两段里该给模型的那几项，
+ * `source` / `fingerprint` / 每条的 `material` 之外的配置细节一律不出现。
  */
 const flow = {
   default: false,
   source: '/etc/echuan/echuan.yaml',
+  scheme: 3,
   fingerprint: 'a1b2c3d4e5f6',
+  kinds: [
+    { id: 1, name: 'requirement', label: '需求', material: 'requirement', platform: false },
+    { id: 2, name: 'design', label: '方案', material: 'design', platform: false },
+    { id: 3, name: 'breakdown', label: '拆解', material: 'plan', platform: false },
+    { id: 4, name: 'dev', label: '开发', material: 'report', platform: false },
+    { id: 5, name: 'orchestrate', label: '编排', material: 'report', platform: true },
+    { id: 6, name: 'settle', label: '结算', material: 'report', platform: true },
+  ],
   stages: [
-    {
-      id: 1,
-      name: 'requirement',
-      label: '需求',
-      description: '把需求写成验收标准',
-      material: 'requirement',
-      open_cards: 'single',
-      closing: true,
-      title: '需求',
-      task: '写需求：{上游卡号}',
-      derive: { mode: 'single', to: 'design', source: '', format: '', items: [] },
-    },
-    {
-      id: 2,
-      name: 'design',
-      label: '方案',
-      description: '',
-      material: 'design',
-      open_cards: 'single',
-      closing: true,
-      title: '方案',
-      task: '',
-      derive: { mode: 'single', to: 'breakdown', source: '', format: '', items: [] },
-    },
-    {
-      id: 3,
-      name: 'breakdown',
-      label: '拆分',
-      description: '把方案拆成可并行的小卡',
-      material: 'plan',
-      open_cards: 'single',
-      closing: false,
-      title: '拆分',
-      task: '',
-      derive: { mode: 'list', to: 'dev', source: 'output', format: 'md', items: [] },
-    },
+    { id: 1, name: 'requirement', label: '需求', closing: false, kinds: ['requirement'] },
+    { id: 2, name: 'design', label: '方案', closing: false, kinds: ['design', 'breakdown'] },
+    { id: 3, name: 'dev', label: '开发', closing: true, kinds: ['dev'] },
   ],
 }
 
-describe('echuan_stage_list：只读环节清单（1 行表头 + 每条 1 行）', () => {
-  it('每条只渲染 id / name / 阶段描述，label / derive / fingerprint 等一律不出现', async () => {
+/** 阶段行（`GET /v1/stages`，方案 §6.3）：结算结果就记在这里。 */
+const settledStage = {
+  stage_id: 'ps_01ABC',
+  key: 'requirement',
+  label: '需求',
+  ordinal: 1,
+  status: 'open',
+  kinds: [{ id: 1, name: 'requirement', label: '需求', material: 'requirement' }],
+  handoff_md: '## 需求已定稿\n- 目标：把工作项协议接进 dsh',
+  issues: [
+    { stage: 'design', detail: '方案要交代 scheme 3 的兼容判定' },
+    { stage: 'dev', detail: '缺一个阶段行的只读工具' },
+  ],
+  settled_at: '2026-11-30T02:00:00.000Z',
+  settled_by: 'human:owner',
+  decided_by: null,
+  done_at: null,
+  open_tasks: 2,
+  done_tasks: 1,
+  settling_task_id: null,
+  last_settle_task_id: 't_settle1',
+}
+
+describe('echuan_stage_list：配置两段（类型目录 + 阶段序列）', () => {
+  it('两段都渲染：kinds[] 标出平台类型，stages[] 给白名单与顺序', async () => {
     const getV3Flow = vi.fn().mockResolvedValue(ok(flow))
     const { byName } = buildOptions({ getV3Flow })
 
@@ -485,61 +486,58 @@ describe('echuan_stage_list：只读环节清单（1 行表头 + 每条 1 行）
     expect(getV3Flow).toHaveBeenCalledTimes(1)
     expect(getV3Flow.mock.calls[0]).toEqual([])
     expect(value).toMatchObject({ text: expect.any(String) })
-    expect(text.split('\n')).toEqual([
-      '环节清单（共 3 个）',
-      '[1] requirement：把需求写成验收标准',
-      '[2] design',
-      '[3] breakdown：把方案拆成可并行的小卡',
-    ])
-    for (const field of ['label', 'material', 'derive', 'fingerprint', 'source', 'open_cards']) {
-      expect(text, `渲染结果里出现了不该有的字段名：${field}`).not.toContain(field)
-    }
+
+    const lines = text.split('\n')
+    expect(lines[0]).toBe('任务类型（共 6 个；建任务只能填 platform=false 的 name）')
+    expect(text).toContain('- [1] requirement｜label=需求｜素材类型=requirement')
+    // 平台类型必须被标出来，否则模型会拿它去建任务。
+    expect(text).toContain('- [5] orchestrate｜label=编排｜素材类型=report｜平台类型（不能手工建）')
+    expect(text).toContain('- [6] settle｜label=结算｜素材类型=report｜平台类型（不能手工建）')
+
+    expect(text).toContain('阶段（共 3 个；按此顺序执行，一个项目同时只有一个 open）')
+    expect(text).toContain('- #1 requirement｜label=需求｜白名单：requirement')
+    expect(text).toContain('- #2 design｜label=方案｜白名单：design, breakdown')
+    expect(text).toContain('- #3 dev｜label=开发｜白名单：dev｜最后阶段')
+
+    // 运维字段不进模型视野。
+    expect(text).not.toContain('/etc/echuan/echuan.yaml')
+    expect(text).not.toContain('a1b2c3d4e5f6')
   })
 
-  it('阶段描述为空（"" 或纯空白）→ 该行只有 id 与 name，没有孤立冒号', async () => {
-    for (const description of ['', '   ']) {
-      const getV3Flow = vi.fn().mockResolvedValue(ok({
-        stages: [{ id: 2, name: 'design', label: '方案', description }],
-      }))
-      const { byName } = buildOptions({ getV3Flow })
-
-      const { text } = await runAndRender(byName, 'echuan_stage_list')
-      expect(text.split('\n')).toEqual(['环节清单（共 1 个）', '[2] design'])
-      expect(text).not.toContain('：')
-    }
-  })
-
-  it('后端没配 flow（回包 default: true，4 条内置环节）照渲染，不是空集', async () => {
+  it('label 与 name 相同时不重复输出（只写 name）', async () => {
     const getV3Flow = vi.fn().mockResolvedValue(ok({
-      default: true,
-      source: '<builtin>',
-      fingerprint: 'ffffffffffff',
-      stages: [
-        { id: 1, name: 'requirement', label: '需求', description: '把需求写成验收标准' },
-        { id: 2, name: 'design', label: '方案', description: '把需求变成技术方案' },
-        { id: 3, name: 'breakdown', label: '拆分', description: '把方案拆成可并行的小卡' },
-        { id: 4, name: 'dev', label: '开发', description: '按卡实现并交付' },
-      ],
+      scheme: 3,
+      kinds: [{ id: 4, name: 'dev', label: 'dev', material: 'report', platform: false }],
+      stages: [{ id: 3, name: 'dev', label: 'dev', closing: true, kinds: ['dev'] }],
     }))
     const { byName } = buildOptions({ getV3Flow })
 
     const { text } = await runAndRender(byName, 'echuan_stage_list')
-    const lines = text.split('\n')
-
-    expect(lines).toHaveLength(5)
-    expect(lines[0]).toBe('环节清单（共 4 个）')
-    expect(text).toContain('[4] dev：按卡实现并交付')
-    // 运维字段（source / fingerprint）不进模型视野。
-    expect(text).not.toContain('<builtin>')
-    expect(text).not.toContain('ffffffffffff')
+    expect(text).toContain('- [4] dev｜素材类型=report')
+    expect(text).toContain('- #3 dev｜白名单：dev｜最后阶段')
+    expect(text).not.toContain('label=dev')
   })
 
-  it('回包 stages 为空数组时只给表头（共 0 个），不是报错也不是空串', async () => {
-    const getV3Flow = vi.fn().mockResolvedValue(ok({ stages: [] }))
+  it('白名单为空的阶段写「白名单：空」，不渲染空串', async () => {
+    const getV3Flow = vi.fn().mockResolvedValue(ok({
+      scheme: 3,
+      kinds: [{ id: 1, name: 'requirement', label: '需求', material: 'requirement', platform: false }],
+      stages: [{ id: 1, name: 'intake', label: '立项', closing: true, kinds: [] }],
+    }))
     const { byName } = buildOptions({ getV3Flow })
 
     const { text } = await runAndRender(byName, 'echuan_stage_list')
-    expect(text).toBe('环节清单（共 0 个）')
+    expect(text).toContain('- #1 intake｜label=立项｜白名单：空｜最后阶段')
+  })
+
+  it('无入参、在 READ_TOOL_NAMES 里，描述写明两段配置', () => {
+    const { byName } = buildOptions({})
+    const tool = byName.get('echuan_stage_list')!
+
+    expect(Object.keys((tool.parameters as any).properties ?? {})).toEqual([])
+    expect(tool.description).toContain('任务类型')
+    expect(tool.description).toContain('阶段')
+    expect(READ_TOOL_NAMES).toContain('echuan_stage_list')
   })
 
   it('平台 500 / 网络错误 / 非 JSON 都抛错，不回落成空清单', async () => {
@@ -562,14 +560,171 @@ describe('echuan_stage_list：只读环节清单（1 行表头 + 每条 1 行）
       await expect(tool.execute({} as any, {} as any)).rejects.toThrow(failure.message)
     }
   })
+})
 
-  it('无入参、在 READ_TOOL_NAMES 里，描述写明只给三字段', () => {
+describe('echuan_stage_list：不兼容平台必须显式报错，不静默降级（0.9.0，方案 §10.2 R2）', () => {
+  const cases: Array<[string, unknown]> = [
+    ['scheme=2 的老回包（只有 stages[]，带 description）', {
+      default: false,
+      source: '/etc/echuan/echuan.yaml',
+      scheme: 2,
+      fingerprint: 'ffff',
+      stages: [{ id: 1, name: 'requirement', label: '需求', description: '把需求写成验收标准' }],
+    }],
+    ['回包没有 scheme 字段', {
+      stages: [{ id: 1, name: 'requirement', label: '需求', description: 'x' }],
+    }],
+    ['scheme=3 但缺 kinds[] 段', {
+      scheme: 3,
+      stages: [{ id: 1, name: 'requirement', label: '需求', closing: true, kinds: ['requirement'] }],
+    }],
+    ['scheme=3 但缺 stages[] 段', {
+      scheme: 3,
+      kinds: [{ id: 1, name: 'requirement', label: '需求', material: 'requirement', platform: false }],
+    }],
+    ['kinds[] 条目缺 platform 标记', {
+      scheme: 3,
+      kinds: [{ id: 1, name: 'requirement', label: '需求', material: 'requirement' }],
+      stages: [{ id: 1, name: 'requirement', label: '需求', closing: true, kinds: ['requirement'] }],
+    }],
+  ]
+
+  for (const [label, payload] of cases) {
+    it(`${label} → incompatible_platform 且不建会话`, async () => {
+      const getV3Flow = vi.fn().mockResolvedValue(ok(payload))
+      const { byName } = buildOptions({ getV3Flow })
+
+      const tool = byName.get('echuan_stage_list')!
+      await expect(tool.execute({} as any, {} as any)).rejects.toThrow(/incompatible_platform/)
+      await expect(tool.execute({} as any, {} as any)).rejects.toThrow(/不兼容/)
+      // 报错里必须给出可执行的下一步，而不是只说「形状不对」。
+      await expect(tool.execute({} as any, {} as any)).rejects.toThrow(/scheme 3/)
+      expect(getV3Flow).toHaveBeenCalled()
+    })
+  }
+
+  it('scheme=3 但两段都是空数组 → 同样报错（空配置不是「能用的流程」）', async () => {
+    const getV3Flow = vi.fn().mockResolvedValue(ok({ scheme: 3, kinds: [], stages: [] }))
+    const { byName } = buildOptions({ getV3Flow })
+    await expect(byName.get('echuan_stage_list')!.execute({} as any, {} as any))
+      .rejects.toThrow(/incompatible_platform/)
+  })
+})
+
+describe('echuan_project_stage_list：阶段行只读（结算结果在阶段上）', () => {
+  it('按 project_id 列阶段：交接事项、问题清单、结算时间、结算在跑都渲染', async () => {
+    const listV3Stages = vi.fn().mockResolvedValue(ok({ items: [settledStage, { ...settledStage, stage_id: 'ps_02DEF', key: 'design', label: '方案', ordinal: 2, status: 'pending', handoff_md: '', issues: [], settled_at: null, last_settle_task_id: null, settling_task_id: 't_settle2' }] }))
+    const { byName } = buildOptions({ listV3Stages })
+
+    const { value, text } = await runAndRender(byName, 'echuan_project_stage_list', { project_id: 'ECHUAN-1' })
+
+    expect(listV3Stages).toHaveBeenCalledWith({ project_id: 'ECHUAN-1' })
+    expect(value).toMatchObject({ text: expect.any(String) })
+    expect(text).toContain('阶段共 2 个（结算结果记在阶段行上）')
+    expect(text).toContain('- ps_01ABC｜#1｜需求｜key=requirement｜进行中（open）')
+    expect(text).toContain('  - 任务：未完成 2 个／已完成 1 个')
+    expect(text).toContain('  - 结算时间：2026-11-30T02:00:00.000Z（派出人 human:owner）')
+    expect(text).toContain('  - 交接事项：')
+    expect(text).toContain('需求已定稿')
+    expect(text).toContain('  - 问题清单（2 条）：')
+    expect(text).toContain('    - [design] 方案要交代 scheme 3 的兼容判定')
+    expect(text).toContain('  - 上次结算任务：t_settle1')
+    // 未结算的阶段说清楚，不让模型以为「没数据 = 出错」。
+    expect(text).toContain('  - 结算：尚未结算（handoff_md 为空，推进按钮应置灰）')
+    expect(text).toContain('  - 结算在跑：t_settle2（未终态，重新结算会复用它）')
+  })
+
+  it('按 id 取单个阶段（平台回裸对象，不是 {items}）', async () => {
+    const listV3Stages = vi.fn().mockResolvedValue(ok(settledStage))
+    const { byName } = buildOptions({ listV3Stages })
+
+    const { text } = await runAndRender(byName, 'echuan_project_stage_list', { id: 'ps_01ABC' })
+    expect(listV3Stages).toHaveBeenCalledWith({ id: 'ps_01ABC' })
+    expect(text).toContain('阶段共 1 个')
+  })
+
+  it('id 与 project_id 都没给 → 本地拒绝，零请求', async () => {
+    const listV3Stages = vi.fn()
+    const { byName } = buildOptions({ listV3Stages })
+
+    await expect(byName.get('echuan_project_stage_list')!.execute({} as any, {} as any))
+      .rejects.toThrow(/id 与 project_id 必须给一个/)
+    expect(listV3Stages).not.toHaveBeenCalled()
+  })
+
+  it('空清单给明确提示，不返回空串', async () => {
+    const listV3Stages = vi.fn().mockResolvedValue(ok({ items: [] }))
+    const { byName } = buildOptions({ listV3Stages })
+    const { text } = await runAndRender(byName, 'echuan_project_stage_list', { project_id: 'ECHUAN-1' })
+    expect(text).toBe('当前没有阶段行（0 个）。')
+  })
+
+  it('在 READ_TOOL_NAMES 里（只读，随 readonly 子路径发布）', () => {
+    expect(READ_TOOL_NAMES).toContain('echuan_project_stage_list')
+  })
+})
+
+describe('echuan_task_create：平台类型本地拒绝（0.9.0，方案 §4.3）', () => {
+  for (const kind of ['orchestrate', 'settle', '编排', '结算', '5', '6']) {
+    it(`kind=${kind} → platform_kind 且零请求`, async () => {
+      const createV3Task = vi.fn()
+      const { byName } = buildOptions({ createV3Task })
+
+      await expect(
+        byName.get('echuan_task_create')!.execute(
+          { project_id: 'ECHUAN-1', kind, title: '试图手工建平台任务' } as any,
+          {} as any,
+        ),
+      ).rejects.toThrow(/平台任务类型/)
+      expect(createV3Task).not.toHaveBeenCalled()
+    })
+  }
+
+  it('业务类型照常建卡（拒绝只针对两个平台类型）', async () => {
+    const createV3Task = vi.fn().mockResolvedValue(ok({ ...task, task_id: 't_new' }))
+    const { byName } = buildOptions({ createV3Task })
+
+    await runAndRender(byName, 'echuan_task_create', { project_id: 'ECHUAN-1', kind: 'dev', title: '实现' })
+    expect(createV3Task).toHaveBeenCalledTimes(1)
+    expect(createV3Task.mock.calls[0]![0]).toMatchObject({ kind: 'dev' })
+  })
+
+  it('工具描述里说明哪些 name 不能建', () => {
     const { byName } = buildOptions({})
-    const tool = byName.get('echuan_stage_list')!
+    const description = byName.get('echuan_task_create')!.description
+    expect(description).toContain('orchestrate')
+    expect(description).toContain('settle')
+  })
+})
 
-    expect(Object.keys((tool.parameters as any).properties ?? {})).toEqual([])
-    expect(tool.description).toContain('id / name / 阶段描述')
-    expect(READ_TOOL_NAMES).toContain('echuan_stage_list')
+describe('任务渲染带所属阶段与平台类型徽标（0.9.0，方案 §10.2）', () => {
+  const stagedTask = {
+    ...task,
+    project_stage_id: 'ps_01ABC',
+    stage_key: 'dev',
+    stage_label: '开发',
+  }
+
+  it('任务详情：所属阶段三个字段 + 平台类型徽标', async () => {
+    const getV3Task = vi.fn().mockResolvedValue(ok({ ...stagedTask, kind: 'settle', stage_key: 'requirement', stage_label: '需求' }))
+    const { byName } = buildOptions({ getV3Task })
+
+    const { text } = await runAndRender(byName, 'echuan_task_get', { id: 't_1' })
+    expect(text).toContain('- 所属阶段：需求｜key=requirement｜ps_01ABC')
+    expect(text).toContain('- 类别：settle（结算）｜平台类型（不能手工建）')
+  })
+
+  it('任务列表：每条带阶段与徽标；没有阶段字段的卡不编造', async () => {
+    const listV3Tasks = vi.fn().mockResolvedValue(ok({
+      items: [stagedTask, { ...task, task_id: 't_2', project_stage_id: null }],
+    }))
+    const { byName } = buildOptions({ listV3Tasks })
+
+    const { text } = await runAndRender(byName, 'echuan_task_list', { project_id: 'ECHUAN-1' })
+    const lines = text.split('\n')
+    expect(lines[0]).toBe('任务共 2 个')
+    expect(lines[1]).toContain('｜阶段：开发｜key=dev｜ps_01ABC｜')
+    expect(lines[2]).not.toContain('｜阶段：')
   })
 })
 
@@ -729,7 +884,7 @@ describe('V3 渲染兜底：任何情况都不返回空串', () => {
     expect(text).toContain('t_1')
   })
 
-  it('19 个工具的 render 对空/异常规范值都不返回空串', () => {
+  it('20 个工具的 render 对空/异常规范值都不返回空串', () => {
     const { tools } = buildOptions({})
     const values: unknown[] = [undefined, null, {}, { items: [] }, '']
     for (const tool of tools) {

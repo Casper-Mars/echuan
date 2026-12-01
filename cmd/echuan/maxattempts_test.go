@@ -109,6 +109,12 @@ func seedWiringProject(t *testing.T, st *store.Store, code string) string {
 	}
 	project, err := storev3.CreateProject(ctx, st, storev3.CreateProjectInput{
 		ProductID: code, Name: code, Now: now,
+		// One permissive stage: a business card belongs to the open stage (§7.2),
+		// and this fixture is about the attempt budget, not about the whitelist.
+		Stages: []storev3.NewStage{{
+			StageID: "ps_" + code + "_intake", FlowStageID: 1, Key: "intake", Label: "立项",
+			KindIDs: []int{int(enum.Requirement), int(enum.Design), int(enum.Breakdown), int(enum.Dev)},
+		}},
 	})
 	if err != nil {
 		t.Fatalf("seed project: %v", err)

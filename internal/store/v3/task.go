@@ -11,13 +11,19 @@ import (
 	storedb "github.com/Casper-Mars/echuan/internal/store"
 )
 
-const taskColumns = `t.id, t.task_id, t.project_id, t.parent_task_id, t.kind, t.kind_parallel, t.title,
+// taskColumns includes the stage a card belongs to (tech design §6.3): the
+// business id (`ps_...`) and the two snapshots are read through a LEFT JOIN so a
+// card without a stage (a row written before the stage layer, §4.5) still
+// renders — its three stage fields come back empty rather than dropping the row.
+const taskColumns = `t.id, t.task_id, t.project_id, t.parent_task_id, t.kind, t.title,
 	t.description_md, t.context_md, t.priority, t.status, t.attempt, t.max_attempts,
 	t.not_before, t.lease_id, t.lease_until, t.worker_id, t.reason,
 	t.create_time, t.update_time, p.project_id AS project_code,
-	(SELECT parent.task_id FROM tasks parent WHERE parent.id = t.parent_task_id) AS parent_code`
+	(SELECT parent.task_id FROM tasks parent WHERE parent.id = t.parent_task_id) AS parent_code,
+	ps.stage_id AS project_stage_id, ps.stage_key, ps.stage_label`
 
-const taskFrom = ` FROM tasks t JOIN projects p ON p.id = t.project_id`
+const taskFrom = ` FROM tasks t JOIN projects p ON p.id = t.project_id
+	LEFT JOIN project_stages ps ON ps.id = t.project_stage_id`
 
 // CreateTask inserts a task and its dependencies. The initial status is
 // computed once: no unmet dependency means ready, otherwise pending.
@@ -31,8 +37,9 @@ func CreateTask(ctx context.Context, s *storedb.Store, in CreateTaskInput) (Task
 	return out, err
 }
 
-// CreateTaskTx is CreateTask inside a caller-owned transaction. The flow hook
-// uses it to create successors atomically with the approval that triggers them.
+// CreateTaskTx is CreateTask inside a caller-owned transaction. It is the seam a
+// caller uses to create a task atomically with the state change that justifies it
+// (project creation, the stage gate), so the two can never disagree.
 func CreateTaskTx(ctx context.Context, tx *sql.Tx, in CreateTaskInput) (Task, error) {
 	// The attempt budget is resolved by the service layer
 	// (app/v3.Service.attemptLimit): the configured max_attempts for omitted or
@@ -42,13 +49,38 @@ func CreateTaskTx(ctx context.Context, tx *sql.Tx, in CreateTaskInput) (Task, er
 	if in.MaxAttempts <= 0 {
 		in.MaxAttempts = 3
 	}
-	kindParallel, err := kindParallelOrDefault(in.Kind, in.KindParallel)
-	if err != nil {
-		return Task{}, err
+	// A card may belong to a stage (§7.2 assigns it: whitelist + the open stage).
+	// The store only resolves the business id to the row's primary key; which
+	// stage a card belongs to is the caller's policy.
+	var (
+		stagePK    *int64
+		stageKey   *string
+		stageLabel *string
+	)
+	if in.ProjectStageID != "" {
+		var (
+			pk    int64
+			key   string
+			label string
+		)
+		if err := tx.QueryRowContext(ctx,
+			`SELECT id, stage_key, stage_label FROM project_stages WHERE stage_id = ?`,
+			in.ProjectStageID).Scan(&pk, &key, &label); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return Task{}, fmt.Errorf("%w: stage %s", ErrStageNotFound, in.ProjectStageID)
+			}
+			return Task{}, fmt.Errorf("v3: resolve stage %s: %w", in.ProjectStageID, err)
+		}
+		stagePK, stageKey, stageLabel = &pk, &key, &label
+	}
+
+	var stageIDPtr *string
+	if stagePK != nil {
+		stageIDPtr = &in.ProjectStageID
 	}
 
 	var out Task
-	err = func() error {
+	err := func() error {
 		var (
 			projectPK     int64
 			projectStatus enum.ProjectStatus
@@ -98,11 +130,11 @@ func CreateTaskTx(ctx context.Context, tx *sql.Tx, in CreateTaskInput) (Task, er
 		}
 
 		res, err := tx.ExecContext(ctx, `
-			INSERT INTO tasks (task_id, project_id, parent_task_id, kind, kind_parallel, title,
+			INSERT INTO tasks (task_id, project_id, parent_task_id, kind, project_stage_id, title,
 			                   description_md, context_md, priority, status, attempt,
 			                   max_attempts, create_time, update_time)
 			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)`,
-			in.TaskID, projectPK, parentPK, in.Kind, kindParallel, in.Title,
+			in.TaskID, projectPK, parentPK, in.Kind, stagePK, in.Title,
 			in.DescriptionMD, in.ContextMD, in.Priority, status, in.MaxAttempts, in.Now, in.Now)
 		if err != nil {
 			if isUniqueViolation(err) {
@@ -132,7 +164,9 @@ func CreateTaskTx(ctx context.Context, tx *sql.Tx, in CreateTaskInput) (Task, er
 			ProjectID:     projectPK,
 			ParentTaskID:  parentPK,
 			Kind:          in.Kind,
-			KindParallel:  kindParallel,
+			ProjectStage:  stageIDPtr,
+			StageKey:      stageKey,
+			StageLabel:    stageLabel,
 			Title:         in.Title,
 			DescriptionMD: in.DescriptionMD,
 			ContextMD:     in.ContextMD,
@@ -181,6 +215,10 @@ func ListTasks(ctx context.Context, q storedb.Querier, filter TaskFilter) ([]Tas
 		where = append(where, "t.status = ?")
 		args = append(args, *filter.Status)
 	}
+	if strings.TrimSpace(filter.StageID) != "" {
+		where = append(where, "ps.stage_id = ?")
+		args = append(args, strings.TrimSpace(filter.StageID))
+	}
 	args = append(args, filter.Limit)
 
 	return storedb.All[Task](ctx, q,
@@ -194,18 +232,39 @@ func ListTasks(ctx context.Context, q storedb.Querier, filter TaskFilter) ([]Tas
 func ClaimTask(ctx context.Context, s *storedb.Store, in ClaimInput) (Task, error) {
 	var out Task
 	err := s.Tx(ctx, func(tx *sql.Tx) error {
+		// Dispatch isolation (§10.1): a worker only ever receives a kind it declared
+		// for itself. The registry row comes first — an unregistered worker keeps its
+		// 409 ("send a heartbeat first") — and a registered worker that never declared
+		// this kind simply has no work, which is the ordinary 204. Without this, a
+		// worker that only declared business kinds would be dispatched the platform
+		// cards (orchestrate / settle) the flow engine creates.
+		declared, err := workerDeclaresTx(ctx, tx, in.WorkerID, in.Kind)
+		if err != nil {
+			return err
+		}
+		if !declared {
+			return ErrNoWork
+		}
+
 		var pk int64
-		err := tx.QueryRowContext(ctx, `
+		// Only an open stage is dispatched (§6.4 / §7.9): a card whose stage is
+		// still pending (a rollback pushed it back) or already done is not claimable.
+		// The LEFT JOIN keeps a card written before the stage layer (nullable
+		// project_stage_id, §4.5) dispatchable — the deployment clears those rows,
+		// and a NULL stage must not silently strand a card the operator can see.
+		err = tx.QueryRowContext(ctx, `
 			SELECT t.id
 			  FROM tasks t JOIN projects p ON p.id = t.project_id
+			  LEFT JOIN project_stages ps ON ps.id = t.project_stage_id
 			 WHERE t.kind = ? AND t.status = ? AND p.status = ?
+			   AND (t.project_stage_id IS NULL OR ps.status = ?)
 			   AND (t.not_before IS NULL OR t.not_before <= ?)
 			   AND NOT EXISTS (
 			         SELECT 1 FROM task_deps d JOIN tasks u ON u.id = d.depends_on_task_id
 			          WHERE d.task_id = t.id AND u.status <> ?)
 			 ORDER BY t.priority DESC, t.id ASC
 			 LIMIT 1`,
-			in.Kind, enum.Ready, enum.ProjectOpen, in.Now, enum.Done).Scan(&pk)
+			in.Kind, enum.Ready, enum.ProjectOpen, enum.StageOpen, in.Now, enum.Done).Scan(&pk)
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrNoWork
 		}
@@ -367,6 +426,12 @@ func DecideTask(ctx context.Context, s *storedb.Store, in DecideInput) (Task, er
 			}
 			return fmt.Errorf("v3: decide task %s: %w", in.TaskID, err)
 		}
+		// A settlement card is not a review (§7.7): it is delivered as done, so a
+		// decide on it can only be a client mistake and answers 409
+		// settle_no_review rather than "not in review".
+		if kind == settleKind {
+			return fmt.Errorf("%w: %s", ErrSettleNoReview, in.TaskID)
+		}
 		if status != enum.InReview {
 			return fmt.Errorf("%w: task %s is %s", ErrInvalidTransition, in.TaskID, status)
 		}
@@ -516,26 +581,6 @@ func CancelTask(ctx context.Context, s *storedb.Store, taskID, actor, now string
 }
 
 // ── helpers ─────────────────────────────────────────────────────────────
-
-// kindParallelOrDefault resolves the open_cards snapshot written with a new
-// card. An explicit value wins (the flow configuration decides per stage); nil
-// falls back to the built-in default flow, where dev is `open_cards: multiple`
-// and every other stage is single. That fallback is exactly the migration's
-// backfill (kind = 4 → 1), so a card created by code that predates the flow
-// configuration behaves like every card migrated from 0002.
-func kindParallelOrDefault(kind enum.TaskKind, explicit *int) (int, error) {
-	if explicit != nil {
-		value := *explicit
-		if value != 0 && value != 1 {
-			return 0, fmt.Errorf("v3: kind_parallel must be 0 or 1, got %d", value)
-		}
-		return value, nil
-	}
-	if kind == enum.Dev {
-		return 1, nil
-	}
-	return 0, nil
-}
 
 func loadTaskTx(ctx context.Context, tx *sql.Tx, pk int64) (Task, error) {
 	task, err := storedb.One[Task](ctx, tx,
@@ -702,4 +747,25 @@ func isUniqueViolation(err error) bool {
 	msg := strings.ToLower(err.Error())
 	return strings.Contains(msg, "unique constraint failed") ||
 		strings.Contains(msg, "constraint failed: tasks.task_id")
+}
+
+// workerDeclaresTx reports whether one worker declared one kind for itself.
+// A worker_id with no registry row is the dedicated sentinel: the recovery is a
+// heartbeat, not a retry (§2 of issue #165).
+func workerDeclaresTx(ctx context.Context, tx *sql.Tx, workerID string, kind enum.TaskKind) (bool, error) {
+	var registered int
+	if err := tx.QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM workers WHERE worker_id = ?`, workerID).Scan(&registered); err != nil {
+		return false, fmt.Errorf("v3: check worker %s: %w", workerID, err)
+	}
+	if registered == 0 {
+		return false, fmt.Errorf("%w: %s", ErrWorkerNotRegistered, workerID)
+	}
+	var declared int
+	if err := tx.QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM worker_kinds WHERE worker_id = ? AND kind = ?`,
+		workerID, int(kind)).Scan(&declared); err != nil {
+		return false, fmt.Errorf("v3: check kinds of worker %s: %w", workerID, err)
+	}
+	return declared > 0, nil
 }

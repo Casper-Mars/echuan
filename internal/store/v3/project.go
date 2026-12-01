@@ -17,7 +17,8 @@ const projectColumns = `p.id, p.project_id, p.product_id, p.seq_no, p.name, p.co
 
 const projectFrom = ` FROM projects p JOIN products pr ON pr.id = p.product_id`
 
-// CreateProject inserts a project for an existing product. The business id is
+// CreateProject inserts a project for an existing product and materialises its
+// stage rows in the same transaction (§7.1). The business id is
 // `<product_id>-<seq_no>`; seq_no is allocated under the write lock so two
 // concurrent creates cannot collide.
 func CreateProject(ctx context.Context, s *storedb.Store, in CreateProjectInput) (Project, error) {
@@ -49,6 +50,15 @@ func CreateProject(ctx context.Context, s *storedb.Store, in CreateProjectInput)
 		pk, err := res.LastInsertId()
 		if err != nil {
 			return fmt.Errorf("v3: project id: %w", err)
+		}
+
+		// Stages are part of the project (§7.1 step 2): the first opens, the rest
+		// wait. Both inserts share one transaction, so a project without its stage
+		// rows cannot exist.
+		if len(in.Stages) > 0 {
+			if err := insertProjectStagesTx(ctx, tx, pk, in.Stages, in.OpenCard, in.Actor, in.Now); err != nil {
+				return err
+			}
 		}
 
 		out = Project{
@@ -147,17 +157,25 @@ func CloseProject(ctx context.Context, s *storedb.Store, projectID string, force
 			return nil
 		}
 
-		var active int
+		// Unfinished *work* is business work (§7.8): a stage's orchestration card
+		// lives through the whole stage and a settlement card is a reading of it, so
+		// neither may keep a project from closing — the same exclusion the stage gate
+		// uses for "this stage is finished". force still cancels every open card.
+		var active, business int
 		if err := tx.QueryRowContext(ctx, `
-			SELECT COUNT(*) FROM tasks
+			SELECT COUNT(*),
+			       COUNT(CASE WHEN kind NOT IN (?, ?) THEN 1 END)
+			  FROM tasks
 			 WHERE project_id = ? AND status IN (?, ?, ?, ?)`,
-			pk, enum.Pending, enum.Ready, enum.InProgress, enum.InReview).Scan(&active); err != nil {
+			int(orchestrateKind), int(settleKind),
+			pk, enum.Pending, enum.Ready, enum.InProgress, enum.InReview).
+			Scan(&active, &business); err != nil {
 			return fmt.Errorf("v3: count active tasks: %w", err)
 		}
-		if active > 0 {
-			if !force {
-				return fmt.Errorf("%w: %d unfinished", ErrProjectNotEmpty, active)
-			}
+		if business > 0 && !force {
+			return fmt.Errorf("%w: %d unfinished", ErrProjectNotEmpty, business)
+		}
+		if active > 0 && force {
 			if err := cancelActiveTasks(ctx, tx, pk, actor, now); err != nil {
 				return err
 			}

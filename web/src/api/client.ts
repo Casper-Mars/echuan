@@ -5,6 +5,7 @@ import type {
   Product,
   Project,
   ProjectMaterial,
+  Stage,
   Task,
   TaskKind,
   TaskStatus,
@@ -13,10 +14,19 @@ import type {
 
 const BASE = ''
 
+/**
+ * 接口错误。
+ *
+ * `code` 是后端 `ErrorBody.code`（`internal/api/errors.go`）：阶段闸门的 409 各有
+ * 一个码（`settle_required` / `stage_has_open_cards` / `stage_not_open` / `stage_not_done` /
+ * `no_open_stage`），界面据**码**决定行内落点与出口文案，不去解析中文 `message`。
+ * 缺字段时为空串（旧后端窗口 / 非 JSON 错误体），调用方按「未知错误」处理。
+ */
 export class ApiError extends Error {
   constructor(
     readonly status: number,
     message: string,
+    readonly code = '',
   ) {
     super(message)
   }
@@ -34,7 +44,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const text = await response.text()
   const body = text === '' ? undefined : JSON.parse(text)
   if (!response.ok) {
-    throw new ApiError(response.status, body?.message ?? `HTTP ${response.status}`)
+    throw new ApiError(response.status, body?.message ?? `HTTP ${response.status}`, body?.code ?? '')
   }
   return body as T
 }
@@ -83,8 +93,14 @@ export const api = {
   reopenProject: (id: string) =>
     request<void>(`/v1/projects/reopen${q({ id })}`, { method: 'POST' }),
 
-  listTasks: (query: { project_id?: string; kind?: TaskKind | ''; status?: TaskStatus; limit?: number }) =>
-    request<ListResponse<Task>>(`/v1/tasks${q(query)}`),
+  listTasks: (query: {
+    project_id?: string
+    kind?: TaskKind | ''
+    status?: TaskStatus
+    /** 阶段业务号（`ps_…`）：§6.1 新增的过滤，阶段面板与「按阶段」逐段拉 */
+    stage_id?: string
+    limit?: number
+  }) => request<ListResponse<Task>>(`/v1/tasks${q(query)}`),
   getTask: (id: string) => request<Task>(`/v1/tasks${q({ id })}`),
   createTask: (body: {
     project_id: string
@@ -110,6 +126,34 @@ export const api = {
   uploadMaterial: (body: { kind: string; title: string; body_md: string }) =>
     request<{ material_id: string }>('/v1/materials', { method: 'POST', body: JSON.stringify(body) }),
 
+  /**
+   * `GET /v1/stages`：阶段读模型（方案 §6.3）。`id` 与 `project_id` 二选一，
+   * `id` 返回单条，`project_id` 返回该项目全部阶段（按 ordinal 升序，服务端保证）。
+   */
+  listStages: (projectId: string) => request<ListResponse<Stage>>(`/v1/stages${q({ project_id: projectId })}`),
+  getStage: (id: string) => request<Stage>(`/v1/stages${q({ id })}`),
+
+  /**
+   * 派（或重派）一条阶段的结算任务：201 = 新派了一张，200 = 复用了在跑的那张（幂等）。
+   * `actor` 是页头身份（自述，不做鉴权）。
+   */
+  settleStage: (body: { stage_id: string; actor: string }) =>
+    request<{ settle_task_id: string; reused: boolean }>('/v1/stages/settle', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  /** 推进：完成当前阶段并打开下一段（末段时 `next_stage` 为 null），同事务建编排任务 */
+  advanceStage: (body: { stage_id: string; actor: string }) =>
+    request<{ stage: Stage; next_stage: Stage | null; created_task_id: string }>('/v1/stages/advance', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  /** 回退：把一条已完成阶段重新打开，下游有过的阶段一律退回待开始 */
+  rollbackStage: (body: { target_stage_id: string; actor: string; reason?: string }) =>
+    request<{ stage: Stage; suspended: Stage[]; created_task_id: string }>('/v1/stages/rollback', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
   inbox: () => request<ListResponse<Task>>('/v1/inbox'),
   listWorkers: () => request<ListResponse<Worker>>('/v1/workers'),
 }

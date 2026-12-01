@@ -31,6 +31,8 @@ import type {
   V3List,
   V3Material,
   V3Project,
+  V3Stage,
+  V3StageList,
   V3Task,
   V3Worker,
 } from './v3-types.js'
@@ -679,6 +681,7 @@ export const TOOL_OPERATIONS = [
   { tool: 'listWorkItems', method: 'GET', path: '/v1/work-items', operationId: 'listOrGetWorkItems' },
   { tool: 'getMaterials', method: 'GET', path: '/v1/materials', operationId: 'downloadMaterial' },
   { tool: 'getV3Flow', method: 'GET', path: '/v1/flow', operationId: 'getFlow' },
+  { tool: 'listV3Stages', method: 'GET', path: '/v1/stages', operationId: 'listStages' },
 ] as const
 
 /** 客户端对外的 22 个方法。 */
@@ -1472,6 +1475,15 @@ export function createClient(
     async getV3Flow() {
       // 无入参：`GET /v1/flow` 永远返回进程启动时的流程快照（200）。
       return requestJson<V3Flow>(ctx, { method: 'GET', path: '/v1/flow' })
+    },
+
+    async listV3Stages(query) {
+      // `GET /v1/stages`：`?id=<ps_...>` 回单个阶段（裸对象），
+      // `?project_id=<项目号>` 回 `{items}`。两者必须给一个，平台 400 兜住都不给。
+      const id = typeof query?.id === 'string' ? query.id.trim() : ''
+      const projectId = typeof query?.project_id === 'string' ? query.project_id.trim() : ''
+      const params = id !== '' ? { id } : { project_id: projectId }
+      return requestJson<V3Stage | V3StageList>(ctx, { method: 'GET', path: '/v1/stages', query: params })
     },
 
     async listV3Events(query) {

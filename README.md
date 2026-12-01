@@ -53,69 +53,59 @@
 | 概念 | 说明 |
 | --- | --- |
 | **产品 Product** | 一个代码仓库/产品实体，包含名称、Git 地址、License 等元信息 |
-| **项目 Project** | 一次需求交付，拥有需求、方案、任务卡与评审记录，沿九状态机推进 |
-| **工作项 Work Item** | 唯一派单实体，按 `kind` 进入四条队列之一；不再有独立的 task 概念 |
+| **项目 Project** | 一次需求交付，容器层；状态只有 `open` / `closed` |
+| **阶段 Stage** | 项目里的一段（立项 / 方案 / 实施 / 配置追加），三态 `pending` / `open` / `done`；一个项目同时只有一个 `open` 阶段，它自带业务类型白名单快照与**结算结果**（交接事项 + 问题清单） |
+| **任务 Task** | 唯一派单实体，必须属于某个阶段；类型分**业务类型**（可手工建、进阶段白名单）与**平台类型**（`orchestrate` 编排 / `settle` 结算，只由平台建） |
 | **资料 Material** | 版本化的文档/报告，按内容寻址存储，支持版本链与下载 |
-| **评审门 Gate** | 人工审批点，决策（approve/reject）落在 `gate_decisions`，绑定被审资料版本 |
-| **Worker** | 一个 Agent 进程；注册时声明消费哪些 `kind`，通过心跳领取任务 |
-| **租约 Lease** | 工作项被领取后的独占期；到期未续租自动回到队列，超过最大次数置为 failed |
+| **Worker** | 一个 Agent 进程；心跳声明消费哪些任务类型（`kinds`），从平台领取任务 |
+| **编排 agent** | 声明了 `orchestrate` + `settle` 的 worker：阶段进入时安排任务、阶段结算时往阶段行写结果。**它是部署前提**，缺了阶段会卡住（见 [`kit/README`](kit/README.md)） |
+| **租约 Lease** | 任务被领取后的独占期；到期未续租自动回到队列，超过最大次数置为 `failed` |
 
-## 项目状态机
+## 阶段与推进
 
-```
-0 需求草稿 ──submit──▶ 1 需求评审 ──approve──▶ 2 方案草稿
-                                              │
-                                              ▼
-                          3 方案评审 ◀──submit──┘
-                              │ approve
-                              ▼
-4 任务拆分 ──首张卡入队──▶ 5 任务清单评审 ──批次通过──▶ 6 待完成
-                                                          │ 全部结算
-                                                          ▼
-                                                      7 已完成
-
-任意非终态 ──cancel──▶ 8 已取消
-```
-
-- 状态值持久化在 `projects.status`（0–8），迁移规则集中在 `internal/domain/project.go`
-- 需求/方案/任务批次评审均由人触发；进入 0/2/4 时自动创建下一阶段工作项
-- 7（已完成）与 8（已取消）是终态
-
-## 工作项与队列
-
-| kind | 队列 | Agent 产出 | 资料类型 |
-| --- | --- | --- | --- |
-| `requirement` | 需求 | 需求文档 | kind=1 需求 |
-| `design` | 方案 | 技术方案 | kind=2 方案 |
-| `breakdown` | 拆解 | 开发计划，并派生 `dev` 卡 | kind=4 计划 |
-| `dev` | 开发 | 代码变更说明 / 测试报告 | kind=3 报告 |
-
-工作项状态：
+阶段层把「谁安排活」「谁决定这一段做完了」从任务上挪到了阶段上：
 
 ```
-blocked → queued → leased → submitted → accepted
-                    │           │
-                    └── 超时/失败 ─┴──▶ failed（超过 max_attempts）
-任意非终态 ──▶ cancelled
+项目 open
+ └─ 阶段 1 open ──(平台建编排任务)──▶ 编排 agent 建业务任务 ──▶ 人干活 / 交任务
+        │
+        ├─ 人点「结算」──▶ 平台建结算任务 ──▶ 编排 agent 交 {handoff_md, issues[]}
+        │                                        │
+        │                        平台解析并写进阶段行（交接事项 + 问题清单 + settled_at）
+        │                                        │
+        └─ 人决定：推进（▶ 下一阶段 open，平台建它的编排任务）／回退（▶ 目标阶段重新 open，下游退回 pending）
 ```
 
-- `blocked`：计划已生成、待批次评审（评审通过后才会转 `queued`）
-- `queued`：已过评审、待开发（依赖全验收后才可领取；`blocked_by` 会指出还差哪几张）
-- `leased`：已被某个 Worker 持有，租约期内独占
-- `submitted`：产出已回传，等待人工验收
-- `accepted` / `failed` / `cancelled`：终态
+- **结算是记录，不是评审**：结算任务交付即 `done`，不进 `in_review`、不写 `gate_decisions`；结果只落在阶段行上（`handoff_md` / `issues_json` / `settled_at` / `settled_by`）。
+- **推进与回退只有人能点**（`POST /v1/stages/advance` / `rollback`），agent 侧没有对应工具；本期不做鉴权，`actor` 是自述字段。
+- **审批不再派生**：`POST /v1/tasks/decide` 的 `approve` 只把这张任务置 `done`，不再按 kind 自动派生下游任务——下一阶段干什么由编排 agent 在阶段进入时决定。
+- **一个项目至多一个 open 阶段**（唯一索引 `ux_project_stages_open` 保证），所以「当前阶段」是查出来的（`status = open`），不存指针。
+- 阶段动作进 `notes_json`（append-only 流水）；查询与对账 SQL 见 [`docs/worker-ops.md`](docs/worker-ops.md)。
 
-批次评审通过即把项目内**全部** `blocked` 卡转 `queued`（响应 `queued_work_items` 为转入张数）；能否领到只看依赖是否全部验收，验收单卡不会再改动其它卡的状态（`ready_work_items` 是其中当前即可领取的张数，恒 `ready ≤ queued`）。
+## 任务与类型
+
+| 类型 | 名字示例 | 谁建 | 白名单 | 终态 |
+| --- | --- | --- | --- | --- |
+| 业务类型 | `requirement` / `design` / `breakdown` / `dev`（配置可追加） | agent（`POST /v1/tasks`） | 必须属于当前 open 阶段的白名单 | 人 `decide` 后 `done` |
+| 平台类型 | `orchestrate`（编排，id 5）/ `settle`（结算，id 6） | **只有平台**（阶段转移时） | 不进任何白名单 | 编排：人 `decide`；结算：交付即 `done` |
+
+任务七态：`pending`（依赖未满足）→ `ready` → `in_progress`（持租约）→ `in_review` → `done`；`failed`（尝试次数耗尽）/ `cancelled` 为终态。
+
+- **只派当前阶段**：`POST /v1/tasks/claim` 只派 `status = open` 阶段的 `ready` 任务，项目必须 `open`，依赖全部 `done`。
+- **派单隔离**：worker 只领自己心跳声明过的 `kind`；没声明的类型平台答 `204`（不是错误）。
+- **平台类型不可手建**：`POST /v1/tasks` 传 `orchestrate` / `settle` 是 `400 platform_kind`（kit 在本地就拒）。
+- 白名单外的业务类型是 `409 kind_not_in_stage`；没有 open 阶段时建任务 `409 no_open_stage`。
 
 ## Worker 模型
 
-- Worker 注册时声明 `kinds`（可多选），平台按队列竞争派发
-- **一个 Worker 对应一个 Agent，单租约串行**：同一时刻只持有一张卡
-- 心跳同时承担「保活」与「领取任务」两个职责；无任务时走长轮询（默认 25s）
-- 默认参数：租约 90s、心跳间隔 15s、Worker 离线判定 45s、单卡最多尝试 3 次
-- 超时未续租的工作项自动回到 `queued`，尝试次数耗尽后进入 `failed`
+- Worker 注册时声明 `kinds`（可多选），平台只派这些类型的任务；**一个 Worker 对应一个 Agent，单租约串行**
+- 心跳同时承担「保活」与「接管」两个职责：保活 `worker_ttl`（默认 45s 判离线），领任务走 `POST /v1/tasks/claim`
+- 默认参数：租约 90s、心跳间隔 15s、Worker 离线判定 45s、单任务最多尝试 3 次
+- 超时未续租的任务自动回到 `ready`，尝试次数耗尽后进入 `failed`
+- **至少要有一个 worker 声明 `orchestrate` 与 `settle`**（编排 agent），否则阶段进入后没人安排任务、无法结算；判定与处置见 [`docs/worker-ops.md` §2.5](docs/worker-ops.md)
 
 运维细节见 [`docs/worker-ops.md`](docs/worker-ops.md)。
+
 
 ## 架构
 
@@ -123,7 +113,7 @@ blocked → queued → leased → submitted → accepted
 flowchart LR
   subgraph Client["接入层"]
     WEB["Web 控制台<br/>React + Vite"]
-    KIT["dsh Agent<br/>kit/ 插件（23 工具）"]
+    KIT["dsh Agent<br/>kit/ 插件（20 工具）"]
     CURL["脚本 / CI<br/>curl + OpenAPI"]
   end
 
@@ -189,10 +179,10 @@ curl -fsS 127.0.0.1:8721/readyz    # 就绪（含数据库）
 优先级：**环境变量（`ECHUAN_*`） > YAML 文件 > 内置默认值**。格式只支持 YAML（`.yaml`/`.yml`），
 样例见 [`configs/echuan.yaml`](configs/echuan.yaml)；旧的 TOML 配置已不再解析（传 `.toml` 会直接报错指路）。
 
-启动校验失败时进程退出并打印 `<路径>:<行号>: <原因>`，例如流里写了未知模板变量：
+启动校验失败时进程退出并打印 `<路径>:<行号>: <原因> (Rn)`，例如把一个平台任务类型 id 写进了业务类型目录：
 
 ```text
-echuan: configs/echuan.yaml:47: flow.stages[2].title: unknown template variable {上游摘要} in "方案：{上游摘要}"; 可用变量: {上游卡号} {上游卡标题} {项目名} {产品名} {环节名} (R10)
+echuan: configs/echuan.yaml:47: flow.kinds[2].id: 5 is reserved for the platform task type "orchestrate" (id 5) and may not be declared in flow.kinds (R2)
 ```
 
 常用配置：
@@ -210,36 +200,32 @@ echuan: configs/echuan.yaml:47: flow.stages[2].title: unknown template variable 
 
 完整配置项、校验规则与调参建议见 [`docs/deploy.md`](docs/deploy.md)。
 
-### 任务流程（`flow` 段）
+### 任务流程（flow.kinds + flow.stages）
 
-流程是配置驱动的：`flow.stages` 里一个环节一项，`id` 落库（`tasks.kind`，正整数且永不复用）、
-`name` 是对外标识（kit 配置键、HTTP `kind`、审计规则串 `requirement->design`）、`label` 只是显示名。
-`derive` 声明审批通过后派给谁：`none` / `single`（一张卡）/ `list`（按上游清单文档展开）/
-`fanout`（配置里列举）。删掉整段 `flow` 会启用内置默认流程（`requirement→design→breakdown→dev`），
-效果与样例逐字段一致。
+流程是配置驱动的，配置 v3 把它拆成两个数组（完整说明见 `docs/tech/flow-config-v3-195.md`）：
 
-环节级两个模板/文本字段，互不覆盖：
+- `flow.kinds[]`：业务任务类型目录。`id` 落库（`tasks.kind`，正整数且永不复用；1–4 是内置 id，
+  **5、6 保留给平台类型**）、`name` 是对外标识（kit 配置键、HTTP `kind`、agent 心跳 `kinds`）、
+  `label` 只是显示名、`material` 是产物类别。
+- `flow.stages[]`：阶段序列。数组顺序 = 执行顺序；`kinds` 是该阶段接受的任务类型白名单
+  （一个类型只能属于一个阶段，R10）；最后一个阶段写 `closing: true`。阶段 `id` 是
+  `project_stages.flow_stage_id`，与类型 id 无关。
 
-- `description`：**阶段描述**，给人看（`GET /v1/flow` 与 `echuan_stage_list` 工具）。不是模板，不渲染，
-  不进任何卡正文；写花括号会原样显示。
-- `task`：派生卡的**任务说明模板**，进卡正文。会被 `single` 派生的环节必须写 `task`
-  （可写 `""` 表示有意留空），否则拒绝启动（R16）。
+平台任务类型 `orchestrate`（5 编排）与 `settle`（6 结算）是内置的，不写进配置；
+`GET /v1/flow` 会把它们列在 `kinds[]` 里并标 `platform: true`，客户端据此把它们从
+「新建任务」下拉里排除。删掉整段 `flow` 会启用内置默认流程（4 个业务类型 + 立项/方案/实施三段），
+效果与样例逐字段一致（R17）。
 
-派生卡的任务说明按两级取：条目正文（仅 `list`/`fanout`，`list` 不回落）→ 目标环节的 `task` → 空。
-**派不派**由每个环节自己的 `derive.auto` 决定（缺省 `false`）；写了 `to`/`mode` 却漏写
-`auto: true` 是静默不派生，启动日志的 `stages=` 每行会打印 `auto=on|off`。
+v2 的 `derive`、`open_cards`、`title`、`task`、`flow.auto`、
+`flow.default_description` **已全部删除**：写了就拒绝启动（R13/R14），错误里点名第一个不认识的键
+并给迁移指引——不存在「v2 与 v3 并存」的第二条链路。审批通过不再自动派生下游任务：下一阶段干什么
+由编排 agent 在阶段进入时决定。
 
-旧版的 `flow.auto`（全局总闸）与 `flow.default_description`（流程级兜底说明）**已删除**：
-配置里还留着它们时**不读、不管、不报错**——不改变派生行为、不改变卡正文、不进指纹，
-v1 文件原样启动出来的效果与 v2 文件逐字段一致（其余拼错的键仍按 R14 拒绝，白名单只列 `stages`）。
+启动日志第一行 `flow chain loaded` 打印来源、`fingerprint`（`fingerprint_scheme=3`：输入是
+`scheme=3` + 按 id 排序的类型目录 + 按配置顺序的阶段序列）、`kinds` 与每阶段一行白名单；
+阶段与类型 name/label 重名只打一条 warning（R16），不挡启动。
 
-启动日志第一行 `flow chain loaded` 会打印来源、`fingerprint`（`fingerprint_scheme=2`，输入只含
-`scheme=2` 行与每环节的 `id|name|label|material|open_cards|closing|title|task|derive`）与生效环节序列；
-`derive.auto: true` 但 `derive.mode: none` 的环节只打一条 warning（`flow derive switch on without target`），
-不挡启动。升级是硬切：二进制与配置应成对切换——旧二进制不认 `task`/`derive.auto`，新二进制不再认
-那两个已删键的**语义**（值本身会被忽略）。
-
-校验规则 R1–R17 与字段含义见 [`docs/decisions/ADR-0003-workflow-config-stage-model.md`](docs/decisions/ADR-0003-workflow-config-stage-model.md)。
+迁移检查单、R1–R17 与指纹语义见 [`docs/tech/flow-config-v3-195.md`](docs/tech/flow-config-v3-195.md)。
 
 ## Agent 接入（kit）
 
@@ -358,7 +344,7 @@ make docker-down      # 停止（数据保留）
 
 ## 状态
 
-项目处于早期阶段（v0.1）：核心状态机、四类工作项队列、Worker 租约、资料版本与 Web 控制台
+项目处于早期阶段（v0.1）：阶段闸门、任务派发（含编排 / 结算两个平台类型）、Worker 租约、资料版本与 Web 控制台
 均已落地；接口契约以 `api/openapi.yaml` 为准。
 
 ## License

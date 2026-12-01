@@ -184,13 +184,24 @@ describe('worker.kinds：映射键的派生值（不是配置项）', () => {
 })
 
 describe('worker.presetByKind：角色路由在 worker 侧', () => {
-  it('默认 V3 角色表', () => {
+  it('默认 V3 角色表（业务四个 + 平台类型两个）', () => {
     expect(resolveConfig({}).worker.presetByKind).toEqual({
       requirement: 'pm',
       design: 'cto',
       breakdown: 'cto',
       dev: 'dev-leader',
+      orchestrate: 'orchestrator',
+      settle: 'orchestrator',
     })
+  })
+
+  it('0.9.0：默认就声明两个平台类型的 kinds（编排 agent 是部署前提，缺了阶段会卡住）', () => {
+    const resolved = resolveConfig({})
+    expect(resolved.worker.kinds).toContain('orchestrate')
+    expect(resolved.worker.kinds).toContain('settle')
+    // kinds 是 presetByKind 的派生值：两条平台映射把 kinds 从 4 个扩到 6 个。
+    expect(resolved.worker.kinds).toHaveLength(6)
+    expect(resolved.worker.presetByKind['orchestrate']).toBe(resolved.worker.presetByKind['settle'])
   })
 
   it('可整体覆盖：新增 review → reviewer 不需要平台参与', () => {

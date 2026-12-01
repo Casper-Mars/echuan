@@ -187,11 +187,13 @@ func TestProjectStatusContract(t *testing.T) {
 }
 
 func TestTaskKindContract(t *testing.T) {
+	// max is the highest *named* id: 5 and 6 are the platform task types, so an
+	// id above them (7) is the "legal but unnamed" probe checkOpenValue pins.
 	testEnumContract(t, enumSpec[TaskKind]{
 		label:  "task kind",
 		values: TaskKinds(),
 		names:  []string{"requirement", "design", "breakdown", "dev"},
-		max:    4,
+		max:    6,
 		open:   true,
 		valid:  TaskKind.Valid,
 		text:   TaskKind.String,
@@ -403,5 +405,55 @@ func TestEnumJSONRoundTripInStruct(t *testing.T) {
 	}
 	if out != in {
 		t.Fatalf("round trip = %+v, want %+v", out, in)
+	}
+}
+
+// TestTaskKindPlatformNames pins the two platform task types: they are named,
+// parsed and JSON-rendered like any other kind, but TaskKinds() — the built-in
+// default flow source — still answers exactly the four business types.
+func TestTaskKindPlatformNames(t *testing.T) {
+	if got, want := TaskKinds(), []TaskKind{Requirement, Design, Breakdown, Dev}; len(got) != len(want) {
+		t.Fatalf("TaskKinds() = %v, want the four business kinds", got)
+	} else {
+		for i := range want {
+			if got[i] != want[i] {
+				t.Errorf("TaskKinds()[%d] = %d, want %d", i, got[i], want[i])
+			}
+		}
+	}
+	if got, want := PlatformTaskKinds(), []TaskKind{Orchestrate, Settle}; len(got) != 2 || got[0] != want[0] || got[1] != want[1] {
+		t.Errorf("PlatformTaskKinds() = %v, want %v", got, want)
+	}
+
+	for _, tc := range []struct {
+		kind TaskKind
+		name string
+	}{
+		{Orchestrate, "orchestrate"},
+		{Settle, "settle"},
+	} {
+		if !tc.kind.Valid() {
+			t.Errorf("%d.Valid() = false, want true (the schema allows any positive kind)", int(tc.kind))
+		}
+		if got := tc.kind.String(); got != tc.name {
+			t.Errorf("String(%d) = %q, want %q", int(tc.kind), got, tc.name)
+		}
+		if !IsPlatformKind(tc.kind) {
+			t.Errorf("IsPlatformKind(%d) = false, want true", int(tc.kind))
+		}
+		parsed, err := ParseTaskKind(tc.name)
+		if err != nil || parsed != tc.kind {
+			t.Errorf("ParseTaskKind(%q) = %d, %v; want %d", tc.name, int(parsed), err, int(tc.kind))
+		}
+		blob, err := tc.kind.MarshalJSON()
+		if err != nil || string(blob) != "\""+tc.name+"\"" {
+			t.Errorf("MarshalJSON(%d) = %s, %v; want %q", int(tc.kind), blob, err, tc.name)
+		}
+	}
+	if IsPlatformKind(Requirement) || IsPlatformKind(Dev) {
+		t.Error("IsPlatformKind is true for a business kind")
+	}
+	if _, err := ParseTaskKind("编排"); err == nil {
+		t.Error("ParseTaskKind(编排) should fail: the enum only knows the names")
 	}
 }

@@ -54,6 +54,54 @@ func ParseProjectStatus(s string) (ProjectStatus, error) {
 // ProjectStatuses returns all values in numeric order.
 func ProjectStatuses() []ProjectStatus { return valuesOf(projectStatusNames) }
 
+// ── project_stages.status ───────────────────────────────────────────────
+
+// StageStatus is project_stages.status: the three states of one stage row.
+//
+// The database only has three states. The fourth badge the UI shows ("rolled
+// back") is derived from status = pending plus a suspended note in notes_json
+// (tech design §8.5), so it must not become a fourth value here.
+type StageStatus int
+
+const (
+	// StagePending waits for its predecessor: nothing is dispatched yet.
+	StagePending StageStatus = 1
+	// StageOpen is the current stage. At most one per project
+	// (ux_project_stages_open).
+	StageOpen StageStatus = 2
+	// StageDone was finished by a human decision.
+	StageDone StageStatus = 3
+)
+
+var stageStatusNames = map[StageStatus]string{
+	StagePending: "pending",
+	StageOpen:    "open",
+	StageDone:    "done",
+}
+
+func (v StageStatus) String() string { return nameOf(stageStatusNames, v) }
+func (v StageStatus) Valid() bool    { return validOf(stageStatusNames, v) }
+func (v StageStatus) Value() (driver.Value, error) {
+	return valueOf(v, stageStatusNames, "stage status")
+}
+func (v StageStatus) MarshalJSON() ([]byte, error) {
+	return marshalOf(v, stageStatusNames, "stage status")
+}
+func (v *StageStatus) UnmarshalJSON(b []byte) error {
+	return unmarshalOf(b, v, stageStatusNames, "stage status")
+}
+func (v *StageStatus) Scan(src any) error {
+	return scanOf(src, v, stageStatusNames, "stage status")
+}
+
+// ParseStageStatus parses the JSON/database string name.
+func ParseStageStatus(s string) (StageStatus, error) {
+	return parseOf(stageStatusNames, "stage status", s)
+}
+
+// StageStatuses returns all values in numeric order.
+func StageStatuses() []StageStatus { return valuesOf(stageStatusNames) }
+
 // ── tasks.kind / worker_kinds.kind / gate_decisions.gate ─────────────────
 
 // TaskKind is the task type — the workflow stage id.
@@ -72,8 +120,19 @@ const (
 	Design      TaskKind = 2
 	Breakdown   TaskKind = 3
 	Dev         TaskKind = 4
+	// Orchestrate is the platform task type 编排 (id 5): the work item a stage
+	// hands to the orchestration agent when it opens (§4.3). Only the platform
+	// creates it, it never enters a stage whitelist and it never waits for a
+	// gate review.
+	Orchestrate TaskKind = 5
+	// Settle is the platform task type 结算 (id 6): the work item that asks the
+	// orchestration agent to write a stage's handoff summary and issue list.
+	// Delivered means done — it never enters in_review (§4.3 / §7.4).
+	Settle TaskKind = 6
 )
 
+// taskKindNames are the four business task types. They are also the built-in
+// default flow ids, which is why TaskKinds() keeps returning exactly these four.
 var taskKindNames = map[TaskKind]string{
 	Requirement: "requirement",
 	Design:      "design",
@@ -81,7 +140,28 @@ var taskKindNames = map[TaskKind]string{
 	Dev:         "dev",
 }
 
-func (v TaskKind) String() string { return nameOf(taskKindNames, v) }
+// platformKindNames are the two platform task types. They are deliberately not in
+// taskKindNames: TaskKinds() feeds the built-in default flow, which must keep
+// describing business types only. Everything that has to *name* a task kind
+// (String, JSON, parsing) consults both maps (taskKindName below).
+var platformKindNames = map[TaskKind]string{
+	Orchestrate: "orchestrate",
+	Settle:      "settle",
+}
+
+// taskKindName resolves a kind against the business names first and the platform
+// names second.
+func taskKindName(v TaskKind) string {
+	if name, ok := taskKindNames[v]; ok {
+		return name
+	}
+	if name, ok := platformKindNames[v]; ok {
+		return name
+	}
+	return fmt.Sprintf("invalid(%d)", int(v))
+}
+
+func (v TaskKind) String() string { return taskKindName(v) }
 
 // Valid reports whether v is a legal stage id: any positive integer. 0 stays
 // illegal because it is the Go zero value and the schema rejects it.
@@ -95,11 +175,30 @@ func (v TaskKind) Value() (driver.Value, error) {
 	return int64(v), nil
 }
 
+// MarshalJSON renders both the business and the platform names: a platform task
+// in a response body must not degrade to invalid(5).
 func (v TaskKind) MarshalJSON() ([]byte, error) {
-	return marshalOf(v, taskKindNames, "task kind")
+	if name, ok := taskKindNames[v]; ok {
+		return json.Marshal(name)
+	}
+	if name, ok := platformKindNames[v]; ok {
+		return json.Marshal(name)
+	}
+	return nil, fmt.Errorf("task kind: invalid value %d", int(v))
 }
+
+// UnmarshalJSON parses both the business and the platform names.
 func (v *TaskKind) UnmarshalJSON(b []byte) error {
-	return unmarshalOf(b, v, taskKindNames, "task kind")
+	var name string
+	if err := json.Unmarshal(b, &name); err != nil {
+		return fmt.Errorf("task kind: %w", err)
+	}
+	value, err := parseTaskKindName(name)
+	if err != nil {
+		return err
+	}
+	*v = value
+	return nil
 }
 
 // Scan reads the integer column. Any positive id is accepted, including stages
@@ -116,13 +215,45 @@ func (v *TaskKind) Scan(src any) error {
 	return nil
 }
 
-// ParseTaskKind parses the JSON string name. Only the four built-in names
-// resolve; a configured stage name is mapped by the flow configuration.
-func ParseTaskKind(s string) (TaskKind, error) { return parseOf(taskKindNames, "task kind", s) }
+// ParseTaskKind parses the JSON string name. The four built-in business names and
+// the two platform names (orchestrate / settle) resolve here; a *configured* kind
+// name is mapped by the flow configuration, which is the only place that knows it.
+func ParseTaskKind(s string) (TaskKind, error) { return parseTaskKindName(s) }
 
-// TaskKinds returns the four built-in values in numeric order. It is the
-// built-in default flow, not the whole legal set (see Valid).
+// parseTaskKindName resolves a name against the business and the platform tables.
+func parseTaskKindName(s string) (TaskKind, error) {
+	for value, name := range taskKindNames {
+		if name == s {
+			return value, nil
+		}
+	}
+	for value, name := range platformKindNames {
+		if name == s {
+			return value, nil
+		}
+	}
+	return 0, fmt.Errorf("%s: unknown value %q", "task kind", s)
+}
+
+// TaskKinds returns the four built-in business values in numeric order. It is the
+// built-in default flow, not the whole legal set (see Valid): the platform task
+// types 5/6 are returned by PlatformTaskKinds instead, so nothing that builds the
+// default flow from TaskKinds() starts listing them.
 func TaskKinds() []TaskKind { return valuesOf(taskKindNames) }
+
+// PlatformTaskKinds returns the two platform task types (orchestrate, settle) in
+// numeric order.
+func PlatformTaskKinds() []TaskKind { return valuesOf(platformKindNames) }
+
+// IsPlatformKind reports whether a kind is a platform task type (5 or 6). It is
+// the one predicate the business code should use instead of comparing against the
+// constants, because "is a platform task" is a policy question (§4.3): such a task
+// never enters a stage whitelist, is never created by hand and never blocks a
+// stage from completing.
+func IsPlatformKind(v TaskKind) bool {
+	_, ok := platformKindNames[v]
+	return ok
+}
 
 // ── tasks.status ────────────────────────────────────────────────────────
 

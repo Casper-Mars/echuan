@@ -5,12 +5,14 @@
 // 不允许 import '@mantine/core'（design/components.md 分层红线 / 本卡 AC3），
 // 也不允许 import ui 内部的单个实现文件——类型与实现都从这一条口子出。
 //
-// 22 个组件与 design/components.md「总览」表一一对应，顺序也按该表排列。
-// 运行时导出必须恰好是这 22 个组件（scripts/ui-imports-check.mjs 会断言）；
+// 既有 22 个组件与 design/components.md「总览」表一一对应，阶段交互的 12 个与
+// design/stage-ui-195/components.md「总览（增量）」对应，顺序都按各自的表排列。
+// 运行时导出必须恰好是这 34 个组件（scripts/ui-imports-check.mjs 会断言）；
 // 常量（STATUS_TONE）留在各自实现文件内，页面需要时再从组件 props 传文案；
 // 任务状态文案不在这里：唯一真源是 lib/labels.ts 的单一状态表（lib 不是 Mantine，ui 可以引用）；
 // 类型（kind）的显示名不在这里写死：文案由页面从任务 DTO 的 kind_label 传给 ui/KindBadge。
 import './ui.css'
+import './stage.css'
 
 export { Button } from './Button'
 export type { ButtonProps, ButtonVariant, ControlSize } from './Button'
@@ -78,3 +80,40 @@ export type { SegmentedOption, SegmentedProps } from './Segmented'
 
 export { Chip } from './Chip'
 export type { ChipProps } from './Chip'
+
+// —— 阶段交互（issue #195）的新增组件：顺序与 design/stage-ui-195/components.md「总览（增量）」一致 ——
+export { StageBar } from './StageBar'
+export type { StageBarProps } from './StageBar'
+
+export { StageChip } from './StageChip'
+export type { StageChipProps } from './StageChip'
+
+export { StageStatusPill } from './StageStatusPill'
+export type { StageStatusPillProps } from './StageStatusPill'
+
+export { StageDetailPanel } from './StageDetailPanel'
+export type { StageDetailPanelProps } from './StageDetailPanel'
+
+export { StageSettlement } from './StageSettlement'
+export type { StageSettlementProps } from './StageSettlement'
+
+export { StageDecision } from './StageDecision'
+export type { StageDecisionProps } from './StageDecision'
+
+export { StageTimeline } from './StageTimeline'
+export type { StageTimelineProps } from './StageTimeline'
+
+export { PlatformTaskBadge } from './PlatformTaskBadge'
+export type { PlatformKind, PlatformTaskBadgeProps } from './PlatformTaskBadge'
+
+export { PlatformTaskRow } from './PlatformTaskRow'
+export type { PlatformTaskRowProps } from './PlatformTaskRow'
+
+export { StageGroup } from './StageGroup'
+export type { StageGroupProps } from './StageGroup'
+
+export { StageTargetList } from './StageTargetList'
+export type { StageTargetListProps } from './StageTargetList'
+
+export { IdentityBadge } from './IdentityBadge'
+export type { IdentityBadgeProps } from './IdentityBadge'
