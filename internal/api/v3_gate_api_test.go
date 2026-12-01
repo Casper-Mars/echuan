@@ -532,3 +532,89 @@ func TestGateRollbackAndCompletion(t *testing.T) {
 		t.Fatalf("rollback to a pending stage = %d %s, want 409 stage_not_done", resp.StatusCode, payload)
 	}
 }
+
+// ── 关项守卫：已关闭项目不推进 / 不回退，也不造卡 (AC-B3) ────────────────
+
+// closeProject closes a project over HTTP and requires the 204 of a clean close.
+func closeProject(t *testing.T, a *apiServer, projectID string) {
+	t.Helper()
+	resp, payload := a.do(t, http.MethodPost, "/v1/projects/close?id="+projectID, nil)
+	if resp.StatusCode != http.StatusNoContent {
+		t.Fatalf("close project %s = %d (%s)", projectID, resp.StatusCode, payload)
+	}
+}
+
+// TestGateClosedProjectRefusesAdvance is the HTTP half of AC-B3-1 / AC-B3-2: a
+// closed project answers 409 conflict on advance and no card appears. The stage is
+// settled first, so the closed project is the only reason for the refusal.
+func TestGateClosedProjectRefusesAdvance(t *testing.T) {
+	a := newGateServer(t)
+	projectID := createProject(t, a, "APP", "关项推进")
+	intake := gateStages(t, a, projectID)[0]
+
+	heartbeat(t, a, "w_orch", "orchestrate", "settle")
+	resp, payload := a.do(t, http.MethodPost, "/v1/stages/settle", map[string]any{
+		"stage_id": intake.StageID, "actor": "zhang",
+	})
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("settle %s = %d (%s)", intake.StageID, resp.StatusCode, payload)
+	}
+	settleCard := claimCard(t, a, "w_orch", "settle")
+	resp, payload = reportCard(t, a, settleCard.TaskID, settleCard.LeaseID,
+		deliverMaterial(t, a, `{"handoff_md":"本阶段交接","issues":[]}`))
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("deliver settlement = %d (%s)", resp.StatusCode, payload)
+	}
+	closeProject(t, a, projectID)
+
+	cardsBefore := countRows(t, a, `SELECT COUNT(*) FROM tasks`)
+	resp, payload = a.do(t, http.MethodPost, "/v1/stages/advance", map[string]any{
+		"stage_id": intake.StageID, "actor": "zhang",
+	})
+	if resp.StatusCode != http.StatusConflict {
+		t.Fatalf("advance of a closed project = %d (%s), want 409", resp.StatusCode, payload)
+	}
+	if code := errorCode(t, payload); code != "conflict" {
+		t.Errorf("advance of a closed project code = %q, want conflict", code)
+	}
+	if got := countRows(t, a, `SELECT COUNT(*) FROM tasks`); got != cardsBefore {
+		t.Errorf("cards after the refused advance = %d, want %d (nothing created)", got, cardsBefore)
+	}
+	stages := gateStages(t, a, projectID)
+	if stages[0].Status != enum.StageOpen || stages[1].Status != enum.StagePending {
+		t.Errorf("stage statuses after the refusal = %s/%s, want open/pending",
+			stages[0].Status, stages[1].Status)
+	}
+}
+
+// TestGateClosedProjectRefusesRollback is the HTTP half of AC-B3-1 / AC-B3-3: a
+// closed project answers 409 conflict on rollback and no card appears. Stage 1 is
+// done first, so the target is valid on its own terms.
+func TestGateClosedProjectRefusesRollback(t *testing.T) {
+	a := newGateServer(t)
+	projectID := createProject(t, a, "APP", "关项回退")
+	stages := gateStages(t, a, projectID)
+	if opened := settleAndAdvance(t, a, stages[0].StageID); opened.NextStage == nil {
+		t.Fatal("advancing stage 1 opened no stage")
+	}
+	closeProject(t, a, projectID)
+
+	cardsBefore := countRows(t, a, `SELECT COUNT(*) FROM tasks`)
+	resp, payload := a.do(t, http.MethodPost, "/v1/stages/rollback", map[string]any{
+		"target_stage_id": stages[0].StageID, "actor": "zhang", "reason": "并发口径不一致",
+	})
+	if resp.StatusCode != http.StatusConflict {
+		t.Fatalf("rollback of a closed project = %d (%s), want 409", resp.StatusCode, payload)
+	}
+	if code := errorCode(t, payload); code != "conflict" {
+		t.Errorf("rollback of a closed project code = %q, want conflict", code)
+	}
+	if got := countRows(t, a, `SELECT COUNT(*) FROM tasks`); got != cardsBefore {
+		t.Errorf("cards after the refused rollback = %d, want %d (nothing created)", got, cardsBefore)
+	}
+	after := gateStages(t, a, projectID)
+	if after[0].Status != enum.StageDone || after[1].Status != enum.StageOpen {
+		t.Errorf("stage statuses after the refusal = %s/%s, want done/open",
+			after[0].Status, after[1].Status)
+	}
+}
