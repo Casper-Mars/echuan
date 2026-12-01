@@ -113,7 +113,7 @@
 flowchart LR
   subgraph Client["接入层"]
     WEB["Web 控制台<br/>React + Vite"]
-    KIT["dsh Agent<br/>kit/ 插件（20 工具）"]
+    KIT["dsh Agent<br/>kit/ 插件（21 工具）"]
     CURL["脚本 / CI<br/>curl + OpenAPI"]
   end
 

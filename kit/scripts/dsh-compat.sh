@@ -130,7 +130,7 @@ YAML
       err "运行时探针未通过（dsh $resolved）"
       exit 1
     fi
-    echo "[dsh-compat] PASS 运行时装配（leader 20 工具 + 1 技能）"
+    echo "[dsh-compat] PASS 运行时装配（leader 21 工具 + 1 技能）"
   )
 
   local status=$?
