@@ -33,7 +33,7 @@
 
 **任务类型 name（`kind`）的词汇属于平台**：kit 只校验形态（非空、trim 后 ≤32 字符），不维护枚举；名字写错照发请求，平台 400（含「可用类型: …」清单）原样透出。有两处本地知识是**故意的**：`orchestrate` / `settle`（含中文 `编排` / `结算` 与 `"5"` / `"6"`）在 `echuan_task_create` 里本地拒绝——它们不是「拼错的业务类型」，而是平台类型，平台也会 400 `platform_kind`。
 
-**流程配置是 scheme 3 的两段**（方案 §6.2）：`echuan_stage_list` 一次给两段——**任务类型目录**（`kinds[]`，带 `platform` 标记）与**阶段序列**（`stages[]`，每条给白名单 name）。建任务只能填第一段里 `platform: false` 的 name，且必须在当前 open 阶段的白名单里。**0.9.0 起对不兼容平台显式报错**：`/v1/flow` 的 `scheme ≠ 3`（含老平台没有 `scheme` 字段）或缺 `kinds[]` / `stages[]` 段时，`echuan_stage_list` 直接抛 `incompatible_platform`（消息里写清缺什么与下一步），**不会**再把阶段名当任务类型名渲染（方案 §10.2 R2）。
+**流程配置是两段回包**（方案 §6.2）：`echuan_stage_list` 一次给两段——**任务类型目录**（`kinds[]`，带 `platform` 标记）与**阶段序列**（`stages[]`，每条给白名单 name）。建任务只能填第一段里 `platform: false` 的 name，且必须在当前 open 阶段的白名单里。**0.9.0 起对不兼容平台显式报错**：`/v1/flow` 的 `scheme < 3`（含老平台没有 `scheme` 字段）或缺 `kinds[]` / `stages[]` 段时，`echuan_stage_list` 直接抛 `incompatible_platform`（消息里写清缺什么与下一步），**不会**再把阶段名当任务类型名渲染（方案 §10.2 R2）。**scheme 3 与 4 的回包形状一致**（4 只多了任务类型级 `skipReview` 配置项），判定按形状走：`scheme ≥ 3` 且两段形状校验全过就放行；平台 scheme 更高时照放行，但回显里带一句「高于本 kit 验证过的版本」的提示。
 
 `echuan_task_claim` 的 `worker_id` **不在工具参数里**：它只来自心跳循环的内存（平台契约必填）。`worker.poll.enable=false` 或首轮心跳尚未成功时，领卡会在本地拒绝、零请求。
 
@@ -59,7 +59,7 @@
 | `echuan_product_list` | `GET /v1/products` | 可选 `id`（带 id 即详情）、`after_id`、`limit` | 产品清单或单个产品 |
 | `echuan_project_list` | `GET /v1/projects` | 可选 `product_id`、`status`（只认 `open` / `closed`）、`after_id`、`limit` | 项目清单（按新建倒序，最新在前） |
 | `echuan_project_get` | `GET /v1/projects?id=` | `id`（必填） | 项目详情 |
-| `echuan_stage_list` | `GET /v1/flow` | 无 | 配置**两段**：① 任务类型（id / name / label / 素材类型，平台类型标「平台类型（不能手工建）」）② 阶段序列（`#id name｜白名单｜最后阶段`）。`scheme ≠ 3` 或缺段 → `incompatible_platform` 报错，不静默降级；平台不可达或非 2xx 也直接报错，不回落成空清单 |
+| `echuan_stage_list` | `GET /v1/flow` | 无 | 配置**两段**：① 任务类型（id / name / label / 素材类型，平台类型标「平台类型（不能手工建）」）② 阶段序列（`#id name｜白名单｜最后阶段`）。`scheme < 3` 或缺段 → `incompatible_platform` 报错，不静默降级；平台 scheme 高于 kit 验证过的版本（当前 4）时按形状放行并带提示；平台不可达或非 2xx 也直接报错，不回落成空清单 |
 | `echuan_project_stage_list` | `GET /v1/stages` | `project_id` 或 `id`（二选一，必填一个） | 阶段行：编号 / 序号 / 显示名 / 三重状态 / 白名单 / 未完成与已完成业务任务数 / **结算结果**（`handoff_md` 交接事项、`issues` 问题清单、`settled_at`）/ 结算是否在跑 |
 | `echuan_task_list` | `GET /v1/tasks` | 可选 `project_id`、`kind`（业务类型 name）、`status`、`limit` | 任务清单（每条带所属阶段，平台类型带徽标） |
 | `echuan_task_get` | `GET /v1/tasks?id=` | `id`（必填） | 任务详情 |
@@ -287,7 +287,7 @@ curl -fsS --get --data-urlencode 'id=<worker_id>' http://127.0.0.1:8720/v1/worke
 | `echuan_task_claim` 报 `409 conflict`，message 含「已持卡」 | 该 worker 已持有卡（一个 worker 同时只持一张） | 先 `echuan_task_report` 交掉当前卡，不要并发抢卡 |
 | 续租/报告报 `409 lease_lost` | 租约过期或被回收 | 立即停止该卡，旧结果不可再提交，重新 `echuan_task_claim` |
 | `/v1/workers` 显示 `presence=offline` | 插件停了 / 心跳关了 / 超过 45s 没心跳 | 确认 `worker.poll.enable=true`、`presetByKind` 非空、进程在跑、网络通 |
-| `echuan_stage_list` 报 `incompatible_platform` | 平台 `/v1/flow` 不是 scheme 3（老平台），或缺 `kinds[]` / `stages[]` 段 | 按错误里的下一步：先对齐平台与 kit 的版本（0.9.0 要求 scheme 3），不要在旧回包上建任务 |
+| `echuan_stage_list` 报 `incompatible_platform` | 平台 `/v1/flow` 是 scheme 2 及更早（只有一段 `stages[]`），或缺 `kinds[]` / `stages[]` 段 | 按错误里的下一步：升级平台到 `scheme ≥ 3` 的两段回包，不要在旧回包上建任务；`scheme 4` 与 `3` 形状一致，不必为它报错 |
 | `echuan_task_create` 报 `platform_kind` | 传了 `orchestrate` / `settle`（或 `编排` / `结算` / `"5"` / `"6"`） | 平台类型只由平台在阶段转移时创建；改填本阶段白名单里的业务类型（`echuan_stage_list` 里 `platform: false` 的 name） |
 | 阶段进入后一直停在「一张 ready 的编排任务」 | 没有 worker 声明 `orchestrate` / `settle`（`GET /v1/workers` 的 kinds 里没有它们） | 起一个 `presetByKind` 含这两条的 worker（见「编排 agent：部署前提」）；急用时先人工建业务任务兜底，别手工建平台任务 |
 | 报告被拒 `422 material_required` | 既没有 `material_id` 也没有 `summary_md` | 直接传 `summary_md`（平台落报告物料），或传已有物料的 `material_id`；结算任务必须传 JSON 正文（见「编排 agent」一节） |
@@ -304,8 +304,10 @@ curl -fsS --get --data-urlencode 'id=<worker_id>' http://127.0.0.1:8720/v1/worke
 
 ## 版本兼容性
 
-**平台流程契约**：0.9.0 起要求平台的 `/v1/flow` 是**配置 scheme 3**（两段 `kinds[]` + `stages[]`）。
-不满足时 `echuan_stage_list` 抛 `incompatible_platform`（消息写清是 `scheme` 不对还是缺哪一段，并给下一步），
+**平台流程契约**：0.9.0 起要求平台的 `/v1/flow` 是**两段形状**（`kinds[]` + `stages[]`）且 **`scheme ≥ 3`**。
+`scheme 3` 与 `scheme 4` 的回包形状一致（4 只多了任务类型级 `skipReview` 配置项），所以判定是「形状优先 + 版本下限」：
+形状校验全过就放行；平台 `scheme` 高于本 kit 验证过的版本（当前 4）时照放行，但回显里带一句提示（行为差异以平台变更日志为准）；
+`scheme 2` 及更早（只有一段 `stages[]`）照旧抛 `incompatible_platform`（消息写清是 `scheme` 太低还是缺哪一段，并给下一步），
 **不会静默降级**——老 kit 打新平台、或新 kit 打老平台，都必须先对齐这一层。
 发版顺序：**先升 kit，再切平台**（方案 §10.2 R2 的窗口期约 1 个工作日：0.8.0 的 kit 对新平台会把阶段名当
 任务类型名渲染，这是已知风险，不做硬拦，写在这里当部署前提）。

@@ -828,7 +828,7 @@ function formatFlowId(id: number | string | undefined): string {
 export const PLATFORM_KIND_BADGE = '平台类型（不能手工建）'
 
 /**
- * 阶段清单（`GET /v1/flow`，配置 scheme 3）：**两段**，顺序固定。
+ * 阶段清单（`GET /v1/flow`，配置 scheme 3/4 同一个两段形状）：**两段**，顺序固定。
  *
  * 段一 `任务类型`（`kinds[]`）：模型建任务时只能从**这一段里 `platform: false` 的条目**
  * 选 `name`；平台类型（`orchestrate` / `settle`）单独标出来，说清「只由平台创建」。
@@ -838,12 +838,18 @@ export const PLATFORM_KIND_BADGE = '平台类型（不能手工建）'
  * 「阶段」又长得像「类型名」，模型照着建任务会被平台 400。分成两段后，
  * 「建任务用哪些 name」与「阶段怎么排」不再混为一谈。`label` 不单独成行，
  * 只在平台类型徽标里出现——多给的字段只会诱导模型把 label 当 name 发回来。
+ *
+ * 回包 scheme 高于 kit 验证过的版本时（`flow.notice`），在段一之前先给一行提示：
+ * 两段照常可用，但行为差异以平台变更日志为准，别当成 kit 已逐条验证过的配置。
  */
 export function formatV3StageList(flow: CompatibleFlow): string {
   const kinds = flow.kinds
   const stages = flow.stages
 
-  const lines = [`任务类型（共 ${kinds.length} 个；建任务只能填 platform=false 的 name）`]
+  const lines: string[] = []
+  const notice = flow.notice?.trim() ?? ''
+  if (notice !== '') lines.push(`⚠️ ${notice}`, '')
+  lines.push(`任务类型（共 ${kinds.length} 个；建任务只能填 platform=false 的 name）`)
   for (const kind of kinds) {
     const parts = [`[${formatFlowId(kind.id)}] ${kind.name}`]
     const label = kind.label.trim()
@@ -1031,18 +1037,25 @@ export function formatV3Renewed(
   ].join('\n')
 }
 
-/** 交报告成功：回显 task_id / material_id 与平台状态（待验收）。 */
+/** 交报告成功：回显 task_id / material_id 与平台状态（待验收，或免审类型直接 done）。 */
 export function formatV3Reported(input: {
   task_id: string
   material_id: string
   status: string | undefined
 }): string {
+  // 免审类型（`flow.kinds[].skipReview: true`）交付时平台直接记 done、不建评审：
+  // 标题与下一步都得跟着回包状态走，否则「已归档」的任务还会被提示去等验收。
+  const done = input.status === 'done'
   return [
-    `✅ 报告已提交，任务转入待验收：${input.task_id}`,
+    done
+      ? `✅ 报告已提交，任务已完成（该类型免审，平台直接归档）：${input.task_id}`
+      : `✅ 报告已提交，任务转入待验收：${input.task_id}`,
     `- task_id：${input.task_id}`,
     `- material_id：${input.material_id}`,
     `- 平台状态：${v3TaskStatusLabel(input.status)}`,
-    '下一步：等待平台验收结论；不要再用旧 lease_id 重复提交同一张卡的结果。',
+    done
+      ? '下一步：无需等待验收；若该类型需要人工验收，请在 flow.kinds 里把 skipReview 改为 false 后重启平台。'
+      : '下一步：等待平台验收结论；不要再用旧 lease_id 重复提交同一张卡的结果。',
   ].join('\n')
 }
 

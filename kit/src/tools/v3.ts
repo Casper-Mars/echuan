@@ -654,7 +654,8 @@ export function createV3ReadTools(options: EchuanToolOptions): ToolDefinition[] 
             undefined,
           )
         }
-        // 形状不对（scheme ≠ 3 / 缺 kinds 或 stages 段）直接报错，不静默降级（方案 §10.2 R2）。
+        // 形状不对（scheme < 3 / 缺 kinds 或 stages 段）直接报错，不静默降级（方案 §10.2 R2）；
+        // scheme 3 与 4 同形状，更高则按形状放行并带提示，见 flow-compat.ts。
         return formatV3StageList(assertFlowCompat(result.data))
       },
     ),

@@ -156,10 +156,10 @@ export interface V3FlowKind {
 }
 
 /**
- * 阶段（`GET /v1/flow` 的 `stages[]`，配置 scheme 3）。
+ * 阶段（`GET /v1/flow` 的 `stages[]`，配置 scheme 3 起的两段形状）。
  *
  * 数组顺序就是执行顺序；`kinds` 是**业务类型 name** 的白名单（平台类型永不在里面）。
- * 老平台（scheme ≠ 3）的 `stages[]` 里叫 `description` 而不是 `label`/`kinds`——
+ * 老平台（scheme 2 及更早）的 `stages[]` 里叫 `description` 而不是 `label`/`kinds`——
  * 那种回包由 `flow-compat.ts` 在渲染前就判成不兼容并显式报错，不在这里做兼容回落。
  */
 export interface V3FlowStage {
@@ -176,20 +176,22 @@ export interface V3FlowStage {
 }
 
 /**
- * `GET /v1/flow` 的回包（配置 scheme 3，方案 §6.2）。
+ * `GET /v1/flow` 的回包（配置 scheme 3 起，方案 §6.2）。
  *
- * 两段一起消费：`kinds[]` 是类型目录，`stages[]` 是阶段序列。`scheme` 是回包形状的
- * 版本号：**只有 `scheme === 3` 才是本 kit 认识的形状**；不是 3（含缺失）时
- * `flow-compat.ts` 直接报错，不静默降级成「把阶段名当类型名渲染」（方案 §10.2 R2）。
+ * 两段一起消费：`kinds[]` 是类型目录，`stages[]` 是阶段序列。`scheme` 是**平台配置指纹
+ * 的版本号**，不是回包形状的版本号：scheme 3 与 4 的回包形状一致（4 只多了任务类型级的
+ * `skipReview` 配置项，不动这里的 JSON）。本 kit 按**形状**校验——`scheme >= 3` 可消费，
+ * 高于 kit 验证过的版本时放行并带一句提示；`scheme < 3`（含缺失）由 `flow-compat.ts`
+ * 直接报错，不静默降级成「把阶段名当类型名渲染」（方案 §10.2 R2）。
  */
 export interface V3Flow {
   /** 内置默认流程标记（`flow` 段整段删掉时为 true）。 */
   default?: boolean
   /** 配置来源（文件路径 / `"builtin"`）。 */
   source?: string
-  /** 配置 scheme；本 kit 只支持 3。 */
+  /** 配置指纹的版本号（平台配置 scheme）；本 kit 要求 >= 3，按回包形状判定。 */
   scheme?: number
-  /** 配置指纹（scheme 3 的算法）。 */
+  /** 配置指纹（随 scheme 的算法变化）。 */
   fingerprint?: string
   kinds?: V3FlowKind[]
   stages?: V3FlowStage[]
@@ -324,7 +326,7 @@ export interface V3Client {
   }): Promise<ApiResult<V3Attachment>>
   heartbeatV3(input: { worker_id: string; state: "idle" | "busy"; kinds: readonly V3TaskKind[]; metadata: Record<string, unknown> }): Promise<ApiResult<unknown>>
   getV3Inbox(): Promise<ApiResult<V3List<V3Task>>>
-  /** `GET /v1/flow`：当前流程的类型目录 + 阶段序列（配置 scheme 3）。 */
+  /** `GET /v1/flow`：当前流程的类型目录 + 阶段序列（配置 scheme 3 起的两段形状）。 */
   getV3Flow(): Promise<ApiResult<V3Flow>>
   /** `GET /v1/stages?id=` / `?project_id=`：阶段行（结算结果在这里）。 */
   listV3Stages(query: { id?: string; project_id?: string }): Promise<ApiResult<V3Stage | V3StageList>>
