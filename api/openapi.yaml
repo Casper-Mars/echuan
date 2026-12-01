@@ -142,6 +142,12 @@ paths:
     patch:
       operationId: updateProject
       summary: Update project name or context
+      description: |
+        PATCH semantics (B4): only the fields you send are written back; an
+        omitted field keeps its stored value; an empty string clears
+        `context_md`; `name` is required when it is supplied — a blank name is
+        a 400, since a nameless project cannot be told apart in a list. Fields:
+        `name`, `context_md`. A body that sends neither is a 400.
       tags: [projects]
       responses:
         '200': { description: updated }
@@ -238,6 +244,14 @@ paths:
     patch:
       operationId: updateTask
       summary: Edit an unclaimed task
+      description: |
+        PATCH semantics (B4): only the fields you send are written back; an
+        omitted field keeps its stored value; an empty string (and `0` for
+        `priority`) clears it; `title` is required when it is supplied — a
+        blank title is a 400, since a card without a title cannot be reviewed
+        or found in a board column. Fields: `title`, `description_md`,
+        `context_md`, `priority`. A body that sends none of them is a 400; a
+        task that has already started is a 409.
       tags: [tasks]
       responses:
         '200': { description: updated }
