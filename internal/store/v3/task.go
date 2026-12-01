@@ -25,6 +25,17 @@ const taskColumns = `t.id, t.task_id, t.project_id, t.parent_task_id, t.kind, t.
 const taskFrom = ` FROM tasks t JOIN projects p ON p.id = t.project_id
 	LEFT JOIN project_stages ps ON ps.id = t.project_stage_id`
 
+// taskStateBatch bounds one IN list. SQLite caps the number of bound variables
+// per statement; the card poller never asks for more than one card window, so
+// this is a guard against a caller that passes everything, not a hot path.
+const taskStateBatch = 500
+
+// taskStateRow is the two-column projection TaskReviewStates scans.
+type taskStateRow struct {
+	TaskID string          `db:"task_id"`
+	Status enum.TaskStatus `db:"status"`
+}
+
 // CreateTask inserts a task and its dependencies. The initial status is
 // computed once: no unmet dependency means ready, otherwise pending.
 func CreateTask(ctx context.Context, s *storedb.Store, in CreateTaskInput) (Task, error) {
@@ -224,6 +235,45 @@ func ListTasks(ctx context.Context, q storedb.Querier, filter TaskFilter) ([]Tas
 	return storedb.All[Task](ctx, q,
 		`SELECT `+taskColumns+taskFrom+` WHERE `+strings.Join(where, " AND ")+
 			` ORDER BY t.priority DESC, t.id ASC LIMIT ?`, args...)
+}
+
+// TaskReviewStates reads the business id → status map of the given tasks. It is
+// the read behind the card poller's close decision: only a task that really left
+// review may be turned into a terminal card, so the caller must never infer a
+// status from an id it did not get back.
+//
+// Ids that do not exist are simply absent from the map — "absent" is not "left
+// review". An empty input is answered without touching the database.
+func TaskReviewStates(ctx context.Context, q storedb.Querier, taskIDs []string) (map[string]enum.TaskStatus, error) {
+	out := make(map[string]enum.TaskStatus, len(taskIDs))
+	ids := make([]string, 0, len(taskIDs))
+	for _, id := range taskIDs {
+		if id != "" {
+			ids = append(ids, id)
+		}
+	}
+	if len(ids) == 0 {
+		return out, nil
+	}
+
+	for start := 0; start < len(ids); start += taskStateBatch {
+		end := min(start+taskStateBatch, len(ids))
+		batch := ids[start:end]
+		args := make([]any, len(batch))
+		for i, id := range batch {
+			args[i] = id
+		}
+		rows, err := storedb.All[taskStateRow](ctx, q,
+			`SELECT task_id, status FROM tasks WHERE task_id IN (`+
+				strings.TrimSuffix(strings.Repeat("?,", len(batch)), ",")+`)`, args...)
+		if err != nil {
+			return nil, fmt.Errorf("v3: task review states: %w", err)
+		}
+		for _, row := range rows {
+			out[row.TaskID] = row.Status
+		}
+	}
+	return out, nil
 }
 
 // ClaimTask leases the next ready task of one kind. The read, the lease and

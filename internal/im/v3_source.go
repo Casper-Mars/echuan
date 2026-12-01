@@ -51,6 +51,22 @@ func (s *V3TaskSource) PendingReviews(ctx context.Context, limit int) ([]V3Revie
 	return out, nil
 }
 
+// ReviewStates reports the current status of the given tasks. The poller asks it
+// before closing a card: only a task that really left review may be turned into
+// its terminal form. An unreadable store fails the whole call on purpose — the
+// poller then keeps every card open instead of guessing.
+func (s *V3TaskSource) ReviewStates(ctx context.Context, taskIDs []string) (map[string]string, error) {
+	states, err := s.tasks.TaskReviewStates(ctx, taskIDs)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string]string, len(states))
+	for id, status := range states {
+		out[id] = status.String()
+	}
+	return out, nil
+}
+
 // TaskAttachments returns every attachment of one task, in Web attachment
 // order (input rows first, then by the order they were attached).
 func (s *V3TaskSource) TaskAttachments(ctx context.Context, taskID string) ([]MaterialRef, error) {

@@ -646,6 +646,63 @@ func TestFailTaskReleasesWorker(t *testing.T) {
 	assertWorkerReleased(t, st, "w_fail")
 }
 
+// TaskReviewStates is the read behind the card poller's close decision, so the
+// two properties that matter are: it reports the real status, and an id it
+// cannot resolve stays absent instead of defaulting to anything.
+func TestTaskReviewStates(t *testing.T) {
+	st := testStore(t)
+	ctx := context.Background()
+	seedProduct(t, st, "APP")
+	project, err := CreateProject(ctx, st, CreateProjectInput{ProductID: "APP", Name: "状态源", Now: testNow})
+	if err != nil {
+		t.Fatalf("CreateProject: %v", err)
+	}
+	for _, task := range []struct {
+		id   string
+		kind enum.TaskKind
+	}{
+		{"t_wait", enum.Requirement},
+		{"t_done", enum.Design},
+	} {
+		if _, err := CreateTask(ctx, st, CreateTaskInput{
+			ProjectID: project.ProjectID, TaskID: task.id, Kind: task.kind,
+			Title: task.id, Now: testNow,
+		}); err != nil {
+			t.Fatalf("CreateTask %s: %v", task.id, err)
+		}
+	}
+	claimAndReport(t, st, "t_wait", enum.Requirement)
+	claimReportApprove(t, st, "t_done", enum.Design)
+
+	states, err := TaskReviewStates(ctx, st.Read(), []string{"t_wait", "t_done", "t_ghost", "", "t_wait"})
+	if err != nil {
+		t.Fatalf("TaskReviewStates: %v", err)
+	}
+	want := map[string]enum.TaskStatus{"t_wait": enum.InReview, "t_done": enum.Done}
+	if len(states) != len(want) {
+		t.Fatalf("states = %v, want %v", states, want)
+	}
+	for id, status := range want {
+		if got, ok := states[id]; !ok || got != status {
+			t.Errorf("states[%s] = %s (present %t), want %s", id, got, ok, status)
+		}
+	}
+	if _, ok := states["t_ghost"]; ok {
+		t.Errorf("unknown task reported a state: %v", states)
+	}
+
+	// An empty ask must not reach the database at all.
+	for _, input := range [][]string{nil, {""}} {
+		empty, err := TaskReviewStates(ctx, st.Read(), input)
+		if err != nil {
+			t.Fatalf("TaskReviewStates(%v): %v", input, err)
+		}
+		if len(empty) != 0 {
+			t.Errorf("TaskReviewStates(%v) = %v, want empty", input, empty)
+		}
+	}
+}
+
 // AC-B2 case 3 (store contract anchor): the page internal/im turns into a card
 // window is ordered (priority DESC, id ASC) and cut at the limit. The IM test
 // fake copies that rule; this test pins the copy to the real query, so a drift
