@@ -202,6 +202,14 @@ func (s *Service) ListTasks(ctx context.Context, filter storev3.TaskFilter) ([]s
 	return tasks, Translate(err)
 }
 
+// TaskReviewStates reports the current status of the given tasks. The IM card
+// poller asks it before closing a card, so the answer has to come from the task
+// table, not from any cached projection.
+func (s *Service) TaskReviewStates(ctx context.Context, taskIDs []string) (map[string]enum.TaskStatus, error) {
+	states, err := storev3.TaskReviewStates(ctx, s.st.Read(), taskIDs)
+	return states, Translate(err)
+}
+
 // UpdateTaskRequest edits an unclaimed task.
 type UpdateTaskRequest struct {
 	TaskID        string

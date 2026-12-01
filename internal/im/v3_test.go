@@ -4,7 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
+	"slices"
+	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -13,17 +16,54 @@ import (
 )
 
 // fakeV3Source is the full §7.2 source: pending rows, the attachment
-// projection and the task meta fallback.
+// projection, the task meta fallback and the review-state projection.
 type fakeV3Source struct {
 	items       []V3Review
 	attachments map[string][]MaterialRef
 	attachErr   error
 	metas       map[string]TaskMeta
 	metaErr     error
+	// priorities carries the ordering key of the page window. V3Review has no
+	// priority field on purpose (the projection has none either), so the fake
+	// keeps it beside the rows.
+	priorities map[string]int
+	// states is the review-state projection; statesErr models an unreadable one.
+	states    map[string]string
+	statesErr error
 }
 
-func (f *fakeV3Source) PendingReviews(context.Context, int) ([]V3Review, error) {
-	return f.items, nil
+// PendingReviews slices the page the way the real query does: the store orders
+// in_review tasks by (priority DESC, id ASC) and cuts at the limit
+// (internal/store/v3 ListTasks). Ignoring the limit here would hand the poller
+// every pending task and turn the wrong-close test green for the wrong reason.
+func (f *fakeV3Source) PendingReviews(_ context.Context, limit int) ([]V3Review, error) {
+	out := append([]V3Review(nil), f.items...)
+	sort.SliceStable(out, func(i, j int) bool {
+		left, right := f.priorities[out[i].TaskID], f.priorities[out[j].TaskID]
+		if left != right {
+			return left > right
+		}
+		return out[i].TaskID < out[j].TaskID
+	})
+	if limit > 0 && len(out) > limit {
+		out = out[:limit]
+	}
+	return out, nil
+}
+
+// ReviewStates answers only for the ids it knows: a task absent from the map is
+// exactly the "state unknown" case the poller has to treat as "keep the card".
+func (f *fakeV3Source) ReviewStates(_ context.Context, taskIDs []string) (map[string]string, error) {
+	if f.statesErr != nil {
+		return nil, f.statesErr
+	}
+	out := make(map[string]string, len(taskIDs))
+	for _, id := range taskIDs {
+		if status, ok := f.states[id]; ok {
+			out[id] = status
+		}
+	}
+	return out, nil
 }
 
 func (f *fakeV3Source) TaskAttachments(_ context.Context, taskID string) ([]MaterialRef, error) {
@@ -38,6 +78,16 @@ func (f *fakeV3Source) TaskMeta(_ context.Context, taskID string) (TaskMeta, err
 		return TaskMeta{}, f.metaErr
 	}
 	return f.metas[taskID], nil
+}
+
+// bareV3Source knows nothing but the page window: it is what a partial wiring
+// looks like once the poller asks for review states (the type assert fails).
+type bareV3Source struct {
+	items []V3Review
+}
+
+func (f *bareV3Source) PendingReviews(_ context.Context, _ int) ([]V3Review, error) {
+	return f.items, nil
 }
 
 // legacyV3Source is a source from before §7.2: it can only name the latest
@@ -58,6 +108,9 @@ func (f *legacyV3Source) LatestOutputMaterialID(_ context.Context, taskID string
 type fakeCardStore struct {
 	rows   map[string]CardRecord
 	closed map[string]bool
+	// closeCalls is the ordered close log: the wrong-close case has to be
+	// asserted on the call, not on the card text it leaves behind.
+	closeCalls []string
 }
 
 func newFakeCardStore() *fakeCardStore {
@@ -80,6 +133,7 @@ func (f *fakeCardStore) Put(_ context.Context, rec CardRecord) error {
 
 func (f *fakeCardStore) Close(_ context.Context, _, id string, _ time.Time) error {
 	f.closed[id] = true
+	f.closeCalls = append(f.closeCalls, id)
 	return nil
 }
 
@@ -222,6 +276,7 @@ func TestV3PollerRendersOneLinePerAttachment(t *testing.T) {
 	source := &fakeV3Source{
 		items:       []V3Review{review("补齐库存接口")},
 		attachments: map[string][]MaterialRef{"t_01M84QA8E3S4ZT47MD3P76RSF4": threeAttachments()},
+		states:      map[string]string{"t_01M84QA8E3S4ZT47MD3P76RSF4": "in_review"},
 	}
 	messenger := &fakeV3Messenger{}
 	poller := newV3Poller(t, source, newFakeCardStore(), messenger, nil)
@@ -268,6 +323,7 @@ func TestV3PollerHeaderShowsTaskTitleOnly(t *testing.T) {
 	source := &fakeV3Source{
 		items:       []V3Review{review("补齐库存接口")},
 		attachments: map[string][]MaterialRef{"t_01M84QA8E3S4ZT47MD3P76RSF4": threeAttachments()},
+		states:      map[string]string{"t_01M84QA8E3S4ZT47MD3P76RSF4": "in_review"},
 	}
 	messenger := &fakeV3Messenger{}
 	poller := newV3Poller(t, source, newFakeCardStore(), messenger, nil)
@@ -311,6 +367,7 @@ func TestV3PollerPartialImportFailureDegradesOneRow(t *testing.T) {
 	source := &fakeV3Source{
 		items:       []V3Review{review("补齐库存接口")},
 		attachments: map[string][]MaterialRef{"t_01M84QA8E3S4ZT47MD3P76RSF4": threeAttachments()},
+		states:      map[string]string{"t_01M84QA8E3S4ZT47MD3P76RSF4": "in_review"},
 	}
 	messenger := &fakeV3Messenger{}
 	poller := newV3Poller(t, source, newFakeCardStore(), messenger, nil)
@@ -355,6 +412,7 @@ func TestV3PollerAttemptCapStopsAfterTwoTicks(t *testing.T) {
 	source := &fakeV3Source{
 		items:       []V3Review{review("补齐库存接口")},
 		attachments: map[string][]MaterialRef{"t_01M84QA8E3S4ZT47MD3P76RSF4": threeAttachments()},
+		states:      map[string]string{"t_01M84QA8E3S4ZT47MD3P76RSF4": "in_review"},
 	}
 	messenger := &fakeV3Messenger{}
 	poller := newV3Poller(t, source, newFakeCardStore(), messenger, logger)
@@ -390,6 +448,7 @@ func TestV3PollerFillPatchesSameMessageID(t *testing.T) {
 	source := &fakeV3Source{
 		items:       []V3Review{review("补齐库存接口")},
 		attachments: map[string][]MaterialRef{"t_01M84QA8E3S4ZT47MD3P76RSF4": threeAttachments()},
+		states:      map[string]string{"t_01M84QA8E3S4ZT47MD3P76RSF4": "in_review"},
 	}
 	messenger := &fakeV3Messenger{}
 	poller := newV3Poller(t, source, newFakeCardStore(), messenger, nil)
@@ -425,6 +484,7 @@ func TestV3PollerStableSetDoesNotRepatch(t *testing.T) {
 	source := &fakeV3Source{
 		items:       []V3Review{review("补齐库存接口")},
 		attachments: map[string][]MaterialRef{"t_01M84QA8E3S4ZT47MD3P76RSF4": threeAttachments()},
+		states:      map[string]string{"t_01M84QA8E3S4ZT47MD3P76RSF4": "in_review"},
 	}
 	messenger := &fakeV3Messenger{}
 	cards := newFakeCardStore()
@@ -509,6 +569,7 @@ func TestV3PollerClosedCardUsesTaskTitle(t *testing.T) {
 	source := &fakeV3Source{
 		items:       []V3Review{review("补齐库存接口")},
 		attachments: map[string][]MaterialRef{"t_01M84QA8E3S4ZT47MD3P76RSF4": threeAttachments()},
+		states:      map[string]string{"t_01M84QA8E3S4ZT47MD3P76RSF4": "in_review"},
 	}
 	messenger := &fakeV3Messenger{}
 	cards := newFakeCardStore()
@@ -523,6 +584,7 @@ func TestV3PollerClosedCardUsesTaskTitle(t *testing.T) {
 	poller.fillWG.Wait()
 
 	source.items = nil
+	source.states["t_01M84QA8E3S4ZT47MD3P76RSF4"] = "done"
 	poller.tick(context.Background())
 	poller.fillWG.Wait()
 
@@ -559,7 +621,10 @@ func TestV3PollerClosedCardUsesTaskTitle(t *testing.T) {
 // the card type and the miss is logged — never the raw task id.
 func TestV3PollerCloseWithoutMetaFallsBackToCardType(t *testing.T) {
 	buf, logger := logBuffer()
-	source := &fakeV3Source{metaErr: errors.New("task not found")}
+	source := &fakeV3Source{
+		metaErr: errors.New("task not found"),
+		states:  map[string]string{"t_01M84QA8E3S4ZT47MD3P76RSF4": "done"},
+	}
 	cards := newFakeCardStore()
 	cards.rows["t_01M84QA8E3S4ZT47MD3P76RSF4"] = CardRecord{
 		SubjectKind: card.KindWorkItem, SubjectID: "t_01M84QA8E3S4ZT47MD3P76RSF4",
@@ -639,6 +704,7 @@ func TestV3PollerDocsDisabledDegradesAllRows(t *testing.T) {
 	source := &fakeV3Source{
 		items:       []V3Review{review("补齐库存接口")},
 		attachments: map[string][]MaterialRef{"t_01M84QA8E3S4ZT47MD3P76RSF4": threeAttachments()},
+		states:      map[string]string{"t_01M84QA8E3S4ZT47MD3P76RSF4": "in_review"},
 	}
 	messenger := &fakeV3Messenger{}
 	poller := newV3Poller(t, source, newFakeCardStore(), messenger, logger)
@@ -672,6 +738,7 @@ func TestV3PollerLateFillDoesNotReopenClosedCard(t *testing.T) {
 	source := &fakeV3Source{
 		items:       []V3Review{review("补齐库存接口")},
 		attachments: map[string][]MaterialRef{"t_01M84QA8E3S4ZT47MD3P76RSF4": threeAttachments()},
+		states:      map[string]string{"t_01M84QA8E3S4ZT47MD3P76RSF4": "in_review"},
 	}
 	messenger := &fakeV3Messenger{}
 	cards := newFakeCardStore()
@@ -692,6 +759,7 @@ func TestV3PollerLateFillDoesNotReopenClosedCard(t *testing.T) {
 	<-entered
 
 	source.items = nil
+	source.states["t_01M84QA8E3S4ZT47MD3P76RSF4"] = "done"
 	poller.tick(context.Background())
 	if len(messenger.patchBodies) != 1 {
 		t.Fatalf("closed patch bodies = %d, want 1", len(messenger.patchBodies))
@@ -762,4 +830,225 @@ func TestV3PollerLegacyMaterialSourceRendersOneRow(t *testing.T) {
 	if strings.Count(cardBodyText(t, decodeCard(t, messenger.sent[0])), "](") != 1 {
 		t.Errorf("legacy source rows wrong: %s", messenger.sent[0])
 	}
+}
+
+// ── B2 · 卡片存活判定以任务真实状态为准 ────────────────────────────────
+
+// b2TaskID is the fixture id of the n-th task on the pending page. Zero padded,
+// so the id order (id ASC) is also the creation order, like the real t_<ULID>.
+func b2TaskID(n int) string { return fmt.Sprintf("t_%02d", n) }
+
+// b2Review builds one in_review row of the pending page.
+func b2Review(id string) V3Review {
+	row := review("任务 " + id)
+	row.TaskID = id
+	return row
+}
+
+// b2Window fills the page window with n in_review tasks of one priority: the
+// page and the window are the same set to begin with.
+func b2Window(n, priority int) *fakeV3Source {
+	source := &fakeV3Source{priorities: map[string]int{}, states: map[string]string{}}
+	for i := 0; i < n; i++ {
+		id := b2TaskID(i)
+		source.items = append(source.items, b2Review(id))
+		source.priorities[id] = priority
+		source.states[id] = "in_review"
+	}
+	return source
+}
+
+// b2Queue pushes n more reviews with a higher priority into the page. The sort
+// key is priority DESC on a numeric column, so a bigger number takes the head
+// and squeezes the tail out.
+func b2Queue(source *fakeV3Source, from, n, priority int) {
+	for i := from; i < from+n; i++ {
+		id := b2TaskID(i)
+		source.items = append(source.items, b2Review(id))
+		source.priorities[id] = priority
+		source.states[id] = "in_review"
+	}
+}
+
+// b2Deliver runs the phase-one tick: every task of the window gets its card and
+// nothing is closed. This is the precondition of the wrong-close case — a task
+// that never received a card cannot be wrongly closed.
+func b2Deliver(t *testing.T, poller *V3Poller, messenger *fakeV3Messenger, cards *fakeCardStore, want int) {
+	t.Helper()
+	poller.tick(context.Background())
+	poller.fillWG.Wait()
+	if len(messenger.sent) != want {
+		t.Fatalf("phase 1 sent %d cards, want %d", len(messenger.sent), want)
+	}
+	if len(cards.closeCalls) != 0 {
+		t.Fatalf("phase 1 closed %v, want no close", cards.closeCalls)
+	}
+}
+
+// AC-B2-1: a card whose task was pushed out of this tick's page window, but is
+// still waiting for a human, must not be closed. Two phases are required: the
+// cards have to exist before the tail can be squeezed out, and a single-phase
+// fixture is green on the defect.
+func TestV3PollerKeepsCardWhenTaskPushedOutOfWindow(t *testing.T) {
+	ctx := context.Background()
+	source := b2Window(10, 2)
+	messenger := &fakeV3Messenger{}
+	cards := newFakeCardStore()
+	poller := newV3Poller(t, source, cards, messenger, nil)
+
+	b2Deliver(t, poller, messenger, cards, 10)
+
+	// Five higher-priority reviews take the head of the window: t_05..t_09 leave
+	// it while their tasks are still in_review.
+	b2Queue(source, 10, 5, 9)
+	poller.tick(ctx)
+	poller.fillWG.Wait()
+
+	window, err := source.PendingReviews(ctx, 10)
+	if err != nil {
+		t.Fatalf("pending reviews: %v", err)
+	}
+	if len(window) != 10 {
+		t.Fatalf("page window holds %d rows, want 10 — the fixture no longer models the limit", len(window))
+	}
+	inside := map[string]bool{}
+	for _, row := range window {
+		inside[row.TaskID] = true
+	}
+	for i := 5; i < 10; i++ {
+		id := b2TaskID(i)
+		if inside[id] {
+			t.Fatalf("fixture broken: %s is still inside the page window", id)
+		}
+		if got := source.states[id]; got != "in_review" {
+			t.Fatalf("fixture broken: %s status = %q, want in_review", id, got)
+		}
+		if slices.Contains(cards.closeCalls, id) {
+			t.Errorf("card %s was closed while its task is still in_review", id)
+		}
+	}
+	if got := len(messenger.sent); got != 15 {
+		t.Errorf("sent %d cards, want 15: the five newcomers are new tasks", got)
+	}
+}
+
+// AC-B2-2: the close call follows the task status, and every "I cannot tell"
+// answer keeps the card — a stale live card is recoverable, a wrongly closed
+// card is not. Each failure mode leaves one im card close skipped line.
+func TestV3PollerClosesCardOnlyAfterTaskLeavesReview(t *testing.T) {
+	t.Run("still in review outside the window", func(t *testing.T) {
+		ctx := context.Background()
+		source := b2Window(10, 2)
+		messenger := &fakeV3Messenger{}
+		cards := newFakeCardStore()
+		poller := newV3Poller(t, source, cards, messenger, nil)
+		b2Deliver(t, poller, messenger, cards, 10)
+
+		b2Queue(source, 10, 5, 9)
+		poller.tick(ctx)
+
+		if len(cards.closeCalls) != 0 {
+			t.Errorf("closed %v while every task is still in_review", cards.closeCalls)
+		}
+	})
+
+	t.Run("leaving review closes the card", func(t *testing.T) {
+		ctx := context.Background()
+		source := b2Window(10, 2)
+		messenger := &fakeV3Messenger{}
+		cards := newFakeCardStore()
+		poller := newV3Poller(t, source, cards, messenger, nil)
+		b2Deliver(t, poller, messenger, cards, 10)
+
+		// t_09 leaves review: it is gone from the pending page and its status is
+		// done. The card has to reach its terminal form — "never close" would be
+		// the opposite defect.
+		source.items = source.items[:9]
+		source.states[b2TaskID(9)] = "done"
+		poller.tick(ctx)
+		poller.fillWG.Wait()
+
+		if want := []string{b2TaskID(9)}; !slices.Equal(cards.closeCalls, want) {
+			t.Fatalf("close calls = %v, want exactly %v", cards.closeCalls, want)
+		}
+		if !cards.closed[b2TaskID(9)] {
+			t.Errorf("card %s not closed after the task left review", b2TaskID(9))
+		}
+	})
+
+	t.Run("unreadable state keeps every card", func(t *testing.T) {
+		ctx := context.Background()
+		buf, logger := logBuffer()
+		source := b2Window(10, 2)
+		messenger := &fakeV3Messenger{}
+		cards := newFakeCardStore()
+		poller := newV3Poller(t, source, cards, messenger, logger)
+		b2Deliver(t, poller, messenger, cards, 10)
+
+		b2Queue(source, 10, 5, 9)
+		source.statesErr = errors.New("db is locked")
+		poller.tick(ctx)
+		poller.fillWG.Wait()
+
+		if len(cards.closeCalls) != 0 {
+			t.Errorf("closed %v after a failed state query", cards.closeCalls)
+		}
+		logged := buf.String()
+		for _, want := range []string{"im card close skipped", "reason=state_query_failed", "db is locked"} {
+			if !strings.Contains(logged, want) {
+				t.Errorf("missing %q in:\n%s", want, logged)
+			}
+		}
+	})
+
+	t.Run("unknown state keeps the card", func(t *testing.T) {
+		ctx := context.Background()
+		buf, logger := logBuffer()
+		source := b2Window(10, 2)
+		messenger := &fakeV3Messenger{}
+		cards := newFakeCardStore()
+		poller := newV3Poller(t, source, cards, messenger, logger)
+		b2Deliver(t, poller, messenger, cards, 10)
+
+		b2Queue(source, 10, 5, 9)
+		// The projection cannot name t_07: no row, no status, no close.
+		delete(source.states, b2TaskID(7))
+		poller.tick(ctx)
+		poller.fillWG.Wait()
+
+		if slices.Contains(cards.closeCalls, b2TaskID(7)) {
+			t.Errorf("card %s closed without a known task status", b2TaskID(7))
+		}
+		logged := buf.String()
+		for _, want := range []string{"im card close skipped", "reason=state_unknown", "task=" + b2TaskID(7)} {
+			if !strings.Contains(logged, want) {
+				t.Errorf("missing %q in:\n%s", want, logged)
+			}
+		}
+	})
+
+	t.Run("missing state source keeps the card", func(t *testing.T) {
+		const id = "t_01M84QA8E3S4ZT47MD3P76RSF4"
+		buf, logger := logBuffer()
+		cards := newFakeCardStore()
+		cards.rows[id] = CardRecord{
+			SubjectKind: card.KindWorkItem, SubjectID: id, ChatID: "oc_1",
+			MessageID: "om_7", Fingerprint: "fp", SentAt: time.Now(),
+		}
+		messenger := &fakeV3Messenger{}
+		poller := newV3Poller(t, &bareV3Source{}, cards, messenger, logger)
+
+		poller.tick(context.Background())
+		poller.fillWG.Wait()
+
+		if len(cards.closeCalls) != 0 {
+			t.Errorf("closed %v although the source cannot report task states", cards.closeCalls)
+		}
+		logged := buf.String()
+		for _, want := range []string{"im card close skipped", "reason=state_source_missing"} {
+			if !strings.Contains(logged, want) {
+				t.Errorf("missing %q in:\n%s", want, logged)
+			}
+		}
+	})
 }

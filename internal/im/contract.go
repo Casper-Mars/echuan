@@ -87,6 +87,17 @@ type TaskMetaSource interface {
 	TaskMeta(ctx context.Context, taskID string) (TaskMeta, error)
 }
 
+// ReviewStateSource reports the current status of a set of tasks. The poller
+// asks it before turning a card into its terminal form: the decision follows the
+// task's real status, never its position in this tick's page window.
+//
+// It is a narrow optional interface on purpose (type-asserted like
+// TaskAttachmentSource / TaskMetaSource): a source that cannot answer keeps every
+// card open instead of forcing every fake to implement it.
+type ReviewStateSource interface {
+	ReviewStates(ctx context.Context, taskIDs []string) (map[string]string, error)
+}
+
 // TaskMaterialSource resolves the artifact a task's acceptance card links to:
 // the latest output material of that task.
 //

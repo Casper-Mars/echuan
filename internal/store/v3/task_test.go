@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 	"testing"
 
@@ -643,4 +644,142 @@ func TestFailTaskReleasesWorker(t *testing.T) {
 		t.Errorf("task status = %s, want failed", task.Status)
 	}
 	assertWorkerReleased(t, st, "w_fail")
+}
+
+// TaskReviewStates is the read behind the card poller's close decision, so the
+// two properties that matter are: it reports the real status, and an id it
+// cannot resolve stays absent instead of defaulting to anything.
+func TestTaskReviewStates(t *testing.T) {
+	st := testStore(t)
+	ctx := context.Background()
+	seedProduct(t, st, "APP")
+	project, err := CreateProject(ctx, st, CreateProjectInput{ProductID: "APP", Name: "状态源", Now: testNow})
+	if err != nil {
+		t.Fatalf("CreateProject: %v", err)
+	}
+	for _, task := range []struct {
+		id   string
+		kind enum.TaskKind
+	}{
+		{"t_wait", enum.Requirement},
+		{"t_done", enum.Design},
+	} {
+		if _, err := CreateTask(ctx, st, CreateTaskInput{
+			ProjectID: project.ProjectID, TaskID: task.id, Kind: task.kind,
+			Title: task.id, Now: testNow,
+		}); err != nil {
+			t.Fatalf("CreateTask %s: %v", task.id, err)
+		}
+	}
+	claimAndReport(t, st, "t_wait", enum.Requirement)
+	claimReportApprove(t, st, "t_done", enum.Design)
+
+	states, err := TaskReviewStates(ctx, st.Read(), []string{"t_wait", "t_done", "t_ghost", "", "t_wait"})
+	if err != nil {
+		t.Fatalf("TaskReviewStates: %v", err)
+	}
+	want := map[string]enum.TaskStatus{"t_wait": enum.InReview, "t_done": enum.Done}
+	if len(states) != len(want) {
+		t.Fatalf("states = %v, want %v", states, want)
+	}
+	for id, status := range want {
+		if got, ok := states[id]; !ok || got != status {
+			t.Errorf("states[%s] = %s (present %t), want %s", id, got, ok, status)
+		}
+	}
+	if _, ok := states["t_ghost"]; ok {
+		t.Errorf("unknown task reported a state: %v", states)
+	}
+
+	// An empty ask must not reach the database at all.
+	for _, input := range [][]string{nil, {""}} {
+		empty, err := TaskReviewStates(ctx, st.Read(), input)
+		if err != nil {
+			t.Fatalf("TaskReviewStates(%v): %v", input, err)
+		}
+		if len(empty) != 0 {
+			t.Errorf("TaskReviewStates(%v) = %v, want empty", input, empty)
+		}
+	}
+}
+
+// AC-B2 case 3 (store contract anchor): the page internal/im turns into a card
+// window is ordered (priority DESC, id ASC) and cut at the limit. The IM test
+// fake copies that rule; this test pins the copy to the real query, so a drift
+// on either side fails here instead of turning the wrong-close case green.
+func TestListTasksPendingReviewWindowOrder(t *testing.T) {
+	st := testStore(t)
+	ctx := context.Background()
+	seedProduct(t, st, "APP")
+	project, err := CreateProject(ctx, st, CreateProjectInput{ProductID: "APP", Name: "待审窗口", Now: testNow})
+	if err != nil {
+		t.Fatalf("CreateProject: %v", err)
+	}
+
+	// 15 cards waiting for review: t_00..t_09 at priority 2 and t_10..t_14 at
+	// priority 9 (a bigger number wins under DESC). The ids are zero padded, so
+	// the id order is also the creation order, like the real t_<ULID>.
+	const total = 15
+	for i := 0; i < total; i++ {
+		priority := 2
+		if i >= 10 {
+			priority = 9
+		}
+		if _, err := CreateTask(ctx, st, CreateTaskInput{
+			ProjectID: project.ProjectID, TaskID: fmt.Sprintf("t_%02d", i),
+			Kind: enum.Requirement, Title: fmt.Sprintf("待审 %02d", i),
+			Priority: priority, Now: testNow,
+		}); err != nil {
+			t.Fatalf("CreateTask %d: %v", i, err)
+		}
+	}
+
+	// Move every card to in_review through the real lifecycle: claim takes the
+	// head of the ready queue, report releases the lease and waits for a human.
+	for i := 0; i < total; i++ {
+		worker := fmt.Sprintf("w_%02d", i)
+		seedWorkerKinds(t, st, worker, testNow, enum.Requirement)
+		task, err := ClaimTask(ctx, st, ClaimInput{
+			Kind: enum.Requirement, WorkerID: worker, LeaseID: "l_" + worker,
+			Now: testNow, LeaseUntil: testUntil,
+		})
+		if err != nil {
+			t.Fatalf("claim %d: %v", i, err)
+		}
+		if err := ReportTask(ctx, st, task.TaskID, "l_"+worker, testNow); err != nil {
+			t.Fatalf("report %s: %v", task.TaskID, err)
+		}
+	}
+
+	status := enum.InReview
+	all, err := ListTasks(ctx, st.Read(), TaskFilter{Status: &status, Limit: 100})
+	if err != nil {
+		t.Fatalf("ListTasks all: %v", err)
+	}
+	wantAll := []string{
+		"t_10", "t_11", "t_12", "t_13", "t_14",
+		"t_00", "t_01", "t_02", "t_03", "t_04", "t_05", "t_06", "t_07", "t_08", "t_09",
+	}
+	if got := taskIDsOf(all); !slices.Equal(got, wantAll) {
+		t.Fatalf("pending review order = %v, want %v", got, wantAll)
+	}
+
+	// The window is the head of that order: forty percent high priority, then
+	// the oldest low-priority cards. The tail is what the poller never sees.
+	window, err := ListTasks(ctx, st.Read(), TaskFilter{Status: &status, Limit: 10})
+	if err != nil {
+		t.Fatalf("ListTasks window: %v", err)
+	}
+	if got, want := taskIDsOf(window), wantAll[:10]; !slices.Equal(got, want) {
+		t.Fatalf("pending review window = %v, want %v", got, want)
+	}
+}
+
+// taskIDsOf lists the business ids in the order the query returned them.
+func taskIDsOf(tasks []Task) []string {
+	out := make([]string, 0, len(tasks))
+	for _, task := range tasks {
+		out = append(out, task.TaskID)
+	}
+	return out
 }

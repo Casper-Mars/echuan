@@ -6,12 +6,14 @@ import (
 	"encoding/hex"
 	"fmt"
 	"log/slog"
+	"sort"
 	"strings"
 	"sync"
 	"time"
 	"unicode/utf8"
 
 	"github.com/Casper-Mars/echuan/internal/currentver"
+	"github.com/Casper-Mars/echuan/internal/domain/enum"
 	"github.com/Casper-Mars/echuan/internal/im/card"
 )
 
@@ -155,9 +157,7 @@ func (p *V3Poller) tick(ctx context.Context) {
 		}
 	}
 
-	alive := make(map[string]bool, len(pending))
 	for _, review := range pending {
-		alive[review.TaskID] = true
 		now := p.now()
 
 		refs, err := p.taskAttachments(ctx, review.TaskID)
@@ -226,11 +226,50 @@ func (p *V3Poller) tick(ctx context.Context) {
 		p.fillLater(ctx, review.TaskID, messageID, subject, item, links)
 	}
 
-	for id, record := range open {
-		if alive[id] {
-			continue
+	p.closeDepartedCards(ctx, open)
+}
+
+// closeDepartedCards closes the cards whose task really left review. The decision
+// reads the task status instead of this tick's page window: a task pushed out of
+// the page is still waiting for a human, and closing its card would tell the
+// group "already handled" while the task is not (B2, v0.9.2 defect).
+//
+// Every "cannot tell" answer keeps the card — an unknown id, an unreadable store,
+// or a source that cannot report states at all. A stale live card is recoverable
+// (the next tick asks again and a human can still decide); a wrongly closed card
+// is not. Each refusal logs an "im card close skipped" line with its reason.
+func (p *V3Poller) closeDepartedCards(ctx context.Context, open map[string]CardRecord) {
+	if len(open) == 0 {
+		return
+	}
+	ids := make([]string, 0, len(open))
+	for id := range open {
+		ids = append(ids, id)
+	}
+	// One deterministic order: the close sequence of a tick must not depend on
+	// Go's map iteration.
+	sort.Strings(ids)
+
+	source, ok := p.source.(ReviewStateSource)
+	if !ok {
+		p.logger.Warn("im card close skipped", "reason", "state_source_missing", "cards", len(ids))
+		return
+	}
+	states, err := source.ReviewStates(ctx, ids)
+	if err != nil {
+		p.logger.Warn("im card close skipped", "reason", "state_query_failed", "cards", len(ids), "error", err)
+		return
+	}
+	for _, id := range ids {
+		status, known := states[id]
+		switch {
+		case !known:
+			p.logger.Warn("im card close skipped", "task", id, "reason", "state_unknown")
+		case status == enum.InReview.String():
+			// Still waiting for a human: the card stays live.
+		default:
+			p.closeCard(ctx, id, open[id])
 		}
-		p.closeCard(ctx, id, record)
 	}
 }
 
