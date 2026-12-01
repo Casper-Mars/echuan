@@ -381,6 +381,7 @@ export function BoardPage() {
           它是「这个项目走到第几段」的唯一入口，条上不做任何决定（推进/回退/结算都在面板里）。 */}
       <StageBar
         stages={stages}
+        stageTotal={stageTotal}
         loading={stagesLoading}
         error={stagesAuto.error}
         onRetry={() => stagesAuto.refresh()}
