@@ -5,6 +5,10 @@
 // 因此同一屏不可能出现「决定区禁用、底栏可点」两个结论。
 // 禁用一律带原因：按钮 title + aria-describedby 都指向下面那条 #decision-reason（role=note）。
 // 只渲染有意义的动作：open = 推进 + 回退 + 结算；done = 只回退；pending = 不给动作按钮（G12 有意偏离，置灰是噪音）。
+//
+// 段位（issue #228 / PRD §4.1）：本组件**不自己判段位**——提示句、主按钮文案、回退是否渲染、
+// done note 的动词全部读 actions 的 isLast / advanceLabel / showRollback（唯一一份派生在
+// lib/stage.ts）。这里不许出现任何本地的 ordinal / stage_total 判断，否则决定区与底栏又会有两个结论。
 import { Button } from './Button'
 import type { Stage } from '../api/types'
 import { stageStatusLabel, stageTime, stageTitle, type StageActions } from '../lib/stage'
@@ -25,9 +29,12 @@ export interface StageDecisionProps {
 export function StageDecision({ stage, actions, onAdvance, onRollback, onGoSettle, onGoTasks, className }: StageDecisionProps) {
   const status = stage.status
   const rolledBack = actions.display === 'rolled-back'
+  // 末段 / 唯一段 open 换提示句（PRD §4.2 逐字）；首段与中间段保持原文案
   const hint =
     status === 'open'
-      ? '这一段做完了吗？往下走，还是回去改？'
+      ? actions.isLast
+        ? '这一段做完了吗？完成后项目里没有进行中的阶段。'
+        : '这一段做完了吗？往下走，还是回去改？'
       : rolledBack
         ? '这一段被上游回退让位。'
         : status === 'done'
@@ -40,7 +47,7 @@ export function StageDecision({ stage, actions, onAdvance, onRollback, onGoSettl
       <p className="ui-stage-decision__note" id="decision-reason" role="note">
         <span className="ui-stage-decision__mark">✓</span>
         <span>
-          {'这一段已完成：' + (stage.decided_by || '未知') + ' 于 ' + stageTime(stage.done_at) + ' 推进。需要改就回退到这一段。'}
+          {'这一段已完成：' + (stage.decided_by || '未知') + ' 于 ' + stageTime(stage.done_at) + ' ' + actions.advanceLabel + '。需要改就回退到这一段。'}
         </span>
       </p>
     )
@@ -97,10 +104,12 @@ export function StageDecision({ stage, actions, onAdvance, onRollback, onGoSettl
             aria-describedby={actions.canAdvance ? undefined : 'decision-reason'}
             onClick={onAdvance}
           >
-            推进
+            {actions.advanceLabel}
           </Button>
         ) : null}
-        {status === 'pending' ? null : (
+        {/* 回退是渲染开关、不是禁用态（PRD AC6）：首段 / 唯一段 open 时 DOM 里没有这颗按钮，
+            pending（含已退回）照旧——两者都由 actions.showRollback 一个字段说了算。 */}
+        {actions.showRollback ? (
           <Button
             variant="default"
             disabled={!actions.canRollback}
@@ -110,7 +119,7 @@ export function StageDecision({ stage, actions, onAdvance, onRollback, onGoSettl
           >
             回退
           </Button>
-        )}
+        ) : null}
         {/* 决定区只有「推进 / 回退」两个决定：结算入口在结算区（空态主按钮 / 标题行「重新结算」），
             未结算时这条原因行里给「去结算」文字（M3，按 dark ref 对齐）。 */}
       </div>

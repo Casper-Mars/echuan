@@ -111,12 +111,16 @@ export function StageDetailSheet({
     [tasks],
   )
 
+  // 段位（首段 / 末段）并进同一条派生（issue #228 §4 改动点 3）：决定区与底栏都只读这一份，
+  // 入参就是面板已有的两个 prop——阶段行列表（取 ordinal）与配置总数 stage_total，成对传。
   const actions = stageActions(shown, {
     openTasks,
     settling: Boolean(shown?.settling_task_id) && !shown?.settled_at,
     dataError: error !== '',
     submitting,
     identity,
+    stages,
+    stageTotal,
   })
 
   const settlingTask = useMemo(
