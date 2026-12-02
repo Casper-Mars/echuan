@@ -32,10 +32,9 @@
 | `mock/<screen>/` | 每屏一个可截图目录（`index.html` 里 `window.__SCREEN__`），文件由脚本从 `mock/src` 复制，md5 全等 |
 | `mock/build-mocks.mjs` | 生成 `mock/<screen>/` |
 | `mock/shoot.sh` | 截图脚本（三视口 × 状态矩阵 × light/dark），产出 `refs/` 并同步 `shots/` |
-| `refs/` | 252 张截图 = 7 屏 × 42 个状态 × 3 视口 × 2 主题（`<screen>__<viewport>__<theme>__<state>.png`）。**验收基准 = `__dark__`**（沿用既有 design 的暗色默认）；`__light__` 为对照，两套都在，`check.mjs` 按亮色命名逐张校验存在性 |
+| `refs/` | 264 张截图 = 7 屏 × 44 个状态 × 3 视口 × 2 主题（`<screen>__<viewport>__<theme>__<state>.png`）。**验收基准 = `__dark__`**（沿用既有 design 的暗色默认）；`__light__` 为对照，两套都在，`check.mjs` 按亮色命名逐张校验存在性。v3（issue #228）新增 `stage-panel` 的 `first-open` / `single-open` 两态（+12 张），并重出 `advance-confirm__*__last` 6 张 |
 | `shots/` | 与 `refs/` 逐字节相同的副本（本卡交付口径要求 `shots/`，命名完全一致） |
-| `handoff.md` | 交接单 v2：design_ref（`408e0f8`）、屏/状态清单（42 态）、文件落点、验收口径、G 清单裁决、缺口与风险 |
-| `handoff.md` | 交接单：design_ref、屏/状态清单、文件落点、验收口径、缺口 |
+| `handoff.md` | 交接单 v3：design_ref、屏/状态清单（44 态）、文件落点、验收口径、G 清单裁决、缺口与风险 |
 
 ## 复现命令
 
@@ -86,6 +85,15 @@ bash mock/shoot.sh both
 - **时间线用 `notes.from`**：一条 `suspended` 直接渲染「因「方案」回退退回待开始」。
 - **「按阶段」收紧为渲染分支**：看板页 `?view=stages`，不新增导航项 / 路由 / 页面组件，默认仍是 7 列。
 - **board.md 旧 refs 处置**：见 `handoff.md` §5 里可直接粘进 `design/screens/board.md` 的说明段落。
+
+## v3 相对 v2 的变化（issue #228：动作集合按段位收敛）
+
+- **段位判定进同一条派生**：`stageActions(stage, {openTasks, settling, segment})` 增加 `segment`（首段 / 中间段 / 末段 / 唯一段，按 `ordinal` + 阶段总数判定，不写死 3 段）、`advanceLabel`（末段 / 唯一段 = “完成”）、`showRollback`（首段 open 与唯一段 open 不渲染回退）。决定区、桌面底栏、移动底栏仍共用这一份。
+- **末段 / 唯一段换词**：决定区提示句、主按钮、底栏主按钮、ok 态原因、完成态 note、时间线条目、弹层标题 / 主按钮 / 身份行 / 轻确认全部按 PRD §4.2 定稿（弹层正文沿用既有那句，不改写成“完成后项目关闭”）。
+- **首段 open 不出回退**：DOM 里没有这颗按钮，不是置灰；键盘遍历也遇不到回退入口。
+- **回退弹层 empty 态 = 防御态**：唯一的真实入口被本期收掉后正常路径不可达，分支与 refs 保留，不作为验收路径（`screens/stage-panel.md` 与 `screens/rollback-dialog.md` 都写了这句）。
+- **三处文档同步**：`screens/advance-confirm.md`（last 态）、`screens/stage-panel.md`（回退口径 + 段位 × 状态动作矩阵）、`flows.md`（F6 末段分支 / F7 入口）。
+- **重出三组图**：`advance-confirm__*__last`、`stage-panel__*__first-open`、`stage-panel__*__single-open`（三断点 × 双主题）。另 `rollback-dialog` 全 24 张重出：它的背景就是阶段面板本身，末段的背景主按钮跟着变「完成」、首段的背景不再有「回退」，`empty` 场景的时间线也修掉了「未结算却显示结算已交付」的矛盾。其余 222 张逐字节未变（全量重跑后 md5 对比；段位逻辑只在 `open` 分支上生效）。
 
 ## 与既有 design 的关系（重要）
 

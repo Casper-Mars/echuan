@@ -4,7 +4,7 @@
 
 - 用途：自述身份的唯一表达（页头 chip / 弹层只读行两种形态）。
 - 为什么不能复用既有组件：`ui/Chip` 是只读的等宽标识、`ui/KindBadge` 表达任务类型、`ui/StatusPill` 表达状态——三者都不能承载「可点开改 + 未设定态 + 与 actor 校验规则绑定」这一个语义；单独一个组件才能把「身份」这件事收敛到一处。
-- 结构：`variant="chip"`（页头）= 圆点 + 「身份」+ 名字 + 可点击；`variant="line"`（弹层）= 圆点 + 「以 **zhang** 身份推进」+ `改`（或「身份未设定：这会让推进不可用」+ `去页头设定`）。
+- 结构：`variant="chip"`（页头）= 圆点 + 「身份」+ 名字 + 可点击；`variant="line"`（弹层）= 圆点 + 「以 **zhang** 身份推进」+ `改`（末段 / 唯一段的确认弹层写「以 **zhang** 身份完成」；或「身份未设定：这会让推进不可用」+ `去页头设定`）。
 - 使用 token：`surface.overlay` `surface.raised` `border.subtle` `border.default` `action.primary-text` `feedback.success`（已设定圆点）`feedback.warning`（未设定）`text.primary` `text.muted` `radius.pill/8` `text.caption`
 - 变体：`set`（默认，绿点）/ `unset`（warning 底 + 黄点）。
 - 状态矩阵：
@@ -165,21 +165,26 @@
 
 ### ui/StageDecision
 
-- 用途：`推进` / `回退` 两个决定的唯一落点 + 禁用原因；**阶段面板底栏与它共用同一组派生**。
-- 派生口径（设计卡返工点 1）：`lib/stage.ts` 导出 `stageActions(stage, { openTasks, settling })` → `{ canAdvance, canRollback, canSettle, reason }`；决定区、桌面底栏、移动端底栏三处**只读这一份结果**。同一屏不允许出现「决定区禁用、底栏可点」。禁用按钮 `title` 与 `aria-describedby` 指向同一条 `#decision-reason`。
-- 结构：提示句（一句）→ 按钮组（`推进` primary + `回退` default）→ 原因行（`role="note"` id=`decision-reason`，1–3 行）。
+- 用途：`推进` / `完成` / `回退` 三个决定的唯一落点 + 禁用原因；**阶段面板底栏与它共用同一组派生**。
+- 派生口径（设计卡返工点 1）：`lib/stage.ts` 导出 `stageActions(stage, { openTasks, settling })` → `{ canAdvance, canRollback, canSettle, showRollback, advanceLabel, reason }`；决定区、桌面底栏、移动端底栏三处**只读这一份结果**。同一屏不允许出现「决定区禁用、底栏可点」。禁用按钮 `title` 与 `aria-describedby` 指向同一条 `#decision-reason`。
+- **段位（issue #228，PRD §4.1）**：`stageActions` 额外读段位（首段 / 中间段 / 末段 / 唯一段，按阶段 `ordinal` + 序列长度判定）→
+  `advanceLabel` = 末段 / 唯一段 `'完成'`，其余 `'推进'`；
+  `showRollback` = `done` 恒真，`open` 时首段与唯一段为假（**不渲染**，不是置灰）。
+- 结构：提示句（一句）→ 按钮组（`advanceLabel` primary + `回退` default〔`showRollback` 为假时不渲染〕+ 结算 ghost 在结算区标题行）→ 原因行（`role="note"` id=`decision-reason`，1–3 行）。
 - 使用 token：`action.primary` `border.default` `feedback.warning` `text.muted` `space.2/3` `radius.8`
 - 状态矩阵：
 
 | 状态 | 表现 | 使用 token |
 |---|---|---|
-| rest | 推进可点（open + `settled_at` + `open_tasks === 0`） | `action.primary` |
+| rest | 主按钮可点（open + `settled_at` + `open_tasks === 0`）；按钮字是 `advanceLabel`（末段 / 唯一段「完成」） | `action.primary` |
 | hover | 主按钮加深 | `action.primary-hover` |
 | focus-visible | 焦点环 | `focus.ring` |
 | disabled | 置灰 + 原因行；`title` 同步原因 | `text.muted` |
 | loading | 提交中：按钮 loading、两个按钮都禁用、原因行显示「正在提交」 | `text.muted` |
 | invalid | 不适用 | — |
-| done-only | 只渲染 `回退` + 「决定人 / 完成时间」只读行 | `text.muted` |
+| done-only | 只渲染 `回退` + note「这一段已完成：zhang 于 … 推进。」（末段 / 唯一段的动词是「完成」） | `text.muted` |
+| first-open（v3） | 首段 open：`推进` + `结算`，**没有 `回退`**（DOM 里没有） | `action.primary` |
+| only-open（v3） | 唯一段 open：只有 `advanceLabel`（= `完成`），没有 `推进`、没有 `回退` | `action.primary` |
 
 - 可访问性：禁用不用 `aria-hidden`；原因行 `role="note"` 挂在按钮的 `aria-describedby` 上（读屏能听到为什么不能点）。
 - 反例：只置灰不给原因（本期明确要「禁用原因」）；底栏自己算一遍启用态（返工点 1 就是这么来的）。
@@ -188,7 +193,7 @@
 
 - 用途：阶段动作流水（`notes[]`）的只读渲染。
 - 结构：`Timeline` 每项一个点（颜色按 action）→ 动作文案 → 主体（`by`）→ 关联任务 chip。
-- 动作 → 文案与配色：`opened` 进入阶段（primary）/ `settle` 派结算（muted）/ `settled` 结算已交付（success）/ `advance` 推进 · 阶段完成（primary）/ `rollback` 被回退到此（warning）/ `suspended` 因「<from>」回退退回待开始（warning，`from` 取自 `notes`）。
+- 动作 → 文案与配色：`opened` 进入阶段（primary）/ `settle` 派结算（muted）/ `settled` 结算已交付（success）/ `advance` 推进 · 阶段完成（primary；**末段 / 唯一段写「完成 · 阶段完成」**，action 名不变）/ `rollback` 被回退到此（warning）/ `suspended` 因「<from>」回退退回待开始（warning，`from` 取自 `notes`）。
 - 使用 token：`action.primary` `feedback.success` `feedback.warning` `border.subtle` `text.muted` `text.small` `space.2/3`
 - 状态矩阵：
 
@@ -288,7 +293,7 @@
 
 - 用途：自述身份的唯一表达（页头 chip / 弹层只读行两种形态）。
 - 为什么不能复用既有组件：`ui/Chip` 是只读的等宽标识、`ui/KindBadge` 表达任务类型、`ui/StatusPill` 表达状态——三者都不能承载「可点开改 + 未设定态 + 与 actor 校验规则绑定」这一个语义；单独一个组件才能把「身份」这件事收敛到一处。
-- 结构：`variant="chip"`（页头）= 圆点 + 「身份」+ 名字 + 可点击；`variant="line"`（弹层）= 圆点 + 「以 **zhang** 身份推进」+ `改`（或「身份未设定：这会让推进不可用」+ `去页头设定`）。
+- 结构：`variant="chip"`（页头）= 圆点 + 「身份」+ 名字 + 可点击；`variant="line"`（弹层）= 圆点 + 「以 **zhang** 身份推进」+ `改`（末段 / 唯一段的确认弹层写「以 **zhang** 身份完成」；或「身份未设定：这会让推进不可用」+ `去页头设定`）。
 - 使用 token：`surface.overlay` `surface.raised` `border.subtle` `border.default` `action.primary-text` `feedback.success`（已设定圆点）`feedback.warning`（未设定）`text.primary` `text.muted` `radius.pill/8` `text.caption`
 - 变体：`set`（默认，绿点）/ `unset`（warning 底 + 黄点）。
 - 状态矩阵：
