@@ -191,6 +191,56 @@ func TestCreateProjectTasksStaticChecks(t *testing.T) {
 			wantField: "tasks[1].task_id",
 			wantText:  []string{"t_dup", "tasks[0]"},
 		},
+		// The §4 depends_on rules of the second card, over the wire: the code and
+		// details.field are the contract, so they are pinned at this layer too.
+		{
+			name: "depends_on names no task",
+			tasks: []map[string]any{
+				{"kind": "requirement", "title": "需求", "task_id": "t_a"},
+				{"kind": "dev", "title": "开发", "task_id": "t_b", "depends_on": []string{"t_ghost"}},
+			},
+			wantCode:  "invalid_argument",
+			wantField: "tasks[1].depends_on",
+			wantText:  []string{"t_ghost", "不存在"},
+		},
+		{
+			name: "depends_on names itself",
+			tasks: []map[string]any{
+				{"kind": "requirement", "title": "需求", "task_id": "t_a", "depends_on": []string{"t_a"}},
+			},
+			wantCode:  "invalid_argument",
+			wantField: "tasks[0].depends_on",
+			wantText:  []string{"自己", "t_a"},
+		},
+		{
+			name: "depends_on repeats an id",
+			tasks: []map[string]any{
+				{"kind": "requirement", "title": "需求", "task_id": "t_a"},
+				{"kind": "dev", "title": "开发", "task_id": "t_b", "depends_on": []string{"t_a", "t_a"}},
+			},
+			wantCode:  "invalid_argument",
+			wantField: "tasks[1].depends_on",
+			wantText:  []string{"重复", "t_a"},
+		},
+		{
+			name: "depends_on carries an empty entry",
+			tasks: []map[string]any{
+				{"kind": "requirement", "title": "需求", "task_id": "t_a", "depends_on": []string{""}},
+			},
+			wantCode:  "invalid_argument",
+			wantField: "tasks[0].depends_on",
+			wantText:  []string{"空字符串"},
+		},
+		{
+			name: "depends_on forms a cycle",
+			tasks: []map[string]any{
+				{"kind": "requirement", "title": "一", "task_id": "t_a", "depends_on": []string{"t_b"}},
+				{"kind": "dev", "title": "二", "task_id": "t_b", "depends_on": []string{"t_a"}},
+			},
+			wantCode:  "invalid_argument",
+			wantField: "tasks[0].depends_on",
+			wantText:  []string{"循环依赖", "t_a → t_b → t_a"},
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

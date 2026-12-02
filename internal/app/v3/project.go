@@ -2,6 +2,7 @@ package v3
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -99,10 +100,28 @@ func (s *ProjectService) CreateProject(ctx context.Context, req CreateProjectReq
 	}
 	// The task-level static checks are stage A of the combined request (§3): they
 	// run before anything is written, so a rejected task list leaves no project,
-	// no stage row and no task row behind. The normalised list is deliberately
-	// dropped: writing the tasks and their attachments is the next card of this
-	// work split, and this card must not leave a half-built write path behind.
-	if _, err := validateProjectTasks(s.flow, req.Tasks, s.now()); err != nil {
+	// no stage row and no task row behind.
+	normalised, err := validateProjectTasks(s.flow, req.Tasks, s.now())
+	if err != nil {
+		return storev3.Project{}, err
+	}
+	// Rule (b) of §4 — a depends_on entry may name a task that already exists —
+	// is the only part of the check that needs the database, so it is resolved
+	// here, outside the graph function: one read-only lookup per referenced id (a
+	// handful per request), no transaction, no write.
+	existingTaskIDs, err := s.existingProjectTaskIDs(ctx, normalised)
+	if err != nil {
+		return storev3.Project{}, err
+	}
+	// The stable topological order (§4, AC12) is computed before the transaction
+	// begins, so a self reference, a duplicate, an unknown id or a cycle is a 400
+	// with nothing written — project, stage rows and tasks included.
+	//
+	// The order is not used yet: writing the tasks and their attachments is the
+	// next card of this work split, and this card must not leave a half-built
+	// write path behind. That card must reuse orderProjectTasks and this exact
+	// sequence (same function, same inputs) rather than compute a second one.
+	if _, err := orderProjectTasks(normalised, existingTaskIDs); err != nil {
 		return storev3.Project{}, err
 	}
 	now := formatTime(s.now())
@@ -146,6 +165,51 @@ func (s *ProjectService) CreateProject(ctx context.Context, req CreateProjectReq
 		OpenCard:  openCard,
 	})
 	return project, Translate(err)
+}
+
+// existingProjectTaskIDs reports which of the ids the normalised tasks depend on
+// already exist in the task table (§4 rule b of issue #229). It is read-only by
+// design: one GetTask per id the request cannot resolve itself (a pre-filled list
+// holds single digits of tasks), no transaction and nothing written. Ids that the
+// request writes out are skipped — they resolve against each other — and a
+// generated id is looked up like any other, because the table is the only place
+// that could legitimately hold it.
+//
+// The function answers "which of these exist", not "is every one of them fine":
+// a missing id is left out of the set and orderProjectTasks turns it into the 400
+// with details.field = tasks[i].depends_on. Any other lookup failure is returned
+// as it came and becomes a 500 at the boundary.
+func (s *ProjectService) existingProjectTaskIDs(ctx context.Context, tasks []CreateProjectTask) (map[string]struct{}, error) {
+	existing := make(map[string]struct{})
+	requestIDs := make(map[string]struct{}, len(tasks))
+	for _, task := range tasks {
+		if !task.TaskIDGenerated {
+			requestIDs[task.TaskID] = struct{}{}
+		}
+	}
+	for _, task := range tasks {
+		for _, dep := range task.DependsOn {
+			// An empty entry is a validation error of the graph function, not
+			// something to look up.
+			if strings.TrimSpace(dep) == "" {
+				continue
+			}
+			if _, ok := requestIDs[dep]; ok {
+				continue
+			}
+			if _, ok := existing[dep]; ok {
+				continue
+			}
+			if _, err := storev3.GetTask(ctx, s.st.Read(), dep); err != nil {
+				if errors.Is(err, storev3.ErrTaskNotFound) {
+					continue
+				}
+				return nil, err
+			}
+			existing[dep] = struct{}{}
+		}
+	}
+	return existing, nil
 }
 
 // newStageRows turns the configured stage sequence (flow.stages[], config scheme
