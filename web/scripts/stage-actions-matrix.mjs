@@ -220,6 +220,31 @@ for (const [label, s, stages] of [
   }
 }
 
+// 11b. 未结算原因也按段位换词（PRD AC11 / §4.4：末段与唯一段的原因行不得出现「推进」字样，
+// 中间段与首段保持「推进要求…」原文）。写死动词会让末段露出一句 PRD 明确禁止的「推进」，
+// 而这一行只出现在未结算态，靠看已结算态的截图查不出来——所以放在门禁里。
+for (const [label, s, stages, stageTotalValue, wantVerb, forbidden] of [
+  ['末段（3 段项目第 3 段）', stage(3, 'open', { settled_at: undefined }), THREE, 3, '完成要求', '推进'],
+  ['唯一段（单段项目）', stage(1, 'open', { settled_at: undefined }), SINGLE, 1, '完成要求', '推进'],
+  ['中间段（3 段项目第 2 段）', stage(2, 'open', { settled_at: undefined }), THREE, 3, '推进要求', '完成'],
+  ['首段（3 段项目第 1 段）', stage(1, 'open', { settled_at: undefined }), THREE, 3, '推进要求', '完成'],
+]) {
+  const unsettled = act(s, { stages, stageTotal: stageTotalValue })
+  total += 1
+  const problems = []
+  if (!unsettled.reason.includes(wantVerb)) problems.push(`原因里没有「${wantVerb}」`)
+  if (unsettled.reason.includes(forbidden)) problems.push(`原因里出现了「${forbidden}」`)
+  if (unsettled.reasonAction !== 'settle') problems.push(`reasonAction = ${JSON.stringify(unsettled.reasonAction)}，期望 settle`)
+  if (unsettled.reasonTone !== 'warn') problems.push(`reasonTone = ${JSON.stringify(unsettled.reasonTone)}，期望 warn`)
+  if (problems.length === 0) {
+    console.log(`OK   ⑪b 未结算原因按段位换词（${label}：${unsettled.reason}）`)
+  } else {
+    failed += 1
+    console.log(`FAIL ⑪b 未结算原因按段位换词（${label}）`)
+    for (const problem of problems) console.log(`     ${problem}；实际 reason = ${JSON.stringify(unsettled.reason)}`)
+  }
+}
+
 // 12. noteText：advance 动词按段位换词，动作值仍是 advance
 const advanceNote = { at: '2026-12-02T00:00:00Z', action: 'advance', by: IDENTITY }
 check('⑫ noteText · 末段「完成 · 阶段完成」', { text: noteText(advanceNote, '完成') }, { text: '完成 · 阶段完成' })
