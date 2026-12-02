@@ -3,6 +3,8 @@
 // 职责：拉阶段（GET /v1/stages?id=）与本阶段任务（GET /v1/tasks?stage_id=）、把三个动作接到接口上、
 // 把 409 映射成面板内联态；渲染交给 ui/StageDetailPanel（容器不碰样式与展示）。
 // 派生只有一份：actions = lib/stage.ts 的 stageActions，传给面板后决定区与底栏共用（返工点 1）。
+// 段位（issue #228）：isLast / advanceLabel 也来自这一份派生，随 props 传给推进弹层（seq4 接缝）；
+// 末段「完成」成功后先回调 onStageCompleted（看板的一次性轻确认），再关面板。
 // 轮询：面板打开期间 15s 一次（与看板同一节拍），结算在跑时同样靠它把结果拉上来。
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { ApiError, api } from '../../api/client'
@@ -35,6 +37,11 @@ export interface StageDetailSheetProps {
   onOpenStage: (stageId: string) => void
   onOpenTask: (taskId: string) => void
   onCreateTask: () => void
+  /**
+   * 末段「完成」成功（next_stage === null）：看板据此给一条一次性轻确认。
+   * 只做接缝——载体与样式归看板（设计卡 R4 / 未决 1），面板自己不弹提示。
+   */
+  onStageCompleted?: () => void
 }
 
 const EMPTY_TASKS: Task[] = []
@@ -51,6 +58,7 @@ export function StageDetailSheet({
   onOpenStage,
   onOpenTask,
   onCreateTask,
+  onStageCompleted,
 }: StageDetailSheetProps) {
   const opened = stageId !== ''
   const [stage, setStage] = useState<Stage | null>(null)
@@ -111,12 +119,16 @@ export function StageDetailSheet({
     [tasks],
   )
 
+  // 段位（首段 / 末段）并进同一条派生（issue #228 §4 改动点 3）：决定区与底栏都只读这一份，
+  // 入参就是面板已有的两个 prop——阶段行列表（取 ordinal）与配置总数 stage_total，成对传。
   const actions = stageActions(shown, {
     openTasks,
     settling: Boolean(shown?.settling_task_id) && !shown?.settled_at,
     dataError: error !== '',
     submitting,
     identity,
+    stages,
+    stageTotal,
   })
 
   const settlingTask = useMemo(
@@ -221,6 +233,9 @@ export function StageDetailSheet({
           opened={advanceOpen}
           stage={shown}
           nextStage={nextStage}
+          // 段位与动词只读那一份派生：弹层不自己判「有没有下一段」
+          isLast={actions.isLast}
+          advanceLabel={actions.advanceLabel}
           openTasks={openTasks}
           identity={identity}
           onClose={() => setAdvanceOpen(false)}
@@ -251,6 +266,9 @@ export function StageDetailSheet({
             if (next) {
               onOpenStage(next.stage_id)
             } else {
+              // 末段完成：先给看板一条一次性轻确认（「最后一段已完成」），再关面板。
+              // 顺序有意——面板关闭会清掉自己那份视图，提示的归属是看板而不是面板。
+              onStageCompleted?.()
               onClose()
             }
           }}

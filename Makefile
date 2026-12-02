@@ -56,6 +56,7 @@ fmt:
 web:
 	@if [ -f web/package.json ]; then \
 		node web/scripts/style-debt.mjs && \
+		node web/scripts/stage-actions-matrix.mjs && \
 		pnpm --dir web build && rm -rf internal/web/dist && cp -r web/dist internal/web/dist && echo "前端产物已同步到 internal/web/dist"; \
 	else \
 		echo "web/ 缺少 package.json，保留 internal/web/dist 现有产物"; \

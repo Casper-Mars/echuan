@@ -3,7 +3,8 @@
 // 人在这一个面板里把三件事做完：看结算结果、决定往下走还是回去改、看谁在什么时候动过这一段。
 // 承载：ui/DetailSheet（右侧抽屉 760 / 移动全屏 + 底部固定操作条）。
 // 分层：本组件是**容器**，不自己发请求——数据与回调都由 features/board/StageDetailSheet 传入。
-// 底栏与决定区共用同一份 actions（返工点 1）：底栏的禁用态、title、aria-describedby 全都读它。
+// 底栏与决定区共用同一份 actions（返工点 1）：底栏的回退渲染开关、推进类动词、禁用态、title、
+// aria-describedby 全都读它，本地不判段位也不判状态（issue #228 AC16）。
 // 反例：面板里出现「审核结算」（结算不审批）；面板里做阶段切换下拉（切换靠阶段条）。
 import type { ReactNode } from 'react'
 import { Alert } from './Alert'
@@ -113,6 +114,13 @@ export function StageDetailPanel({
   // 只看 canSettle 会让「已结算 + 身份未设定」重新可点，点下去就是一个空 actor 请求。
   const settleEnabled = actions.settled ? actions.canResettle : actions.canSettle
 
+  // 两颗动作按钮（回退 / 推进·完成）与决定区共用同一份派生（issue #228 AC16）：
+  // 回退是否渲染读 actions.showRollback（不渲染 ≠ 置灰），推进类动词读 actions.advanceLabel，
+  // 可点性与禁用原因读 canRollback / canAdvance / reason。
+  // 这里不许出现任何本地的段位或状态判断（ordinal / stage_total / segment / status === 'done'）——
+  // 一旦本地再判一次，同一屏就会出现「决定区禁用、底栏可点」两个结论（设计卡返工点 1）。
+  // 结算入口（上一颗）沿用现状：它的语义、可点性与位置都不在本卡范围内。
+
   const footer = (
     <div className="ui-stage-panel__footer">
       <Button variant="ghost" size="md" onClick={onClose}>
@@ -132,7 +140,7 @@ export function StageDetailPanel({
           {actions.settling ? '结算进行中' : actions.settled ? '重新结算' : '结算'}
         </Button>
       ) : null}
-      {status === 'pending' ? null : (
+      {actions.showRollback ? (
         <Button
           variant="default"
           size="md"
@@ -143,8 +151,8 @@ export function StageDetailPanel({
         >
           回退
         </Button>
-      )}
-      {status === 'open' ? (
+      ) : null}
+      {actions.isOpen ? (
         <Button
           variant="primary"
           size="md"
@@ -153,7 +161,7 @@ export function StageDetailPanel({
           describedBy={actions.canAdvance ? undefined : 'decision-reason'}
           onClick={onAdvance}
         >
-          推进
+          {actions.advanceLabel}
         </Button>
       ) : null}
     </div>
@@ -200,7 +208,13 @@ export function StageDetailPanel({
           <span className="ui-stage-panel__sectionTitle">时间线</span>
           <span className="ui-stage-panel__sectionCount">阶段动作流水</span>
         </div>
-        <StageTimeline notes={stage?.notes ?? []} onOpenTask={onOpenTask} />
+        {/* 时间线的动词与决定区/底栏同源（同一份 actions.advanceLabel，issue #228 AC13）：末段那条 advance 记录读
+            「完成 · 阶段完成」，中间段与首段仍是「推进 · 阶段完成」；notes 里的动作值不动，本组件不在这判段位。 */}
+        <StageTimeline
+          notes={stage?.notes ?? []}
+          onOpenTask={onOpenTask}
+          advanceLabel={actions.advanceLabel}
+        />
       </section>
       <section className="ui-stage-panel__section">
         <div className="ui-stage-panel__sectionHead">

@@ -4,10 +4,16 @@
 // 六个状态（default / last / settle-required / open-cards / stale / identity-unset）是同一个浮层的
 // 内容替换，不是六个弹层：服务端 409 的四个码各自落到它的行内提示，不降级成 toast。
 // 身份不在这个弹层里填：页头一次性设定，这里只读显示「以 zhang 身份推进 · 改」（G7 定案）。
+//
+// 段位（issue #228 / PRD §4.2）：本组件**不自己判末段**——不看 nextStage 是否为 null，也不再
+// 「有没有下一段」反推动词。段位与动词由 lib/stage.ts 的 stageActions 派生，经 StageDetailSheet
+// 以 isLast / advanceLabel 两个 prop 传进来；凡指向这一次决定的动词（标题、主按钮、身份行、
+// identity-unset 正文、settle_required / open_cards 两条 409 文案、非 2xx 的「…失败」标题）
+// 一律读 advanceLabel，末段与唯一段是「完成」，中间段与首段逐字不变。
 import { useEffect, useState } from 'react'
 import { ApiError, api } from '../../api/client'
 import type { Stage, Task } from '../../api/types'
-import { stageTime, stageTitle } from '../../lib/stage'
+import { stageTime, stageTitle, type StageAdvanceLabel } from '../../lib/stage'
 import { Alert, Button, Chip, ConfirmModal, IdentityBadge } from '../../ui'
 
 /** 服务端 409 的落点：四个码各有各的正文与主按钮 */
@@ -16,8 +22,12 @@ type GateError = '' | 'settle_required' | 'stage_has_open_cards' | 'stage_not_op
 export interface AdvanceConfirmProps {
   opened: boolean
   stage: Stage
-  /** 下一段（末段推进时为 null → 「完成最后一个阶段？」） */
+  /** 下一段（末段为 null：标题与正文不再据此判段位，只说「推进到哪」） */
   nextStage: Stage | null
+  /** 是末段（含唯一段）：标题「完成最后一个阶段？」+ 正文沿用末段那句（来源 actions.isLast） */
+  isLast: boolean
+  /** 这次决定的动词：末段「完成」，其余「推进」（来源 actions.advanceLabel，唯一真源） */
+  advanceLabel: StageAdvanceLabel
   /** 本阶段未完成的业务任务（open-cards 态列任务号，与 §7.8 同口径） */
   openTasks: Task[]
   /** 页头身份：空串 = 未设定 → identity-unset 态 */
@@ -45,6 +55,8 @@ export function AdvanceConfirm({
   opened,
   stage,
   nextStage,
+  isLast,
+  advanceLabel,
   openTasks,
   identity,
   onClose,
@@ -68,9 +80,8 @@ export function AdvanceConfirm({
   }, [opened, stage.stage_id])
 
   const unset = identity.trim() === ''
-  const last = nextStage === null
   const nextTitle = nextStage ? stageTitle(nextStage) : ''
-  const title = last ? '完成最后一个阶段？' : '推进到「' + nextTitle + '」？'
+  const title = isLast ? '完成最后一个阶段？' : '推进到「' + nextTitle + '」？'
 
   const precheck = (
     <ul className="bp-precheck">
@@ -110,7 +121,7 @@ export function AdvanceConfirm({
     if (gate === 'settle_required') {
       return (
         <Alert tone="warning" title="这条阶段还没有结算结果（409 settle_required）">
-          先结算再推进。推进不再带结算参数：结算结果必须在阶段上，界面不给绕行。
+          {'先结算再' + advanceLabel + '。' + advanceLabel + '不再带结算参数：结算结果必须在阶段上，界面不给绕行。'}
         </Alert>
       )
     }
@@ -118,7 +129,7 @@ export function AdvanceConfirm({
       return (
         <div className="bp-advance__gate">
           <Alert tone="danger" title={'还有 ' + openTasks.length + ' 个未完成业务任务（409 stage_has_open_cards）'}>
-            先处理完再推进。平台任务（编排 / 结算）不算在内。
+            {'先处理完再' + advanceLabel + '。平台任务（编排 / 结算）不算在内。'}
           </Alert>
           <div className="bp-advance__ids">
             {openTasks.map((task) => (
@@ -139,7 +150,7 @@ export function AdvanceConfirm({
     }
     if (gate === 'other') {
       return (
-        <Alert tone="danger" title="推进失败">
+        <Alert tone="danger" title={advanceLabel + '失败'}>
           {detail}
         </Alert>
       )
@@ -148,7 +159,7 @@ export function AdvanceConfirm({
       return (
         <div className="bp-advance__gate">
           <Alert tone="warning" title="还没有设定你是谁">
-            推进会把决定写进阶段流水（决定人自述字段）。先在页头设定身份，再推进。
+            {advanceLabel + '会把决定写进阶段流水（决定人自述字段）。先在页头设定身份，再' + advanceLabel + '。'}
           </Alert>
           {precheck}
         </div>
@@ -156,8 +167,8 @@ export function AdvanceConfirm({
     }
     return (
       <div className="bp-advance__gate">
-        <Alert tone="info" title={last ? '这是最后一个阶段' : '下一段会自动开始'}>
-          {last
+        <Alert tone="info" title={isLast ? '这是最后一个阶段' : '下一段会自动开始'}>
+          {isLast
             ? '完成后项目里没有进行中的阶段：新建任务前先关闭项目，或回退到某一段继续。关闭项目不会改阶段状态，重开时原样恢复。'
             : stageTitle(stage) +
               ' 将标为已完成。' +
@@ -185,7 +196,7 @@ export function AdvanceConfirm({
     if (unset) {
       return { label: '去设定身份', variant: 'primary' as const, onClick: onEditIdentity }
     }
-    return { label: '推进', variant: 'primary' as const, onClick: submit }
+    return { label: advanceLabel, variant: 'primary' as const, onClick: submit }
   })()
 
   return (
@@ -217,7 +228,7 @@ export function AdvanceConfirm({
     >
       <div className="bp-advance">
         {body}
-        <IdentityBadge identity={identity} variant="line" verb="推进" onEdit={onEditIdentity} />
+        <IdentityBadge identity={identity} variant="line" verb={advanceLabel} onEdit={onEditIdentity} />
       </div>
     </ConfirmModal>
   )

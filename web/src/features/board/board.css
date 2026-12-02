@@ -522,3 +522,28 @@
 .bp-create__empty {
   padding-block: var(--space-4);
 }
+
+/* ===== 末段「完成」后的轻确认（issue #228 / PRD AC8）=========================
+ * 一次性提示：4s 自动消失、没有动作按钮、不挡操作（pointer-events: none）。
+ * 位置：桌面右下（避开右侧阶段面板抽屉与看板条），移动端贴内容区底部、让出底部 TabBar；
+ * 层级走 theme/tokens.css 的 --z-toast（浮在抽屉之上，但不抢焦点）。
+ * 视觉沿用既有 ui/Alert（success），这里只管定位与宽度，不新增视觉语言。
+ */
+.bp-flash {
+  position: fixed;
+  inset-block-end: var(--space-6);
+  inset-inline-end: var(--space-6);
+  z-index: var(--z-toast);
+  /* 宽 = space-10(64) × 6 = 384；窄屏时两边各留 space-6 */
+  inline-size: min(calc(var(--space-10) * 6), calc(100vw - var(--space-6) * 2));
+  pointer-events: none;
+}
+
+@media (max-width: 47.99em) {
+  /* 移动端整宽贴底：让出底部 TabBar（space-8 + space-5 = 56 的触控高度，口径同 .bp） */
+  .bp-flash {
+    inset-inline: var(--space-4);
+    inset-block-end: calc(var(--space-8) + var(--space-5) + var(--space-6));
+    inline-size: auto;
+  }
+}

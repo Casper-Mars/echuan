@@ -40,6 +40,9 @@ import './board.css'
  */
 const STATUS_OPTIONS: SelectOption[] = BOARD_COLUMNS.map((status) => ({ value: status, label: statusLabel(status) }))
 
+/** 末段「完成」后那条轻确认的存活时长（验收卡：4 秒自动消失；设计文档写 3 秒，按卡片 4 秒） */
+const STAGE_COMPLETED_NOTICE_MS = 4000
+
 /** 卡片的更新时间只显示时分（design/refs 卡片元信息行末尾是 18:12 这样的时间） */
 const TIME_FORMAT = new Intl.DateTimeFormat('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false })
 
@@ -75,6 +78,10 @@ export function BoardPage() {
   const [identityOpen, setIdentityOpen] = useState(false)
   const [projectActionError, setProjectActionError] = useState('')
   const [closeOpen, setCloseOpen] = useState(false)
+  // 末段「完成」成功后的轻确认（issue #228 / PRD AC8）：一次性提示，4s 自动消失、无动作按钮。
+  // 不引入 toast 框架（方案 §11 未决 1 的默认动作）：就是看板里的一条提示，文案只说这一段结束，
+  // 不提关闭项目、不说项目收尾——项目状态仍是 open，出口在阶段条尾部（stageNotice 原样不动）。
+  const [stageCompleted, setStageCompleted] = useState(false)
 
   // 阶段条与看板列同一个刷新节拍（15s）：阶段条的数据源只有 GET /v1/stages 一份
   const stagesAuto = useAutoRefresh({
@@ -132,6 +139,13 @@ export function BoardPage() {
   // 看板收到即 `refresh('write')` —— 在飞则排队、本轮收口补跑 1 次，因此不会与 15s 自动刷新叠发；
   // 该触发不受顶栏「自动刷新」开关影响（开关只管 auto / visible）。没有写入就不会收到信号。
   useEffect(() => subscribeListWrite(projectId, () => refresh('write')), [projectId, refresh])
+
+  // 轻确认自己消失：只挂一个定时器；再完成一次会重置计时，卸载时清掉。
+  useEffect(() => {
+    if (!stageCompleted) return
+    const timer = setTimeout(() => setStageCompleted(false), STAGE_COMPLETED_NOTICE_MS)
+    return () => clearTimeout(timer)
+  }, [stageCompleted])
 
   // 顶栏 / 页头要项目名，但它不是看板数据源：单独取，失败也不影响看板渲染（页头回退显示 project_id）。
   useEffect(() => {
@@ -389,6 +403,14 @@ export function BoardPage() {
         notice={stageNotice}
       />
 
+      {/* 末段「完成」后的轻确认：一次性、无动作按钮、4s 自动消失（Alert 自带 role=status）。
+          位置与层级在 board.css 的 .bp-flash（桌面右下 / 移动底部），不新增 toast 体系。 */}
+      {stageCompleted ? (
+        <div className="bp-flash" data-ui="stage-completed-notice">
+          <Alert tone="success" title="最后一段已完成" />
+        </div>
+      ) : null}
+
       {projectActionError === '' ? null : (
         <Alert tone="danger" title="项目操作失败">
           {projectActionError}
@@ -526,6 +548,8 @@ export function BoardPage() {
           if (createDisabled) return
           setCreateOpen(true)
         }}
+        // 末段「完成」成功：面板已关闭，这里给一条一次性轻确认（设计卡的载体接缝）
+        onStageCompleted={() => setStageCompleted(true)}
       />
 
       <IdentityDialog opened={identityOpen} identity={identity} onClose={() => setIdentityOpen(false)} />
