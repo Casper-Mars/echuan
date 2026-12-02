@@ -109,19 +109,23 @@ paths:
         request body — a list big enough to cross it is refused as 413
         `too_large`, never as a task-count 400.
 
-        `task_id` may be omitted, in which case the platform generates one (ULID).
-        A generated id cannot be known in advance, so it **cannot** be referenced
-        from `depends_on`: every `depends_on` entry must be an id written explicitly
-        in this request or a task id that already exists in the task table, anything
-        else is a 400. Array order carries no meaning — the entries are ordered by
-        their dependency graph with a stable topological sort (every layer keeps its
+        `task_id` may be omitted, in which case the platform generates one in the
+        same shape `POST /v1/tasks` uses, `t_<ULID>`. A generated id cannot be
+        known in advance, so it **cannot** be referenced from `depends_on`: every
+        `depends_on` entry must be an id written explicitly in this request or a
+        task id that already exists in the task table, anything else is a 400.
+        Array order carries no meaning — the entries are ordered by their
+        dependency graph with a stable topological sort (every layer keeps its
         request order) and inserted in that order, so listing B before A while B
         depends on A is accepted and B is created waiting for A.
 
         `attachments` (optional array, per task): each item carries `material_id`
-        and `role` (`input` / `output`), plus `sort_no` (optional, default `0`). An
-        attachment belongs to its task: it shows up in that task's attachment list
-        and, through the task, in the project material view.
+        and `role` (`input` / `output`), plus `sort_no` (optional, default `0`).
+        `material_id` is a material business id as returned by `POST /v1/materials`:
+        26 characters of RFC 4648 base32 without padding, i.e. the alphabet
+        `A`-`Z` plus `2`-`7` (no `0` / `1` / `8` / `9`). An attachment belongs to its
+        task: it shows up in that task's attachment list and, through the task, in
+        the project material view.
 
         Request decoding is strict (`DisallowUnknownFields`): an unknown field name,
         including one inside a `tasks` entry, is a 400 `invalid_argument` instead of
@@ -145,8 +149,8 @@ paths:
               "description_md": "写清接口约定与迁移步骤。",
               "priority": 1,
               "attachments": [
-                {"material_id": "01J8Z0R9QK3T7V2B6N4XABC5DE", "role": "input", "sort_no": 0},
-                {"material_id": "01J8Z0R9QK3T7V2B6N4XABC5DF", "role": "input"}
+                {"material_id": "AGRDMDRSXYCNSG3RH2C6QOV5DY", "role": "input", "sort_no": 0},
+                {"material_id": "AGRDMDRSXYCNSG3RH2C6QOV5DZ", "role": "input"}
               ]
             },
             {
@@ -197,10 +201,12 @@ paths:
           whitelist of the stage this project starts in; the message lists the kinds
           that stage accepts;
         - 404 `not_found` — `product_id` names no product;
-        - 409 `conflict` — a `tasks[i].task_id` already exists in the task table. The
-          unique index is the only arbiter, so the request rolls back as a whole and
-          the existing task keeps its content and status;
-        - 413 `too_large` — the request body is above 1 MiB.
+        - 409 `conflict` with `details.field = tasks[i].task_id` — that id already
+          exists in the task table. The unique index is the only arbiter, so the
+          request rolls back as a whole and the existing task keeps its content and
+          status;
+        - 413 `too_large` with `details.field = body` — the request body is above
+          1 MiB.
 
         Two codes deliberately differ from the single-task endpoints, and a client
         branching on the status has to treat them separately: `kind_not_in_stage` is
@@ -215,8 +221,8 @@ paths:
         '201': { description: created — same project object as before, no tasks array }
         '400': { description: 'invalid_argument (details.field at product_id / name / start_stage / tasks / tasks[i].kind / tasks[i].title / tasks[i].task_id / tasks[i].depends_on / tasks[i].attachments[j].material_id / tasks[i].attachments[j].role, or an unknown field name), or platform_kind, or kind_not_in_stage; nothing is persisted' }
         '404': { description: 'not_found — product_id names no product; nothing is persisted' }
-        '409': { description: 'conflict — a tasks[i].task_id already exists in the task table; the whole request rolls back and the existing task is untouched' }
-        '413': { description: 'too_large — request body above 1 MiB; nothing is persisted' }
+        '409': { description: 'conflict — a tasks[i].task_id already exists in the task table (details.field = tasks[i].task_id); the whole request rolls back and the existing task is untouched' }
+        '413': { description: 'too_large — request body above 1 MiB (details.field = body); nothing is persisted' }
     get:
       operationId: listOrGetProject
       summary: List projects (newest first) or fetch one by id
