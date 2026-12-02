@@ -70,10 +70,17 @@ paths:
   /v1/projects:
     post:
       operationId: createProject
-      summary: Create a project container
+      summary: Create a project container, optionally pre-seeding this stage's tasks
       description: |
-        Body `{product_id, name, context_md?, start_stage?}`. The project is a
-        container plus its stage rows; creating one never creates business work.
+        Body `{product_id, name, context_md?, start_stage?, tasks?}`. The project is
+        a container plus its stage rows, and business work only shows up when the
+        caller asks for it with `tasks` (issue #229). Omitting `tasks`, sending an
+        explicit `null` and sending an empty array `[]` are one and the same case:
+        no business task is created and the call behaves byte for byte like it did
+        before `tasks` existed — same opening orchestration card, same stage rows,
+        same response body, same `Location` header. A non-empty `tasks` array seeds
+        those tasks and their attachments in the **same transaction** as the project
+        and its stage rows: either all of them are written, or none of them is.
 
         `start_stage` is an **optional** stage name (`flow.stages[].name`, e.g.
         `delivery`), matched case sensitively. Absent, empty or blank means "start
@@ -85,18 +92,118 @@ paths:
         project at all: no placeholder row, and they cannot be a settlement,
         rollback or card target. The opening orchestration card reads
         "第 N/M 阶段" and, when N > 1, says the project started mid-flow with no
-        upstream handoff (no upstream body, no rollback reason).
+        upstream handoff (no upstream body, no rollback reason); that card is only
+        created when `tasks` is absent, `null` or empty.
 
-        Errors: a name the running flow does not have is 400 `invalid_argument`
-        with `details.field = start_stage` and the usable names in `details.reason`;
-        a `start_stage` that is not a JSON string (number / object / boolean) is
-        also 400 `invalid_argument` with `details.field = start_stage`. Neither
-        creates a project or a stage row.
+        `tasks` (optional array) entries take the same fields as the
+        `POST /v1/tasks` body minus `project_id` — the outer call already names the
+        project: `kind`, `title`, `task_id`, `parent_task_id`, `description_md`,
+        `context_md`, `priority`, `max_attempts`, `depends_on` — plus an optional
+        `attachments` array. `kind` is a stage spelling resolved exactly as on
+        `POST /v1/tasks` (the stage `name`, its `label`, or its numeric `id` as a
+        string) and has to be in the whitelist of the stage this project starts in
+        (`start_stage`, or the first stage): every seeded task lands in that stage.
+
+        `task_id` may be omitted, in which case the platform generates one (ULID).
+        A generated id cannot be known in advance, so it **cannot** be referenced
+        from `depends_on`: every `depends_on` entry must be an id written explicitly
+        in this request or a task id that already exists in the task table, anything
+        else is a 400. Array order carries no meaning — the entries are ordered by
+        their dependency graph with a stable topological sort (every layer keeps its
+        request order) and inserted in that order, so listing B before A while B
+        depends on A is accepted and B is created waiting for A.
+
+        `attachments` (optional array, per task): each item carries `material_id`
+        and `role` (`input` / `output`), plus `sort_no` (optional, default `0`). An
+        attachment belongs to its task: it shows up in that task's attachment list
+        and, through the task, in the project material view.
+
+        Request decoding is strict (`DisallowUnknownFields`): an unknown field name,
+        including one inside a `tasks` entry, is a 400 `invalid_argument` instead of
+        being silently ignored, and the whole body is capped at 1 MiB.
+
+        One complete request — two tasks, the first carries an attachment supplied
+        by the caller, the second declares `depends_on` on the first:
+
+        {
+          "product_id": "APP",
+          "name": "登录改造",
+          "start_stage": "design",
+          "tasks": [
+            {
+              "task_id": "t_login_spec",
+              "kind": "design",
+              "title": "出登录改造方案",
+              "description_md": "写清接口约定与迁移步骤。",
+              "priority": 1,
+              "attachments": [
+                {"material_id": "m_01J8Z0R9QK3T7V2B6N4X", "role": "input", "sort_no": 0}
+              ]
+            },
+            {
+              "task_id": "t_login_api",
+              "kind": "develop",
+              "title": "实现登录接口",
+              "depends_on": ["t_login_spec"],
+              "max_attempts": 3
+            }
+          ]
+        }
+
+        A non-empty `tasks` array replaces the **opening** orchestration card of the
+        first stage: that stage is created without the card and nothing is
+        dispatched to an `orchestrate` worker. Only the opening card is affected —
+        advancing into a later stage, rolling back and dispatching a settlement keep
+        creating their orchestration cards under the unchanged rules. The seeded
+        tasks are ordinary business cards: one that is not delivered yet keeps the
+        stage from advancing (409 `stage_has_open_cards`, existing rule, no
+        exemption here) and the stage still settles, advances and rolls back
+        normally.
+
+        The 201 answer is unchanged: the same project object as before, with no
+        additional `tasks` array. To keep the ids of the seeded tasks, supply
+        `task_id` yourself; otherwise read them back with
+        `GET /v1/tasks?project_id=<project_id>`.
+
+        Errors — nothing is persisted when any check fails, i.e. no project, no
+        stage row, no task and no attachment is left behind:
+
+        - 400 `invalid_argument` with `details.field` naming the offending position:
+          `product_id` / `name` (missing or blank), `start_stage` (a name the running
+          flow does not have — the usable names are in `details.reason` — or a value
+          that is not a JSON string), `tasks` (not an array), `tasks[i].kind` (a kind
+          the flow does not know), `tasks[i].title` (blank), `tasks[i].task_id`
+          (duplicated inside this request), `tasks[i].depends_on` (self reference,
+          cycle, or an id that is neither in this request nor in the task table),
+          `tasks[i].attachments[j].material_id` (unknown material) and
+          `tasks[i].attachments[j].role` (not `input` / `output`);
+        - 400 `platform_kind` at `tasks[i].kind` — the entry asks for a platform task
+          type (`orchestrate` / `settle`), which is built in and never created by a
+          caller;
+        - 400 `kind_not_in_stage` at `tasks[i].kind` — the entry is outside the
+          whitelist of the stage this project starts in; the message lists the kinds
+          that stage accepts;
+        - 404 `not_found` — `product_id` names no product;
+        - 409 `conflict` — a `tasks[i].task_id` already exists in the task table. The
+          unique index is the only arbiter, so the request rolls back as a whole and
+          the existing task keeps its content and status;
+        - 413 `too_large` — the request body is above 1 MiB.
+
+        Two codes deliberately differ from the single-task endpoints, and a client
+        branching on the status has to treat them separately: `kind_not_in_stage` is
+        a **400** here (the project does not exist yet, so a whitelist mismatch is
+        not a conflict on a resource) but a 409 on `POST /v1/tasks`; an unknown
+        attachment material is a **400** here (`invalid_argument` at
+        `tasks[i].attachments[j].material_id`) but a 404 on `POST /v1/tasks/attach`.
+        The code names themselves do not change; a client that branches on the
+        status alone has to handle these two cases separately.
       tags: [projects]
       responses:
-        '201': { description: created }
-        '400': { description: 'invalid argument (unknown or non-string start_stage)' }
-        '404': { description: product not found }
+        '201': { description: created — same project object as before, no tasks array }
+        '400': { description: 'invalid_argument (details.field at product_id / name / start_stage / tasks / tasks[i].kind / tasks[i].title / tasks[i].task_id / tasks[i].depends_on / tasks[i].attachments[j].material_id / tasks[i].attachments[j].role, or an unknown field name), or platform_kind, or kind_not_in_stage; nothing is persisted' }
+        '404': { description: 'not_found — product_id names no product; nothing is persisted' }
+        '409': { description: 'conflict — a tasks[i].task_id already exists in the task table; the whole request rolls back and the existing task is untouched' }
+        '413': { description: 'too_large — request body above 1 MiB; nothing is persisted' }
     get:
       operationId: listOrGetProject
       summary: List projects (newest first) or fetch one by id
