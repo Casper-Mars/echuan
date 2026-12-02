@@ -1326,6 +1326,10 @@ export function createClient(
       }
       if (input?.context_md !== undefined) body.context_md = input.context_md
       if (input?.start_stage !== undefined) body.start_stage = input.start_stage
+      // tasks 只在**非空数组**时入 body（issue #229 / 契约 createProject）：不传、null 与
+      // 空数组都不产生业务工作，请求体必须与 tasks 出现之前逐字节一致——不多一个 tasks 键，
+      // 也不预置 tasks: []。写在最后，前面几个键的先后与序列化结果因此一位不动。
+      if (Array.isArray(input?.tasks) && input.tasks.length > 0) body.tasks = input.tasks
       return requestJson<V3Project>(ctx, { method: 'POST', path: '/v1/projects', body })
     },
 

@@ -97,6 +97,19 @@ export interface V3Attachment {
   create_time: string
 }
 
+/**
+ * 附件写入入参。
+ *
+ * `POST /v1/tasks/attach` 与 `POST /v1/projects` 的 `tasks[].attachments` 是**同一份形状**
+ * （`material_id` 必填；`role` 只允许 `input` / `output`；`sort_no` 可省，缺省由平台取 0），
+ * 所以只有这一个定义，不按调用点各造一套。
+ */
+export interface V3AttachmentInput {
+  material_id: string
+  role: 'input' | 'output'
+  sort_no?: number
+}
+
 export interface V3Event {
   id: number
   event: string
@@ -260,6 +273,17 @@ export interface V3StageList {
   stage_total: number
 }
 
+/**
+ * `POST /v1/projects` 里一条待预置的任务（契约：与 `POST /v1/tasks` 的 body 对齐、去掉
+ * `project_id`——外层调用已经指了项目——再加一个可选的 `attachments`）。
+ *
+ * 用 `Omit` 而不是照抄一遍字段：`POST /v1/tasks` 将来加字段时这里自动跟上，不会各说一套。
+ */
+export type V3ProjectCreateTaskInput = Omit<V3TaskCreateInput, 'project_id'> & {
+  /** 该任务的附件（可选）；`sort_no` 不填就是平台默认值，客户端不替调用方补。 */
+  attachments?: V3AttachmentInput[]
+}
+
 export interface V3ProjectCreateInput {
   product_id: string
   name: string
@@ -270,6 +294,14 @@ export interface V3ProjectCreateInput {
    * 未知 name 或非字符串都是 400 invalid_argument，details.field = start_stage。
    */
   start_stage?: string
+  /**
+   * 建项时顺带预置的业务任务（可选）。
+   *
+   * **不传 / `null` / 空数组是同一件事**：不产生业务工作，行为与 `tasks` 出现之前逐字节
+   * 一致（同样的开场编排卡、同样的阶段行、同样的回包）。非空数组时这些任务与它们的附件
+   * 和项目在**同一个事务**里落库。见 `api/openapi.yaml` 的 `createProject`。
+   */
+  tasks?: V3ProjectCreateTaskInput[]
 }
 
 export interface V3TaskCreateInput {
@@ -330,10 +362,7 @@ export interface V3Client {
   attachV3(input: {
     project_id?: string
     task_id?: string
-    material_id: string
-    role: 'input' | 'output'
-    sort_no?: number
-  }): Promise<ApiResult<V3Attachment>>
+  } & V3AttachmentInput): Promise<ApiResult<V3Attachment>>
   heartbeatV3(input: { worker_id: string; state: "idle" | "busy"; kinds: readonly V3TaskKind[]; metadata: Record<string, unknown> }): Promise<ApiResult<unknown>>
   getV3Inbox(): Promise<ApiResult<V3List<V3Task>>>
   /** `GET /v1/flow`：当前流程的类型目录 + 阶段序列（配置 scheme 3 起的两段形状）。 */

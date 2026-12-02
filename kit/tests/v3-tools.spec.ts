@@ -1077,6 +1077,127 @@ describe('V3 写工具：成功即带关键编号的确认文本', () => {
     })
   })
 
+  it('project_create 的 tasks 是嵌套参数：schema 里能描述数组内对象、对象内数组', () => {
+    const { byName } = buildOptions({})
+    const parameters = byName.get('echuan_project_create')!.parameters as any
+
+    expect(Object.keys(parameters.properties)).toEqual(
+      ['product_id', 'name', 'context_md', 'start_stage', 'tasks'],
+    )
+    const tasks = parameters.properties.tasks
+    expect(tasks.type).toBe('array')
+    expect(tasks.required).not.toBe(true)
+    expect(tasks.items.type).toBe('object')
+    expect(Object.keys(tasks.items.properties)).toEqual([
+      'kind', 'title', 'task_id', 'parent_task_id', 'description_md', 'context_md',
+      'priority', 'max_attempts', 'depends_on', 'attachments',
+    ])
+    // kind / title 必填，其余可选；attachments 不是必填。
+    expect(tasks.items.required).toEqual(['kind', 'title'])
+    expect(tasks.items.properties.depends_on).toEqual({ type: 'array', items: { type: 'string' } })
+
+    const attachments = tasks.items.properties.attachments
+    expect(attachments.type).toBe('array')
+    expect(attachments.items.type).toBe('object')
+    expect(Object.keys(attachments.items.properties)).toEqual(['material_id', 'role', 'sort_no'])
+    expect(attachments.items.required).toEqual(['material_id'])
+  })
+
+  it('project_create 透传 tasks：嵌套入参不被 schema 挡下，发出去的就是调用方给的', async () => {
+    const createV3Project = vi.fn().mockResolvedValue(ok(project))
+    const { byName } = buildOptions({ createV3Project })
+
+    // 与 api/openapi.yaml 的例子同形：两个任务、两个附件（一个给 sort_no，一个不给）。
+    const tasks = [
+      {
+        task_id: 't_sol_design',
+        kind: 'design',
+        title: '出登录改造方案',
+        description_md: '写清接口约定与迁移步骤。',
+        priority: 1,
+        attachments: [
+          { material_id: 'AGRDMDRSXYCNSG3RH2C6QOV5DY', role: 'input', sort_no: 0 },
+          { material_id: 'AGRDMDRSXYCNSG3RH2C6QOV5DZ', role: 'input' },
+        ],
+      },
+      {
+        task_id: 't_sol_breakdown',
+        kind: 'breakdown',
+        title: '拆解登录接口任务',
+        depends_on: ['t_sol_design'],
+        max_attempts: 3,
+      },
+    ]
+
+    await runAndRender(byName, 'echuan_project_create', {
+      product_id: 'ECHUAN',
+      name: '登录改造',
+      start_stage: 'solution',
+      tasks,
+    })
+
+    expect(createV3Project).toHaveBeenCalledTimes(1)
+    const sent = createV3Project.mock.calls[0]![0]
+    expect(sent).toStrictEqual({
+      product_id: 'ECHUAN',
+      name: '登录改造',
+      context_md: undefined,
+      start_stage: 'solution',
+      tasks,
+    })
+    // 深比较之外再按字节核一次：工具层不改写调用方给的嵌套值。
+    expect(JSON.stringify(sent.tasks)).toBe(JSON.stringify(tasks))
+  })
+
+  it('project_create 的 tasks 为空数组 / 不传：都不算「有任务」，落 undefined', async () => {
+    const createV3Project = vi.fn().mockResolvedValue(ok(project))
+    const { byName } = buildOptions({ createV3Project })
+
+    await runAndRender(byName, 'echuan_project_create', {
+      product_id: 'ECHUAN',
+      name: '空任务',
+      tasks: [],
+    })
+    expect(createV3Project).toHaveBeenLastCalledWith({
+      product_id: 'ECHUAN',
+      name: '空任务',
+      context_md: undefined,
+      start_stage: undefined,
+      tasks: undefined,
+    })
+
+    await runAndRender(byName, 'echuan_project_create', { product_id: 'ECHUAN', name: '不传 tasks' })
+    expect(createV3Project).toHaveBeenLastCalledWith({
+      product_id: 'ECHUAN',
+      name: '不传 tasks',
+      context_md: undefined,
+      start_stage: undefined,
+      tasks: undefined,
+    })
+  })
+
+  it('project_create 透传 attachments：material_id / role / sort_no 原样，缺省不发明 sort_no', async () => {
+    const createV3Project = vi.fn().mockResolvedValue(ok(project))
+    const { byName } = buildOptions({ createV3Project })
+
+    const attachments = [
+      { material_id: 'AGRDMDRSXYCNSG3RH2C6QOV5DY', role: 'output', sort_no: 7 },
+      { material_id: 'AGRDMDRSXYCNSG3RH2C6QOV5DZ', role: 'input' },
+    ]
+    await runAndRender(byName, 'echuan_project_create', {
+      product_id: 'ECHUAN',
+      name: '带附件',
+      tasks: [{ kind: 'design', title: '出方案', attachments }],
+    })
+
+    const sent = createV3Project.mock.calls[0]![0]
+    expect(sent.tasks).toHaveLength(1)
+    expect(sent.tasks[0]!.attachments).toStrictEqual(attachments)
+    expect(JSON.stringify(sent.tasks[0]!.attachments)).toBe(JSON.stringify(attachments))
+    // 只有 material_id / role 的那一项，发出去也只有这两个键。
+    expect(Object.keys(sent.tasks[0]!.attachments[1]!)).toEqual(['material_id', 'role'])
+  })
+
   it('task_update / task_attach / task_renew 都有确认文本', async () => {
     const updateV3Task = vi.fn().mockResolvedValue(ok({ ...task, title: '改后的标题' }))
     const attachV3 = vi.fn().mockResolvedValue(
