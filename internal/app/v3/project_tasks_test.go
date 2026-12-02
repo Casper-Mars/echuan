@@ -216,15 +216,16 @@ func TestValidateProjectTasksRejectsDuplicateTaskID(t *testing.T) {
 	}
 }
 
-// TestCreateProjectWithTasksStoresNothing is AC3 on the judgement layer: a
-// non-empty tasks array suppresses the stage's opening orchestration card while
-// the project and its stage rows are written as usual.
+// TestCreateProjectWithTasksWritesThem is AC1 / AC3 on the judgement layer: a
+// non-empty tasks array suppresses the stage's opening orchestration card, the
+// project and its stage rows are written as usual, and the pre-filled tasks are
+// persisted — attached to the stage that just opened, with the request's kind and
+// title.
 //
-// This card only validates and decides — it does not persist the tasks. The
-// assertion below therefore pins the boundary of the step: the tasks table is
-// empty afterwards (no business task, no platform card). The next card of the
-// split turns these rows into real inserts and updates this assertion.
-func TestCreateProjectWithTasksStoresNothing(t *testing.T) {
+// The write path itself is pinned in project_tasks_write_test.go; this case keeps
+// the "one card, no orchestration card" half in the file that owns the
+// create-with-tasks request.
+func TestCreateProjectWithTasksWritesThem(t *testing.T) {
 	now := testClock
 	_, st := newTestService(t, &now)
 	seedProductOnly(t, st, "APP")
@@ -235,7 +236,7 @@ func TestCreateProjectWithTasksStoresNothing(t *testing.T) {
 		Name:      "带任务的建项目",
 		Tasks: []CreateProjectTaskRequest{
 			{Kind: "requirement", Title: "写需求"},
-			{Kind: "方案", Title: "出方案"},
+			{Kind: "需求", Title: "再写一条需求"},
 		},
 	})
 	if err != nil {
@@ -263,10 +264,28 @@ func TestCreateProjectWithTasksStoresNothing(t *testing.T) {
 		}
 	}
 
-	// AC3 + this step's boundary: a project created with tasks opens no card at
-	// all. Persisting the two tasks is the next card of the split, so the tasks
-	// table must hold neither a business task nor a platform card here.
-	assertTaskCounts(t, st, 0, 0, "project created with tasks")
+	// AC3: a project created with tasks opens no card at all — the two rows are the
+	// two business tasks of the request, and every one of them hangs off the first
+	// stage.
+	assertTaskCounts(t, st, 2, 2, "project created with tasks")
+	if got := countTasksOfProject(t, st, project.ProjectID); got != 2 {
+		t.Errorf("tasks of %s = %d, want 2", project.ProjectID, got)
+	}
+	tasks, err := storev3.ListTasks(context.Background(), st.Read(), storev3.TaskFilter{ProjectID: project.ProjectID})
+	if err != nil {
+		t.Fatalf("ListTasks: %v", err)
+	}
+	for _, task := range tasks {
+		if task.ProjectStage == nil || *task.ProjectStage != stages[0].StageID {
+			t.Errorf("task %s stage = %v, want the open stage %s", task.TaskID, task.ProjectStage, stages[0].StageID)
+		}
+		if task.Kind != enum.Requirement {
+			t.Errorf("task %s kind = %s, want requirement", task.TaskID, task.Kind)
+		}
+		if task.MaxAttempts != defaultMaxAttempts {
+			t.Errorf("task %s max_attempts = %d, want the default %d", task.TaskID, task.MaxAttempts, defaultMaxAttempts)
+		}
+	}
 }
 
 // TestCreateProjectWithoutTasksKeepsOpenCard is AC4 / AC5 on the judgement layer:

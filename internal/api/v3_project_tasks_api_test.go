@@ -9,12 +9,13 @@ import (
 	"github.com/Casper-Mars/echuan/internal/domain/enum"
 )
 
-// Issue #229, first card of the split, over HTTP: POST /v1/projects accepts the
-// optional tasks array (each entry with its attachments), answers 400 on the four
-// static checks with details.field pointing at the real index, and writes the
-// project plus its stage rows without the opening orchestration card when tasks
-// are present. The tasks themselves are not persisted yet — that is the next card
-// of the split, and the assertions below pin that boundary on purpose.
+// Issue #229 over HTTP: POST /v1/projects accepts the optional tasks array (each
+// entry with its attachments), answers 400 on the static checks with details.field
+// pointing at the real index, and writes the project, its stage rows and the
+// pre-filled tasks in one transaction — without the opening orchestration card
+// when tasks are present. The write-step error faces (whitelist 400, taken task id
+// 409, attachment material / role 400) are pinned here as the client sees them:
+// status, code and details[0].field.
 
 // createProjectWithTasks posts one combined request and returns the response.
 func createProjectWithTasks(t *testing.T, a *apiServer, body map[string]any) (*http.Response, []byte) {
@@ -24,8 +25,8 @@ func createProjectWithTasks(t *testing.T, a *apiServer, body map[string]any) (*h
 
 // TestCreateProjectWithTasksSkipsOpenCard is AC3 over HTTP: with a non-empty tasks
 // array the project and its three stage rows are created as usual (first row
-// open, the rest pending), no orchestration card is written, and — this card's
-// boundary — no task row either.
+// open, the rest pending), no orchestration card is written, and the two tasks of
+// the request are the only task rows.
 func TestCreateProjectWithTasksSkipsOpenCard(t *testing.T) {
 	a := newAPIServer(t)
 	a.seedProduct(t, "APP")
@@ -34,10 +35,8 @@ func TestCreateProjectWithTasksSkipsOpenCard(t *testing.T) {
 		"product_id": "APP",
 		"name":       "带任务创建",
 		"tasks": []map[string]any{
-			{"kind": "requirement", "title": "写需求", "context_md": "issue #229"},
-			{"kind": "开发", "title": "实现", "priority": 2, "attachments": []map[string]any{
-				{"material_id": "m_req", "role": "input", "sort_no": 1},
-			}},
+			{"kind": "requirement", "title": "写需求", "context_md": "issue #229", "task_id": "t_req"},
+			{"kind": "开发", "title": "实现", "priority": 2, "task_id": "t_dev"},
 		},
 	})
 	if resp.StatusCode != http.StatusCreated {
@@ -73,10 +72,15 @@ func TestCreateProjectWithTasksSkipsOpenCard(t *testing.T) {
 	if got := countRows(t, a, "SELECT COUNT(*) FROM tasks WHERE kind = ?", int(enum.Orchestrate)); got != 0 {
 		t.Errorf("orchestration cards = %d, want 0 (a pre-filled stage opens without one)", got)
 	}
-	// Boundary of this card: the tasks are validated, not written. The next card
-	// of the split inserts them and this assertion becomes "2 business tasks".
-	if got := countRows(t, a, "SELECT COUNT(*) FROM tasks"); got != 0 {
-		t.Errorf("task rows = %d, want 0 (this step validates, it does not persist)", got)
+	// AC1: the two tasks of the request are written — no more, no less — and both
+	// hang off the stage that just opened.
+	if got := countRows(t, a, "SELECT COUNT(*) FROM tasks"); got != 2 {
+		t.Errorf("task rows = %d, want 2 (the pre-filled tasks)", got)
+	}
+	if got := countRows(t, a, `
+		SELECT COUNT(*) FROM tasks t JOIN project_stages ps ON ps.id = t.project_stage_id
+		 WHERE ps.stage_id = ?`, rows[0].StageID); got != 2 {
+		t.Errorf("tasks on the open stage = %d, want 2", got)
 	}
 }
 
@@ -286,38 +290,69 @@ func TestCreateProjectTasksStaticChecks(t *testing.T) {
 	}
 }
 
-// TestCreateProjectTasksAttachmentsDecoded pins the decoding half of the request
-// body: a task carries a list of attachments with material_id / role / sort_no,
-// and the values reach the application layer.
-//
-// The request below names a material that does not exist and a role the enum does
-// not have, and it is still created: material existence and role validity are the
-// write step's checks (a later card of this split), not this one's. When that card
-// lands, this case becomes the 400 it will be.
-func TestCreateProjectTasksAttachmentsDecoded(t *testing.T) {
+// TestCreateProjectTaskAttachmentIsAC2 pins the attachment of a pre-filled task
+// over HTTP (AC2): the request carries material_id / role / sort_no, the row lands
+// with the task, and both the task attachment view and the project material view
+// show it — the latter with the task_id that owns it.
+func TestCreateProjectTaskAttachmentIsAC2(t *testing.T) {
 	a := newAPIServer(t)
 	a.seedProduct(t, "APP")
 
+	_, payload := a.do(t, http.MethodPost, "/v1/materials", map[string]any{
+		"kind": "requirement", "title": "需求正文", "body_md": "# 需求",
+	})
+	material := decodeBody[v3MaterialResponse](t, payload)
+
 	resp, payload := createProjectWithTasks(t, a, map[string]any{
-		"product_id": "APP", "name": "附件解码",
+		"product_id": "APP", "name": "带附件的任务",
 		"tasks": []map[string]any{{
-			"kind": "design", "title": "带附件的任务",
+			"kind": "requirement", "title": "写需求", "task_id": "t_req",
 			"attachments": []map[string]any{
-				{"material_id": "m_missing", "role": "input", "sort_no": 1},
-				{"material_id": "m_other", "role": "whatever", "sort_no": 2},
+				{"material_id": material.MaterialID, "role": "input", "sort_no": 1},
 			},
 		}},
 	})
 	if resp.StatusCode != http.StatusCreated {
-		t.Fatalf("create project with attachments = %d (%s), want 201 (decode only)", resp.StatusCode, payload)
+		t.Fatalf("create project with attachments = %d (%s), want 201", resp.StatusCode, payload)
+	}
+	project := decodeBody[v3ProjectResponse](t, payload)
+
+	resp, payload = a.do(t, http.MethodGet, "/v1/tasks/attachments?task_id=t_req", nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("list attachments = %d (%s)", resp.StatusCode, payload)
+	}
+	attachments := decodeBody[v3AttachmentList](t, payload).Items
+	if len(attachments) != 1 {
+		t.Fatalf("attachments = %+v, want 1", attachments)
+	}
+	if attachments[0].MaterialID != material.MaterialID || attachments[0].Role != "input" {
+		t.Errorf("attachment = %+v, want %s / input", attachments[0], material.MaterialID)
 	}
 
-	// A wrong type inside an attachment entry is still refused by the strict
-	// decoder: the field is really decoded, not silently dropped.
-	resp, payload = createProjectWithTasks(t, a, map[string]any{
+	resp, payload = a.do(t, http.MethodGet, "/v1/projects/materials?id="+project.ProjectID, nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("list project materials = %d (%s)", resp.StatusCode, payload)
+	}
+	items := decodeBody[v3ProjectMaterialList](t, payload).Items
+	if len(items) != 1 {
+		t.Fatalf("project materials = %+v, want 1", items)
+	}
+	if items[0].MaterialID != material.MaterialID || items[0].TaskID != "t_req" || items[0].Role != "input" {
+		t.Errorf("project material = %+v, want %s on t_req as input", items[0], material.MaterialID)
+	}
+}
+
+// TestCreateProjectTaskAttachmentDecoding pins the decoding half of the attachment
+// shape: a wrong type inside an entry is refused by the strict decoder, so the
+// field is really decoded rather than silently dropped.
+func TestCreateProjectTaskAttachmentDecoding(t *testing.T) {
+	a := newAPIServer(t)
+	a.seedProduct(t, "APP")
+
+	resp, payload := createProjectWithTasks(t, a, map[string]any{
 		"product_id": "APP", "name": "附件类型错",
 		"tasks": []map[string]any{{
-			"kind": "design", "title": "x",
+			"kind": "requirement", "title": "x",
 			"attachments": []map[string]any{{"material_id": "m1", "role": "input", "sort_no": "one"}},
 		}},
 	})
@@ -351,6 +386,128 @@ func TestCreateProjectTasksUnknownFieldRejected(t *testing.T) {
 	}
 	if len(body.Details) != 1 || body.Details[0].Field != "titel" {
 		t.Errorf("details = %+v, want one entry naming the unknown field", body.Details)
+	}
+}
+
+// TestCreateProjectTasksWriteFaces pins the three write-step refusals of §6 over
+// HTTP — a kind outside the stage whitelist (400 kind_not_in_stage), a taken task
+// id (409 conflict) and an attachment naming a material that does not exist
+// (400 invalid_argument) — and the one static attachment rule (role must be input
+// or output). Every one of them names the offending task / attachment in
+// details[0].field and leaves no project, stage row or task behind: the write is
+// one transaction (AC8 / AC20).
+func TestCreateProjectTasksWriteFaces(t *testing.T) {
+	cases := []struct {
+		name      string
+		tasks     []map[string]any
+		wantCode  string
+		wantField string
+		wantText  []string
+	}{
+		{
+			name: "kind not in the stage whitelist",
+			tasks: []map[string]any{
+				{"kind": "requirement", "title": "一", "task_id": "t_1"},
+				{"kind": "design", "title": "二", "task_id": "t_2"},
+			},
+			wantCode:  "kind_not_in_stage",
+			wantField: "tasks[1].kind",
+			wantText:  []string{"方案(design)", "立项"},
+		},
+		{
+			name: "task_id already taken",
+			tasks: []map[string]any{
+				{"kind": "requirement", "title": "新的", "task_id": "t_new"},
+				{"kind": "requirement", "title": "撞了", "task_id": "t_taken"},
+			},
+			wantCode:  "conflict",
+			wantField: "tasks[1].task_id",
+		},
+		{
+			name: "attachment material does not exist",
+			tasks: []map[string]any{{
+				"kind": "requirement", "title": "带附件", "task_id": "t_req",
+				"attachments": []map[string]any{{"material_id": "m_ghost", "role": "input"}},
+			}},
+			wantCode:  "invalid_argument",
+			wantField: "tasks[0].attachments[0].material_id",
+		},
+		{
+			name: "attachment role is not input or output",
+			tasks: []map[string]any{{
+				"kind": "requirement", "title": "带附件", "task_id": "t_req",
+				"attachments": []map[string]any{{"material_id": "m_x", "role": "whatever"}},
+			}},
+			wantCode:  "invalid_argument",
+			wantField: "tasks[0].attachments[0].role",
+		},
+	}
+	a := newAPIServer(t)
+	a.seedProduct(t, "APP")
+	// One task already holds t_taken, in a project of its own: a conflicting id is
+	// a row, so the fixture has to exist before the combined request arrives.
+	_, payload := a.do(t, http.MethodPost, "/v1/projects", map[string]any{"product_id": "APP", "name": "先有的项目"})
+	existing := decodeBody[v3ProjectResponse](t, payload)
+	resp, payload := a.do(t, http.MethodPost, "/v1/tasks", map[string]any{
+		"project_id": existing.ProjectID, "kind": "requirement", "title": "已有", "task_id": "t_taken",
+	})
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("seed task = %d (%s)", resp.StatusCode, payload)
+	}
+
+	projectsBefore := countRows(t, a, "SELECT COUNT(*) FROM projects")
+	stagesBefore := countRows(t, a, "SELECT COUNT(*) FROM project_stages")
+	tasksBefore := countRows(t, a, "SELECT COUNT(*) FROM tasks")
+	attachmentsBefore := countRows(t, a, "SELECT COUNT(*) FROM attachments")
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			resp, payload := createProjectWithTasks(t, a, map[string]any{
+				"product_id": "APP", "name": "写入被拒", "tasks": tc.tasks,
+			})
+			wantStatus := http.StatusBadRequest
+			if tc.wantCode == "conflict" {
+				wantStatus = http.StatusConflict
+			}
+			if resp.StatusCode != wantStatus {
+				t.Fatalf("create project = %d (%s), want %d", resp.StatusCode, payload, wantStatus)
+			}
+			body := decodeBody[ErrorBody](t, payload)
+			if body.Code != tc.wantCode {
+				t.Errorf("code = %q, want %q", body.Code, tc.wantCode)
+			}
+			if len(body.Details) != 1 || body.Details[0].Field != tc.wantField {
+				t.Errorf("details = %+v, want one entry with field=%s", body.Details, tc.wantField)
+			}
+			for _, want := range tc.wantText {
+				if !strings.Contains(body.Message, want) {
+					t.Errorf("message = %q, want it to contain %q", body.Message, want)
+				}
+			}
+		})
+	}
+
+	// AC8 / AC20: none of the refusals left a row behind — not even the legal task
+	// that preceded the illegal one.
+	if got := countRows(t, a, "SELECT COUNT(*) FROM projects"); got != projectsBefore {
+		t.Errorf("projects = %d, want %d", got, projectsBefore)
+	}
+	if got := countRows(t, a, "SELECT COUNT(*) FROM project_stages"); got != stagesBefore {
+		t.Errorf("stage rows = %d, want %d", got, stagesBefore)
+	}
+	if got := countRows(t, a, "SELECT COUNT(*) FROM tasks"); got != tasksBefore {
+		t.Errorf("tasks = %d, want %d", got, tasksBefore)
+	}
+	if got := countRows(t, a, "SELECT COUNT(*) FROM attachments"); got != attachmentsBefore {
+		t.Errorf("attachments = %d, want %d", got, attachmentsBefore)
+	}
+	// The task that already owned t_taken is untouched.
+	resp, payload = a.do(t, http.MethodGet, "/v1/tasks?id=t_taken", nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("get t_taken = %d (%s)", resp.StatusCode, payload)
+	}
+	if got := decodeBody[v3TaskResponse](t, payload); got.Title != "已有" || got.ProjectID != existing.ProjectID {
+		t.Errorf("t_taken = %+v, want it unchanged in %s", got, existing.ProjectID)
 	}
 }
 

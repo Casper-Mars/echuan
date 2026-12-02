@@ -7,13 +7,15 @@ import (
 	"time"
 
 	"github.com/Casper-Mars/echuan/internal/domain/enum"
+	storev3 "github.com/Casper-Mars/echuan/internal/store/v3"
 )
 
 // Issue #229, second card of the split: the request-local dependency graph of a
 // pre-filled task list. The pure tests below pin §4 — which depends_on entry is
 // legal, and which insertion order the graph produces — with no database at all;
 // the two service tests at the end pin the wiring (the ids that already exist are
-// looked up read-only, and nothing is persisted yet).
+// looked up read-only before the transaction, and the ordered tasks are the ones
+// the write step inserts).
 
 // graphTask builds one normalised pre-filled task exactly as validateProjectTasks
 // hands it to the graph: an explicit id unless a generated one is asked for.
@@ -295,9 +297,11 @@ func TestCreateProjectTaskDepsUnknownReferenceWritesNothing(t *testing.T) {
 
 // TestCreateProjectTaskDepsOnExistingTask is AC10's positive half: a depends_on
 // entry may name a task that already exists — in this test one of another project,
-// because §11 R3 keeps the lookup global for now — and the request passes. The
-// boundary of this card still holds: the pre-filled tasks are validated and
-// ordered, not written.
+// because §11 R3 keeps the lookup global for now — and the request passes.
+//
+// The write step resolves that edge like any other: nothing inside the request has
+// to be ordered for it (the dependency is already there), so the pre-filled task
+// lands in the first layer, waiting for the seeded task.
 func TestCreateProjectTaskDepsOnExistingTask(t *testing.T) {
 	now := testClock
 	svc, st := newTestService(t, &now)
@@ -321,12 +325,27 @@ func TestCreateProjectTaskDepsOnExistingTask(t *testing.T) {
 		t.Fatalf("project = %s, want a new project next to %s", project.ProjectID, otherProject)
 	}
 
-	// The seeded task is untouched and still the only row; the pre-filled task of
-	// the new project is not written yet (the next card of the split writes it).
-	if got := countTable(t, st, "tasks"); got != 1 {
-		t.Errorf("tasks = %d, want 1 (only the seeded task)", got)
+	// The seeded task is untouched, the pre-filled task is written, and the edge to
+	// the task outside this request is resolved: the card exists and waits (pending)
+	// for a dependency that is not done.
+	if got := countTable(t, st, "tasks"); got != 2 {
+		t.Errorf("tasks = %d, want 2 (the seeded task and the pre-filled one)", got)
 	}
-	if got := countTasksOfProject(t, st, project.ProjectID); got != 0 {
-		t.Errorf("tasks of %s = %d, want 0 (this step validates, it does not persist)", project.ProjectID, got)
+	if got := countTasksOfProject(t, st, project.ProjectID); got != 1 {
+		t.Errorf("tasks of %s = %d, want 1 (the pre-filled task)", project.ProjectID, got)
+	}
+	deps, err := storev3.ListDependencies(context.Background(), st.Read(), "t_down")
+	if err != nil {
+		t.Fatalf("ListDependencies: %v", err)
+	}
+	if len(deps) != 1 || deps[0] != "t_seed" {
+		t.Errorf("dependencies of t_down = %v, want [t_seed]", deps)
+	}
+	down, err := storev3.GetTask(context.Background(), st.Read(), "t_down")
+	if err != nil {
+		t.Fatalf("GetTask t_down: %v", err)
+	}
+	if down.Status != enum.Pending {
+		t.Errorf("t_down status = %s, want pending (its dependency is not done)", down.Status)
 	}
 }

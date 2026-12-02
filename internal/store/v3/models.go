@@ -260,6 +260,12 @@ type CreateProjectInput struct {
 	// The application layer renders the text; nil means "open the stage without a
 	// card", which only a caller that is not the project creation path wants.
 	OpenCard *PlatformCard
+	// Tasks are the business tasks the request pre-fills the opening stage with
+	// (issue #229 §1.3). They are written in the same transaction as the project
+	// and its stage rows, in the given order — the caller's stable topological
+	// order — so a failure on one of them leaves nothing behind. An empty slice
+	// means "no pre-filled work": the stage then opens with its card, as before.
+	Tasks []NewProjectTask
 }
 
 // CreateTaskInput is the write model for CreateTask.
