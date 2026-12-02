@@ -33,7 +33,7 @@
 | `node web/scripts/stage-actions-matrix.mjs` | 0 | `[stage-matrix] 断言 31 条，通过 31 条，失败 0 条`（其中 `⑪b 未结算原因按段位换词` 4 条全过） |
 | `pnpm --dir web exec tsc --noEmit` | 0 | 无 `error TS` 输出 |
 | `make web` | 0 | style-debt 通过 → `[stage-matrix] 断言 31 条，通过 31 条` → vite build → `[size] JS gzip 204378 B <= 阈值 344056 B` → `前端产物已同步到 internal/web/dist` |
-| `make build` | 0 | `built ./echuan (56b511c-dirty @ 56b511c)`（取证二进制 = 修复后的工作树构建，前端产物来自上面这次 `make web`） |
+| `make build` | 0 | `built ./echuan (56b511c-dirty @ 56b511c)`——这是**工作树含本卡未提交改动**时的构建输出（`-dirty` + 当时的 HEAD `56b511c`），取证用的就是这个二进制。分支头 `bdd3dae` 的干净检出上复跑 `make web && make build` 不会带 `-dirty`，戳会变成 `built ./echuan (<HEAD 短 sha> @ <HEAD 短 sha>)`，所以别把上面这个戳当可复现基线 |
 
 ## 28 行证据表
 
@@ -49,7 +49,7 @@
 | AC4 | 首段（open）决定区 | 决定区按钮 = `[推进]`（未结算故禁用），**无「回退」节点**：`s3-first-open__ge1280.png` | PASS |
 | AC5 | 首段 open 三处底栏 | 底栏可见 = `[关闭, 推进]`（1440 / 1024）、`[关闭, 结算, 推进]`（390），三档都无「回退」：`s3-first-open__ge1280/md768/lt768.png` | PASS |
 | AC6 | 首段 open 键盘 Tab 遍历 | 真按 Tab 24 次：初始焦点在「关闭阶段面板」，随后 `结算 → 去结算 → 新建任务 → 编排阶段任务行 → 关闭（底栏）`，再走出抽屉回到页面背景，然后回到面板头部循环；`tabHasRollback=false`，面板内可聚焦元素清单里也没有「回退」：`/workspace/.probe/t06/evidence-r2a.json` | PASS |
-| AC7 | 末段点「完成」的弹层 | 标题 `完成最后一个阶段？`；主按钮 `完成`；身份行 `以 zhang 身份完成`；each 三档现开现拍：`s3-last-complete-dialog__ge1280/md768/lt768.png` | PASS |
+| AC7 | 末段点「完成」的弹层 | 标题 `完成最后一个阶段？`；主按钮 `完成`；身份行 `以 zhang 身份完成`；三档各自现开现拍：`s3-last-complete-dialog__ge1280/md768/lt768.png` | PASS |
 | AC8 | 完成后轻确认 | 三个断点各做一次真实完成，提交后立刻确认 `[data-ui="stage-completed-notice"]` 在 DOM 中、文案逐字 `最后一段已完成`（无「关闭项目」）：`s3-last-complete-flash__ge1280/md768/lt768.png`、`evidence-r2d.json` | PASS |
 | AC9 | 完成后项目状态 | `GET /v1/projects?id=APP-30`（及 APP-31/32）→ `"status":"open"`，而阶段 1/2/3 全部 done（`evidence-r2d.json`；另 APP-5 同结论见 `evidence-r2a.json`） | PASS |
 | AC10 | 完成后阶段条尾部 | 阶段条提示条逐字 `全部阶段已完成 / 这个项目没有进行中的阶段了…` + 动作 `关闭项目`：`s3-last-complete-notice__ge1280/md768/lt768.png`（与 AC8 同一次完成、待轻确认自动消失后再拍，两帧不同图） | PASS |
@@ -58,7 +58,7 @@
 | AC13 | 末段时间线 | 条目 `12-02 15:34 完成 · 阶段完成 zhang <task>`（动作值仍是 advance）：`s3-last-done__*.png`、`evidence-r2a.json` | PASS |
 | AC14 | 中间段（第 2 段 open） | 决定区 `[推进(可点), 回退(可点)]`，原因行 `✓已结算、业务任务全部完成：可以推进。`；弹层标题 `推进到「#3 实施」？`（三档一致）：`s3-mid-open__*.png`、`s3-mid-advance-dialog__*.png` | PASS |
 | AC15 | 首段（done）回退弹层 | 弹层 `回退到哪个阶段？` 列出目标 `#1 立项 已完成 12-02 15:33 · zhang 推进 已结算`（非空态）：`s3-first-done-rollback-dialog__ge1280/md768/lt768.png` | PASS |
-| AC16 | 同屏两处动作一致 | 首段 open：决定区 `[推进(禁用)]`、底栏可见 `[关闭, 推进(禁用)]`，两处禁用 title 同一条 `先结算，再决定：推进要求这条阶段上已经有结算结果。`；末段 open：决定区 `[完成, 回退]` 与底栏可见 `[关闭, 回退, 完成]` 全可点。**如实登记**：决定区那颗禁用按钮**没有** `aria-describedby`——`ui/Button` 只转发 `describedBy` prop，`StageDecision` 传的 `aria-describedby` 被丢弃；底栏那颗有。属既有可访问性缺口（前序卡已登记），本卡不改，也不影响「集合与可点性一致」这一结论 | PASS |
+| AC16 | 同屏两处动作一致 | 首段 open：决定区 `[推进(禁用)]`、底栏可见 `[关闭, 推进(禁用)]`，两处禁用 title 同一条 `先结算，再决定：推进要求这条阶段上已经有结算结果。`；末段 open：决定区 `[完成, 回退]` 与底栏可见 `[关闭, 回退, 完成]` 全可点。**如实登记**：决定区那颗禁用按钮**没有** `aria-describedby`——`ui/Button` 只转发 `describedBy` prop，`StageDecision` 传的 `aria-describedby` 被丢弃；底栏那颗有。属既有可访问性缺口：登记在**本卡第二轮独立验收报告** `/workspace/.probe/t06-tester/REPORT.md`（§2 第 4 点、§6「一般」档）；仓库内没有单独的卡号条目（已核 `git log -S describedBy -- web/src/ui/Button.tsx`（唯一命中 `2d47e95`，即阶段面板实现提交，其中无该缺口的登记）、`docs/` 与 `design/` 均无对应条目），本卡不改，也不影响「集合与可点性一致」这一结论 | PASS |
 | AC17 | 1 段配置起服务，唯一段（open） | 单段项目：决定区 `[完成]`（未结算禁用）、底栏可见 `[关闭, 完成]`（390 档为 `[关闭, 结算, 完成]`），**无「回退」**；原因行 `完成要求…`；单段 done 后决定区 `[回退]` + note `…zhang 于 … 完成。`：`s1-single-open__*.png`、`s1-single-done__*.png`、`evidence-r2e.json` | PASS |
 | AC18 | 2 段配置起服务，第 1 段（open） | 决定区 `[推进]`（禁用原因：先结算）、底栏可见 `[关闭, 推进]`（390 档含「结算」），无「回退」：`s2-first-open__*.png`、`evidence-r2b.json` | PASS |
 | AC19 | 2 段第 2 段（open） | 决定区 `[完成, 回退]`、底栏可见 `[关闭, 回退, 完成]`（390 档含「重新结算」）；点「完成」弹层标题 `完成最后一个阶段？`、正文 `这是最后一个阶段…`、身份行 `以 zhang 身份完成`：`s2-last-open__*.png`、`s2-last-complete-dialog__ge1280/md768/lt768.png`（每档现开现拍） | PASS |
@@ -70,7 +70,7 @@
 | AC25 | 409 stage_not_open 落点 | 弹层不关；换成 `这个阶段已经不在进行中了（409 stage_not_open）` + 主按钮 `刷新阶段`（造法：弹层打开后另一窗口回退掉该段）：`s3-gate-stale__ge1280/md768/lt768.png` | PASS |
 | AC26 | 首段「推进」提交 | `POST /v1/stages/advance`，`postData={"stage_id":"ps_01M8TTRWA1B0G84RRNBJ2ZDRW3","actor":"zhang"}`；成功后 `1:done 2:open 3:pending`：`evidence-r2b.json`、`s3-first-advance-after__*.png` | PASS |
 | AC27 | 首段 done 回退到首段 | `POST /v1/stages/rollback`，`postData={"target_stage_id":"ps_01M8TTRWDA806632GBTNJ9BDGM",…}` 与首段 stage_id 相同；回退后 `1:open`、`2:pending + suspended`、`3:pending`：`evidence-r2b.json`、`s3-first-done-after-rollback__*.png` | PASS |
-| AC28 | 末段 open 已结算时「重新结算」的禁用提示 | 每个断点各做一次（先切好视口再点，settle 响应人为拖慢 8s，**截图前那一刻的 DOM 已确认是禁用态**）：桌面/平板在**结算区**可见那颗 `重新结算` disabled，title = `正在提交：这一次决定还没回来，等它回来再动手。`（同档底栏那颗 disabled 但被桌面 CSS 隐藏）；<768 档结算区与底栏两颗都可见、都 disabled、同一条 title；原因行 `!正在提交：…` 不以「可以完成」结尾，提交完成后才回到 `已结算、业务任务全部完成：可以完成。`：`s3-last-open-resettle-busy__ge1280/md768/lt768.png`、`evidence-r2f.json` | PASS |
+| AC28 | 末段 open 已结算时「重新结算」的禁用提示 | 每个断点各做一次——先切好视口再点，settle 响应人为拖慢 8s（脚本 `round2f.mjs` 的 `sleep(8000)`，与「未覆盖项/残余风险」第 3 条同一口径），**截图前那一刻的 DOM 已确认是禁用态**：桌面/平板在**结算区**可见那颗 `重新结算` disabled，title = `正在提交：这一次决定还没回来，等它回来再动手。`（同档底栏那颗 disabled 但被桌面 CSS 隐藏）；<768 档结算区与底栏两颗都可见、都 disabled、同一条 title；原因行 `!正在提交：…` 不以「可以完成」结尾，提交完成后才回到 `已结算、业务任务全部完成：可以完成。`：`s3-last-open-resettle-busy__ge1280/md768/lt768.png`、`evidence-r2f.json` | PASS |
 
 ## 回归面逐条（卡片第 6 项）
 
@@ -102,7 +102,7 @@
    `index-DVh6Heel.js` 里搜不到 seq5 的 AC8 文案 `最后一段已完成`，本次 `make web` 产出的 `index-BsLio6BK.js` 里有。
    只跑 `make build`（不跑 `make web`）出的二进制会带旧前端。按卡片约束本卡未改该产物，建议发布前用 `make web && make build` 重新固化。
 3. **AC28 的禁用态可达面窄**：末段 open 已结算时，「重新结算」只有在「提交中」或「阶段数据没读全」时才禁用（身份永不空、
-   已结算时 `settling` 不成立，未完成任务只挡住推进）。本次用「settle 响应拖慢 4s」抓提交中态；桌面上这颗键在结算区、<768 才进底栏，
+   已结算时 `settling` 不成立，未完成任务只挡住推进）。本次用「settle 响应拖慢 8s」抓提交中态（脚本 `round2f.mjs` 的 `sleep(8000)`，与 AC28 行同一口径）；桌面上这颗键在结算区、<768 才进底栏，
    两处都是同一条 `actions.reason`。
 4. **AC23/AC25 需要并发窗口**：两态都是「弹层打开后服务端状态被另一客户端改掉」，用并行 HTTP 客户端构造（PRD 描述的造法），
    未用两个真浏览器窗口复现。
