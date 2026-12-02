@@ -13,5 +13,5 @@
 #                       复用 / 恢复 / 新建项目会话（项目号即会话号）
 - insert:
     - id: echuan
-      name: dsh-echuan
+      name: '@casper-mars/dsh-echuan'
       inject: ['skills', 'agents']

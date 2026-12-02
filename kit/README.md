@@ -1,4 +1,4 @@
-# dsh-echuan — 驿传平台接入工具包
+# @casper-mars/dsh-echuan — 驿传平台接入工具包
 
 这是驿传（echuan）的 dsh（Cordis 4）Agent 接入插件：把平台 HTTP 契约接进 Agent。装进一个 profile 后，Agent 能领 work item、续租、交报告，平台也能按 worker 声明的 `kinds`（平台流程里的**任务类型 name**）把派单投递给它。
 
@@ -135,7 +135,7 @@ dsh plugin --profile <name> add ./kit
 
 ⚠️ 全新 profile 只含 `@deepseek-ai/dsh-base` 时，`dsh --profile <name> --help` 会挂起（没有 app bundle 消费启动参数）。在 `~/.dsh/profiles/<name>/package.json` 里补齐 `bundles`。
 
-> `add` 会把 `dsh-echuan` 自动追加进 `bundles`。**手改时要在现有数组上追加，不要整段覆盖**，否则插件会静默不加载（表现为 0 条 `[dsh-echuan]` 日志、0 心跳）。
+> `add` 会把 `@casper-mars/dsh-echuan` 自动追加进 `bundles`。**手改时要在现有数组上追加，不要整段覆盖**，否则插件会静默不加载（表现为 0 条 `[dsh-echuan]` 日志、0 心跳）。
 
 ```json
 "dsh": {
@@ -157,7 +157,7 @@ pnpm build && pnpm pack            # 产出 dsh-echuan-0.9.0.tgz（已被 gitign
 dsh plugin --profile <name> add ./dsh-echuan-0.9.0.tgz
 ```
 
-同样受上面两条 ⚠️ 约束：`--profile` 在前；手工补 `bundles` 时要保留 `dsh-echuan`。
+同样受上面两条 ⚠️ 约束：`--profile` 在前；手工补 `bundles` 时要保留 `@casper-mars/dsh-echuan`。
 
 ## 配置
 
@@ -202,7 +202,7 @@ dsh plugin --profile <name> add ./dsh-echuan-0.9.0.tgz
 
 ### 按 agent 裁剪工具（exclude）
 
-同一份 kit 可以装进多个 profile：工具由 preset 子路径注册——`dsh-echuan/tools/leader` 21 个（11 写 + 10 读）、`dsh-echuan/tools/requester` 17 个（10 读 + 7 写）、`dsh-echuan/tools/readonly` 10 个只读；再用 `exclude` 在这份名单上继续裁剪。过滤只发生在**注册层**——工具定义、参数校验与平台 HTTP 契约都不变，心跳 / 派单也不受影响。
+同一份 kit 可以装进多个 profile：工具由 preset 子路径注册——`@casper-mars/dsh-echuan/tools/leader` 21 个（11 写 + 10 读）、`@casper-mars/dsh-echuan/tools/requester` 17 个（10 读 + 7 写）、`@casper-mars/dsh-echuan/tools/readonly` 10 个只读；再用 `exclude` 在这份名单上继续裁剪。过滤只发生在**注册层**——工具定义、参数校验与平台 HTTP 契约都不变，心跳 / 派单也不受影响。
 
 插件日志只报 `[dsh-echuan] host 服务就绪；工具由 preset 子路径注册`，不再输出「已注册 N 个工具」的条数行。
 

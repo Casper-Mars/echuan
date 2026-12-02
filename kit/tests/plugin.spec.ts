@@ -138,7 +138,7 @@ describe('插件标识', () => {
     const patch = readFileSync(path.join(kitRoot, 'cordis.patch.yml'), 'utf8')
     expect(patch).toContain('- insert:')
     expect(patch).toContain('id: echuan')
-    expect(patch).toContain('name: dsh-echuan')
+    expect(patch).toContain("name: '@casper-mars/dsh-echuan'")
     expect(patch).toContain("inject: ['skills', 'agents']")
   })
 

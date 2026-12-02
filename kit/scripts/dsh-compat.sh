@@ -101,7 +101,7 @@ check_one() {
     cat > "$work/subpath.patch.yml" <<'YAML'
 - insert:
     - id: echuan-tools-leader
-      name: dsh-echuan/tools/leader
+      name: '@casper-mars/dsh-echuan/tools/leader'
 YAML
 
     if ! "$dsh" --profile "$PROFILE" --patch "$work/subpath.patch.yml" --dump-config > "$work/dump.yml" 2> "$work/dump.err"; then
@@ -111,7 +111,7 @@ YAML
     fi
 
     local missing=0
-    for needle in "id: echuan" "name: dsh-echuan" "id: echuan-tools-leader" "name: dsh-echuan/tools/leader"; do
+    for needle in "id: echuan" "name: '@casper-mars/dsh-echuan'" "id: echuan-tools-leader" "name: '@casper-mars/dsh-echuan/tools/leader'"; do
       if ! grep -qF "$needle" "$work/dump.yml"; then
         err "组合结果缺少「$needle」"
         missing=1

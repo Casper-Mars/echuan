@@ -1,5 +1,5 @@
 {
-  "name": "dsh-echuan",
+  "name": "@casper-mars/dsh-echuan",
   "version": "0.10.0",
   "description": "驿传（echuan）平台接入工具包：把平台 HTTP 契约接入 dsh（Cordis 4）Agent",
   "type": "module",
@@ -91,5 +91,14 @@
     "@types/node": "^22.13.0",
     "typescript": "^5.8.0",
     "vitest": "^3.0.0"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Casper-Mars/echuan.git",
+    "directory": "kit"
+  },
+  "publishConfig": {
+    "access": "public",
+    "registry": "https://npm.pkg.github.com"
   }
 }
