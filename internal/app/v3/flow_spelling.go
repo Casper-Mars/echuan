@@ -29,30 +29,39 @@ import (
 // look like another kind's id, and the name is the contract — resolving the id
 // first would silently pick the wrong kind.
 func (s *Service) ResolveKind(raw string) (enum.TaskKind, error) {
+	return resolveKindInFlow(s.flow, raw)
+}
+
+// resolveKindInFlow is ResolveKind against an explicit flow snapshot. The rules
+// live here once and every inbound kind goes through them, so a combined request
+// (POST /v1/projects with tasks, issue #229) resolves exactly like POST /v1/tasks
+// — same order, same message, same 400. Nothing downstream of this file may look
+// a kind up by name.
+func resolveKindInFlow(flow platform.FlowConfig, raw string) (enum.TaskKind, error) {
 	value := strings.TrimSpace(raw)
 	if value == "" {
-		return 0, invalid("kind is required（可用任务类型: %s）", s.AvailableStages())
+		return 0, invalid("kind is required（可用任务类型: %s）", availableKinds(flow))
 	}
 	if platformKind, ok := platform.PlatformKindByNameOrLabel(value); ok {
 		return enum.TaskKind(platformKind.ID), nil
 	}
-	if kind, ok := s.flow.KindByName(value); ok {
+	if kind, ok := flow.KindByName(value); ok {
 		return enum.TaskKind(kind.ID), nil
 	}
-	for _, kind := range s.flow.Kinds {
+	for _, kind := range flow.Kinds {
 		if strings.TrimSpace(kind.Label) != "" && strings.TrimSpace(kind.Label) == value {
 			return enum.TaskKind(kind.ID), nil
 		}
 	}
 	if id, err := strconv.Atoi(value); err == nil {
-		if kind, ok := s.flow.KindByID(id); ok {
+		if kind, ok := flow.KindByID(id); ok {
 			return enum.TaskKind(kind.ID), nil
 		}
 		if platformKind, ok := platform.PlatformKindByID(id); ok {
 			return enum.TaskKind(platformKind.ID), nil
 		}
 	}
-	return 0, invalid("kind %q 不是流程配置里的任务类型（可用任务类型: %s）", raw, s.AvailableStages())
+	return 0, invalid("kind %q 不是流程配置里的任务类型（可用任务类型: %s）", raw, availableKinds(flow))
 }
 
 // AvailableStages renders the "name(label)" list every mapping error carries, so
@@ -62,8 +71,15 @@ func (s *Service) ResolveKind(raw string) (enum.TaskKind, error) {
 // something a client may create, so offering them here would suggest exactly the
 // call that answers 400.
 func (s *Service) AvailableStages() string {
-	parts := make([]string, 0, len(s.flow.Kinds))
-	for _, kind := range s.flow.Kinds {
+	return availableKinds(s.flow)
+}
+
+// availableKinds is AvailableStages against an explicit flow snapshot: the
+// "name(label)" list of the configured business kinds, which is what every
+// mapping error offers a client.
+func availableKinds(flow platform.FlowConfig) string {
+	parts := make([]string, 0, len(flow.Kinds))
+	for _, kind := range flow.Kinds {
 		parts = append(parts, fmt.Sprintf("%s(%s)", kind.Name, kind.LabelOrName()))
 	}
 	return strings.Join(parts, ", ")
