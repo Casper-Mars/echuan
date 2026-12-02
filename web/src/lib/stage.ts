@@ -76,6 +76,42 @@ export function rollbackTargetsOf(stages: Stage[]): Stage[] {
   return sortedStages(stages).filter((stage) => stage.status === 'done')
 }
 
+// —— 段位判定（首段 / 末段，issue #228 方案 §5） ————————————————————————
+
+/** 段位：首段与末段的 ordinal；判不准一律 null（调用方据此退回现状，不猜） */
+export interface StageSegments {
+  first: number | null
+  last: number | null
+}
+
+/**
+ * 由「项目实际的阶段行 + 配置总数 M」算首段 / 末段。
+ *
+ * 为什么用 ordinal + stage_total、不用条目数、也不写死 3 段：
+ *   * 项目可以从第 N 段起步（只物化 N..M），条目数是 M-N+1，用它判末段会把中间段当末段；
+ *   * 配置允许单段（internal/platform/flow_test.go 有单段用例），写死段数在那类项目上直接判错。
+ * 末段只在「列表里最大 ordinal 等于 M」时确认：对不上说明列表与配置不同步（面板数据滞后 15s 等），
+ * 这时宁可当作未知，让调用方退回现状——误判成末段会多出一颗「完成」。
+ */
+export function stageSegments(
+  stages: Pick<Stage, 'ordinal'>[] = [],
+  stageTotal = 0,
+): StageSegments {
+  const ordinals = [
+    ...new Set(stages.map((stage) => stage.ordinal).filter((n) => Number.isInteger(n) && n >= 1)),
+  ]
+  if (ordinals.length === 0) return { first: null, last: null }
+  const first = Math.min(...ordinals)
+  const last = stageTotal > 0 && Math.max(...ordinals) === stageTotal ? stageTotal : null
+  return { first, last }
+}
+
+/** 推进类动作的动词：末段换「完成」，其余一律「推进」（PRD §4.2 文案定稿） */
+export type StageAdvanceLabel = '推进' | '完成'
+
+/** 动词缺省值：中间段 / 首段 / 段位未知都是它（StageTimeline 与 noteText 的默认入参） */
+export const DEFAULT_ADVANCE_LABEL: StageAdvanceLabel = '推进'
+
 /** 平台任务类型：编排（5）/ 结算（6）。它们不进业务任务分组，也不阻塞推进（§7.8） */
 export const PLATFORM_KINDS = ['orchestrate', 'settle'] as const
 
@@ -114,6 +150,10 @@ export interface StageActionsInput {
   submitting?: boolean
   /** 页头身份：正常永远非空（lib/identity 有系统默认身份）；空串只是兜底，三个动作随之禁用 */
   identity?: string
+  /** 项目实际的阶段行（只取 ordinal）：段位判定的唯一输入之一；不传 = 段位未知，退回现状 */
+  stages?: Pick<Stage, 'ordinal'>[]
+  /** 配置里的阶段总数 M（StageList.stage_total）：与 stages 的最大 ordinal 配对判末段 */
+  stageTotal?: number
 }
 
 export interface StageActions {
@@ -135,6 +175,18 @@ export interface StageActions {
   /** 原因后面的出口链接：去结算 / 去处理未完成任务 */
   reasonAction?: 'settle' | 'tasks'
   openTaskIds: string[]
+  /** 是首段（ordinal === 最小 ordinal）；段位未知时为 false */
+  isFirst: boolean
+  /** 是末段（ordinal === stage_total 且为列表最大 ordinal）；段位未知时为 false */
+  isLast: boolean
+  /** 推进类动作的动词：末段「完成」，其余「推进」（决定区/底栏/弹层/时间线只读它） */
+  advanceLabel: StageAdvanceLabel
+  /**
+   * 是否渲染「回退」入口（渲染开关，与 canRollback 的禁用态正交）。
+   * 现状 = open / done 都渲染；本期只加一条：首段 open 不渲染（首段回退目标本来为空）。
+   * pending（含已退回）照旧不渲染。
+   */
+  showRollback: boolean
 }
 
 /**
@@ -156,6 +208,14 @@ export function stageActions(stage: Stage | null, input: StageActionsInput): Sta
   const identity = (input.identity ?? '').trim()
   const hasIdentity = identity !== ''
   const canOpenStage = isOpen && !dataError && !busy
+
+  // 段位（只影响渲染开关与动词，不影响任何 can*：禁用态与段位是两条正交的判定）
+  const segments = stageSegments(input.stages ?? [], input.stageTotal ?? 0)
+  const isFirst = segments.first !== null && stage?.ordinal === segments.first
+  const isLast = segments.last !== null && stage?.ordinal === segments.last
+  const advanceLabel: StageAdvanceLabel = isLast ? '完成' : DEFAULT_ADVANCE_LABEL
+  // 现状是「不是 pending 就渲染回退」；本期只减一条：首段 open 不渲染（回退目标本来为空）
+  const showRollback = (isOpen || stage?.status === 'done') && !(isFirst && isOpen)
 
   const canRollback = (isOpen || stage?.status === 'done') && hasIdentity && !dataError && !busy
   const canAdvance = canOpenStage && hasIdentity && settled && openTaskIds.length === 0
@@ -189,8 +249,13 @@ export function stageActions(stage: Stage | null, input: StageActionsInput): Sta
     reason = `还有 ${openTaskIds.length} 个未完成业务任务：${openTaskIds.join('、')}。平台任务（编排/结算）不算在内。`
     reasonTone = 'warn'
     reasonAction = 'tasks'
+  } else if (busy) {
+    // 提交中：动作全禁用，原因就不能再是「可以……」——底栏「重新结算」借同一条 reason 做禁用提示，
+    // 露出一句以「可以完成」结尾的结论正是 AC28 指的问题（方案 §11 R7）。
+    reason = '正在提交：这一次决定还没回来，等它回来再动手。'
+    reasonTone = 'warn'
   } else {
-    reason = '已结算、业务任务全部完成：可以推进。'
+    reason = `已结算、业务任务全部完成：可以${advanceLabel}。`
   }
 
   return {
@@ -206,6 +271,10 @@ export function stageActions(stage: Stage | null, input: StageActionsInput): Sta
     reasonTone,
     reasonAction,
     openTaskIds,
+    isFirst,
+    isLast,
+    advanceLabel,
+    showRollback,
   }
 }
 
@@ -217,14 +286,21 @@ export const NOTE_LABEL: Record<string, { text: string; tone: NoteTone }> = {
   opened: { text: '进入阶段', tone: 'primary' },
   settle: { text: '派结算', tone: 'muted' },
   settled: { text: '结算已交付 · 写入阶段记录', tone: 'success' },
+  // text 是中间段 / 首段的口径：末段由 noteText 的 advanceLabel 换成「完成 · 阶段完成」，动作值仍是 advance
   advance: { text: '推进 · 阶段完成', tone: 'primary' },
   rollback: { text: '被回退到此', tone: 'warning' },
   suspended: { text: '因上游回退退回待开始', tone: 'warning' },
 }
 
-/** 一条 notes 的动作文案：`suspended` 直接读 `notes.from`（不做 ordinal → label 映射） */
-export function noteText(note: StageNote): string {
+/**
+ * 一条 notes 的动作文案：`suspended` 直接读 `notes.from`（不做 ordinal → label 映射）。
+ *
+ * `advanceLabel` 只换动词、不换动作值与流水（notes 里记的仍是 `advance`）：末段时间线读
+ * 「完成 · 阶段完成」，中间段与首段读「推进 · 阶段完成」——数据一份，动词按段位渲染。
+ */
+export function noteText(note: StageNote, advanceLabel: string = DEFAULT_ADVANCE_LABEL): string {
   if (note.action === 'suspended' && note.from) return `因「${note.from}」回退退回待开始`
+  if (note.action === 'advance') return `${advanceLabel} · 阶段完成`
   return NOTE_LABEL[note.action ?? '']?.text ?? note.action ?? ''
 }
 
