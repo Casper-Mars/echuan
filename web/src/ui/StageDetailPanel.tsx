@@ -208,7 +208,13 @@ export function StageDetailPanel({
           <span className="ui-stage-panel__sectionTitle">时间线</span>
           <span className="ui-stage-panel__sectionCount">阶段动作流水</span>
         </div>
-        <StageTimeline notes={stage?.notes ?? []} onOpenTask={onOpenTask} />
+        {/* 时间线的动词与决定区/底栏同源（同一份 actions.advanceLabel，issue #228 AC13）：末段那条 advance 记录读
+            「完成 · 阶段完成」，中间段与首段仍是「推进 · 阶段完成」；notes 里的动作值不动，本组件不在这判段位。 */}
+        <StageTimeline
+          notes={stage?.notes ?? []}
+          onOpenTask={onOpenTask}
+          advanceLabel={actions.advanceLabel}
+        />
       </section>
       <section className="ui-stage-panel__section">
         <div className="ui-stage-panel__sectionHead">
