@@ -24,6 +24,9 @@ export interface StageRecordTabProps {
 
 export function StageRecordTab({ projectId, projectStageId, onOpenTask }: StageRecordTabProps) {
   const [stages, setStages] = useState<Stage[]>([])
+  // 配置里的阶段总数 M（`GET /v1/stages` 的 `stage_total`）：与阶段列表**成对**喂给 stageActions，
+  // 只传其一（或隔一次刷新才传）会让段位判错——列表最大 ordinal 对不上 M 时派生会把末段当中间段。
+  const [stageTotal, setStageTotal] = useState(0)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
 
@@ -32,6 +35,7 @@ export function StageRecordTab({ projectId, projectStageId, onOpenTask }: StageR
     try {
       const result = await api.listStages(projectId)
       setStages(result.items ?? [])
+      setStageTotal(result.stage_total ?? 0)
       setError('')
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause))
@@ -49,14 +53,18 @@ export function StageRecordTab({ projectId, projectStageId, onOpenTask }: StageR
     [stages, projectStageId],
   )
 
-  // 只读派生：本页签不渲染动作按钮，但 StageSettlement 的「重新结算」禁用理由要读同一份派生
+  // 只读派生：与阶段面板同源（同一份 stageActions），入参也成对——本项目阶段列表 + 配置总数
+  // stage_total。段位算得出来，末段的 advanceLabel 才是「完成」，时间线那条 advance 记录才与面板逐字一致。
+  // 本页签仍然只读：这份派生只被时间线与 StageSettlement 的只读档读走，不产生任何写入口。
   const actions = useMemo(
     () =>
       stageActions(stage, {
         openTasks: [],
         settling: Boolean(stage?.settling_task_id) && !stage?.settled_at,
+        stages,
+        stageTotal,
       }),
-    [stage],
+    [stage, stages, stageTotal],
   )
 
   if (loading && stage === null) {
@@ -133,7 +141,7 @@ export function StageRecordTab({ projectId, projectStageId, onOpenTask }: StageR
           <h3 className="fx-detail__section-title">时间线</h3>
           <span className="fx-detail__section-hint">阶段动作流水</span>
         </header>
-        <StageTimeline notes={stage.notes ?? []} onOpenTask={onOpenTask} />
+        <StageTimeline notes={stage.notes ?? []} onOpenTask={onOpenTask} advanceLabel={actions.advanceLabel} />
       </section>
 
       {/* 说明句与出口：出口（打开阶段）在底部操作条上，见 TaskDetailRoute 的 footer */}
