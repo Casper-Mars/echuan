@@ -409,7 +409,7 @@ export function createV3WriteTools(options: EchuanToolOptions): ToolDefinition[]
     ),
     writeTool(
       'echuan_task_update',
-      '修改未领取任务（PATCH /v1/tasks?id=）：title / description_md / context_md / priority。',
+      '修改未领取任务（PATCH /v1/tasks?id=）：title / description_md / context_md / priority。只更新传入字段，未传保持原值，空串 / 0 表示清空。',
       {
         id: { type: 'string', required: true },
         title: { type: 'string', required: true },

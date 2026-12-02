@@ -57,7 +57,10 @@ func TestCreateProjectAndLifecycle(t *testing.T) {
 		t.Fatalf("open projects = %d, want 2", len(list))
 	}
 
-	if err := UpdateProjectContext(ctx, st, "APP-1", "登录改造 v2", "新上下文", "cto", testNow); err != nil {
+	if err := UpdateProjectContext(ctx, st, UpdateProjectInput{
+		ProjectID: "APP-1", Name: strPtr("登录改造 v2"), ContextMD: strPtr("新上下文"),
+		Actor: "cto", Now: testNow,
+	}); err != nil {
 		t.Fatalf("UpdateProjectContext: %v", err)
 	}
 	updated, err := GetProject(ctx, st.Read(), "APP-1")

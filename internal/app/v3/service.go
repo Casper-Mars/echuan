@@ -202,22 +202,42 @@ func (s *Service) ListTasks(ctx context.Context, filter storev3.TaskFilter) ([]s
 	return tasks, Translate(err)
 }
 
-// UpdateTaskRequest edits an unclaimed task.
-type UpdateTaskRequest struct {
-	TaskID        string
-	Title         string
-	DescriptionMD string
-	ContextMD     string
-	Priority      int
+// TaskReviewStates reports the current status of the given tasks. The IM card
+// poller asks it before closing a card, so the answer has to come from the task
+// table, not from any cached projection.
+func (s *Service) TaskReviewStates(ctx context.Context, taskIDs []string) (map[string]enum.TaskStatus, error) {
+	states, err := storev3.TaskReviewStates(ctx, s.st.Read(), taskIDs)
+	return states, Translate(err)
 }
 
-// UpdateTask edits title/description/context/priority.
+// UpdateTaskRequest edits an unclaimed task. Every field is optional: nil means
+// "not supplied" and leaves the stored value untouched, while a supplied zero
+// value ("", 0) does clear it — that is the whole B4 contract in one struct.
+// Title stays required when it is supplied: a card without a title cannot be
+// reviewed or found in a board column.
+type UpdateTaskRequest struct {
+	TaskID        string
+	Title         *string
+	DescriptionMD *string
+	ContextMD     *string
+	Priority      *int
+}
+
+// UpdateTask edits only the supplied fields of a pending or ready task.
 func (s *Service) UpdateTask(ctx context.Context, req UpdateTaskRequest) (storev3.Task, error) {
 	if strings.TrimSpace(req.TaskID) == "" {
 		return storev3.Task{}, invalid("task_id is required")
 	}
-	if strings.TrimSpace(req.Title) == "" {
-		return storev3.Task{}, invalid("title is required")
+	if req.Title == nil && req.DescriptionMD == nil && req.ContextMD == nil && req.Priority == nil {
+		return storev3.Task{}, invalidField("body",
+			"at least one of title, description_md, context_md, priority is required")
+	}
+	if req.Title != nil {
+		trimmed := strings.TrimSpace(*req.Title)
+		if trimmed == "" {
+			return storev3.Task{}, invalid("title is required")
+		}
+		req.Title = &trimmed
 	}
 	task, err := storev3.UpdateTaskContent(ctx, s.st, storev3.UpdateTaskContentInput{
 		TaskID:        req.TaskID,

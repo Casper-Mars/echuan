@@ -244,23 +244,39 @@ func (s *ProjectService) ListProjects(ctx context.Context, filter ProjectFilter)
 	return projects, Translate(err)
 }
 
-// UpdateProjectRequest edits the container metadata.
+// UpdateProjectRequest edits the container metadata. Nil means "not supplied":
+// a PATCH that sends only name keeps the project background, and one that sends
+// only context_md keeps the name (B4).
 type UpdateProjectRequest struct {
 	ProjectID string
-	Name      string
-	ContextMD string
+	Name      *string
+	ContextMD *string
 	Actor     string
 }
 
-// UpdateProject edits name and background context.
+// UpdateProject edits only the supplied container fields.
 func (s *ProjectService) UpdateProject(ctx context.Context, req UpdateProjectRequest) (storev3.Project, error) {
 	if strings.TrimSpace(req.ProjectID) == "" {
 		return storev3.Project{}, invalid("project_id is required")
 	}
-	if strings.TrimSpace(req.Name) == "" {
-		return storev3.Project{}, invalid("name is required")
+	if req.Name == nil && req.ContextMD == nil {
+		return storev3.Project{}, invalidField("body", "at least one of name, context_md is required")
 	}
-	if err := storev3.UpdateProjectContext(ctx, s.st, req.ProjectID, req.Name, req.ContextMD, req.Actor, formatTime(s.now())); err != nil {
+	if req.Name != nil {
+		trimmed := strings.TrimSpace(*req.Name)
+		if trimmed == "" {
+			return storev3.Project{}, invalid("name is required")
+		}
+		req.Name = &trimmed
+	}
+	err := storev3.UpdateProjectContext(ctx, s.st, storev3.UpdateProjectInput{
+		ProjectID: req.ProjectID,
+		Name:      req.Name,
+		ContextMD: req.ContextMD,
+		Actor:     req.Actor,
+		Now:       formatTime(s.now()),
+	})
+	if err != nil {
 		return storev3.Project{}, Translate(err)
 	}
 	return s.GetProject(ctx, req.ProjectID)

@@ -285,6 +285,12 @@ export interface V3TaskCreateInput {
   depends_on?: string[]
 }
 
+/**
+ * `PATCH /v1/tasks?id=`（operationId `updateTask`）的请求体。
+ * 只更新传入的字段：未传（`undefined`）的字段保持库里原值，空串 / `0` 表示清空。
+ * `title` 传入时必填（空串是 400）——无标题的卡既没法审，也没法在看板上找到；
+ * 一个字段都不传同样是 400，已开始的任务是 409。
+ */
 export interface V3TaskUpdateInput {
   title: string
   description_md?: string
@@ -305,6 +311,10 @@ export interface V3Client {
     limit?: number
   }): Promise<ApiResult<V3List<V3Project>>>
   createV3Task(input: V3TaskCreateInput): Promise<ApiResult<V3Task>>
+  /**
+   * 修改未领卡（`PATCH /v1/tasks?id=`）：只更新传入字段，未传保持原值，空串 / `0` 表示清空；
+   * `title` 传入时必填。见 {@link V3TaskUpdateInput}。
+   */
   updateV3Task(input: { id: string; body: V3TaskUpdateInput }): Promise<ApiResult<V3Task>>
   getV3Task(input: { id: string }): Promise<ApiResult<V3Task>>
   listV3Tasks(query?: {
