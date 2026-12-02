@@ -305,6 +305,43 @@ type v3CreateProjectRequest struct {
 	// Declared as a string on purpose — a number / object / boolean is refused
 	// by the decoder as details.field = start_stage before any write happens.
 	StartStage string `json:"start_stage"`
+	// Tasks are the business tasks that pre-fill the stage (issue #229). A
+	// non-empty array suppresses the stage's opening orchestration card; absent,
+	// null and [] all mean "no pre-filled work" and keep today's behaviour.
+	//
+	// The decoder is strict (DisallowUnknownFields) and caps the body at 1 MiB,
+	// so a misspelt field inside an entry is a 400 and an oversized body a 413
+	// without any extra code here.
+	Tasks []v3CreateProjectTaskRequest `json:"tasks"`
+}
+
+// v3CreateProjectTaskRequest is one entry of the tasks array. It mirrors
+// createTaskRequest minus project_id (the project is the one being created) and
+// adds the attachments that belong to the task. Nothing is resolved here: kind
+// stays the client spelling, and the application layer owns the static checks
+// (issue #229 §1.1 / §1.2).
+type v3CreateProjectTaskRequest struct {
+	TaskID        string   `json:"task_id"`
+	ParentTaskID  string   `json:"parent_task_id"`
+	Kind          string   `json:"kind"`
+	Title         string   `json:"title"`
+	DescriptionMD string   `json:"description_md"`
+	ContextMD     string   `json:"context_md"`
+	Priority      int      `json:"priority"`
+	MaxAttempts   int      `json:"max_attempts"`
+	DependsOn     []string `json:"depends_on"`
+	// Attachments is decoded and carried through; material existence and role
+	// validity are the write step's checks, not this one's.
+	Attachments []v3CreateProjectTaskAttachment `json:"attachments"`
+}
+
+// v3CreateProjectTaskAttachment is one attachment of a pre-filled task: the
+// material it points at, the role it plays (input / output) and its display
+// order inside the task.
+type v3CreateProjectTaskAttachment struct {
+	MaterialID string `json:"material_id"`
+	Role       string `json:"role"`
+	SortNo     int    `json:"sort_no"`
 }
 
 func (h *v3Handler) createProject(w http.ResponseWriter, r *http.Request) {
@@ -318,6 +355,7 @@ func (h *v3Handler) createProject(w http.ResponseWriter, r *http.Request) {
 		Name:       body.Name,
 		ContextMD:  body.ContextMD,
 		StartStage: body.StartStage,
+		Tasks:      projectTaskRequests(body.Tasks),
 		Actor:      ActorFromContext(r.Context()),
 	})
 	if err != nil {
@@ -326,6 +364,37 @@ func (h *v3Handler) createProject(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Location", "/v1/projects?id="+project.ProjectID)
 	writeJSON(w, http.StatusCreated, v3ProjectDTO(project))
+}
+
+// projectTaskRequests maps the decoded tasks array onto the application-layer
+// request. It is a straight copy: the HTTP layer owns the wire spelling of a
+// kind (raw string in), the application layer owns resolving it (issue #229
+// §1.1 / §1.2).
+func projectTaskRequests(tasks []v3CreateProjectTaskRequest) []appv3.CreateProjectTaskRequest {
+	out := make([]appv3.CreateProjectTaskRequest, 0, len(tasks))
+	for _, task := range tasks {
+		attachments := make([]appv3.CreateProjectTaskAttachment, 0, len(task.Attachments))
+		for _, attachment := range task.Attachments {
+			attachments = append(attachments, appv3.CreateProjectTaskAttachment{
+				MaterialID: attachment.MaterialID,
+				Role:       attachment.Role,
+				SortNo:     attachment.SortNo,
+			})
+		}
+		out = append(out, appv3.CreateProjectTaskRequest{
+			TaskID:        task.TaskID,
+			ParentTaskID:  task.ParentTaskID,
+			Kind:          task.Kind,
+			Title:         task.Title,
+			DescriptionMD: task.DescriptionMD,
+			ContextMD:     task.ContextMD,
+			Priority:      task.Priority,
+			MaxAttempts:   task.MaxAttempts,
+			DependsOn:     task.DependsOn,
+			Attachments:   attachments,
+		})
+	}
+	return out
 }
 
 func (h *v3Handler) listOrGetProject(w http.ResponseWriter, r *http.Request) {

@@ -274,66 +274,96 @@ func clearStageSettlementTx(ctx context.Context, tx *sql.Tx, stagePK int64, now 
 // the insert, so "which stage" and "is that kind allowed" cannot disagree with the
 // row that lands.
 //
+// It is the thin wrapper over CreateBusinessTaskTx: it owns the transaction when
+// the caller has none, and nothing else. Every rule lives in the core, so a
+// caller that already holds a transaction gets the same answer as this path.
+//
 // A platform kind never reaches this function: the application layer answers 400
 // platform_kind first (§6.6).
 func CreateBusinessTask(ctx context.Context, s *storedb.Store, in CreateTaskInput) (Task, error) {
 	var out Task
 	err := s.Tx(ctx, func(tx *sql.Tx) error {
-		var (
-			stagePK    int64
-			stageID    string
-			stageKey   string
-			stageLabel string
-			kindsJSON  string
-		)
-		err := tx.QueryRowContext(ctx, `
-			SELECT ps.id, ps.stage_id, ps.stage_key, ps.stage_label, ps.kinds_json
-			  FROM project_stages ps JOIN projects p ON p.id = ps.project_id
-			 WHERE p.project_id = ? AND ps.status = ?`,
-			in.ProjectID, int(enum.StageOpen)).
-			Scan(&stagePK, &stageID, &stageKey, &stageLabel, &kindsJSON)
-		if errors.Is(err, sql.ErrNoRows) {
-			// A project whose stages have all completed answers 409 no_open_stage
-			// (§7.10); a project that does not exist is a 404. This second read is
-			// what lets the caller tell those two apart.
-			var exists int
-			if qerr := tx.QueryRowContext(ctx,
-				"SELECT COUNT(*) FROM projects WHERE project_id = ?", in.ProjectID).Scan(&exists); qerr != nil {
-				return fmt.Errorf("v3: check project %s: %w", in.ProjectID, qerr)
-			}
-			if exists == 0 {
-				return fmt.Errorf("%w: %s", ErrProjectNotFound, in.ProjectID)
-			}
-			return fmt.Errorf("%w: project %s", ErrNoOpenStage, in.ProjectID)
-		}
-		if err != nil {
-			return fmt.Errorf("v3: resolve open stage of %s: %w", in.ProjectID, err)
-		}
-		whitelist, err := decodeKinds(kindsJSON, stageID)
-		if err != nil {
-			return err
-		}
-		allowed := false
-		for _, id := range whitelist {
-			if id == int(in.Kind) {
-				allowed = true
-				break
-			}
-		}
-		if !allowed {
-			return &KindNotInStageError{
-				Kind:       in.Kind,
-				StageKey:   stageKey,
-				StageLabel: stageLabel,
-				Available:  whitelist,
-			}
-		}
-
-		in.ProjectStageID = stageID
-		out, err = CreateTaskTx(ctx, tx, in)
+		var err error
+		out, err = CreateBusinessTaskTx(ctx, tx, in)
 		return err
 	})
 	return out, err
+}
+
+// CreateBusinessTaskTx is CreateBusinessTask inside a caller-owned transaction.
+// It is the seam a caller uses to create a business card atomically with the
+// change that justifies it, the same way CreateTaskTx serves CreateTask: the open
+// stage of the project is resolved, the whitelist of that stage is enforced and
+// the card is inserted, all on tx.
+//
+// The transaction lifecycle stays with the caller: this function never begins,
+// commits or rolls back. It also never re-reads anything the caller already
+// decided, so a card it creates is visible to the rest of the caller's
+// transaction and disappears with it on rollback.
+func CreateBusinessTaskTx(ctx context.Context, tx *sql.Tx, in CreateTaskInput) (Task, error) {
+	stage, err := openStageForCardTx(ctx, tx, in.ProjectID)
+	if err != nil {
+		return Task{}, err
+	}
+	if err := requireKindInStage(stage, in.Kind); err != nil {
+		return Task{}, err
+	}
+	in.ProjectStageID = stage.stageID
+	return CreateTaskTx(ctx, tx, in)
+}
+
+// openStageForCardTx resolves the open stage a new business card belongs to
+// (§7.2 steps 1-2). It is the first of the two decisions the gate makes, and the
+// only place task creation answers "which stage, and does the project even have
+// one".
+func openStageForCardTx(ctx context.Context, tx *sql.Tx, projectID string) (gateStage, error) {
+	stages, err := stagesTx(ctx, tx, ` WHERE p.project_id = ? AND ps.status = ?`,
+		projectID, int(enum.StageOpen))
+	if err != nil {
+		return gateStage{}, fmt.Errorf("v3: resolve open stage of %s: %w", projectID, err)
+	}
+	if len(stages) == 0 {
+		// A project whose stages have all completed answers 409 no_open_stage
+		// (§7.10); a project that does not exist is a 404. This second read is
+		// what lets the caller tell those two apart.
+		var exists int
+		if qerr := tx.QueryRowContext(ctx,
+			"SELECT COUNT(*) FROM projects WHERE project_id = ?", projectID).Scan(&exists); qerr != nil {
+			return gateStage{}, fmt.Errorf("v3: check project %s: %w", projectID, qerr)
+		}
+		if exists == 0 {
+			return gateStage{}, fmt.Errorf("%w: %s", ErrProjectNotFound, projectID)
+		}
+		return gateStage{}, fmt.Errorf("%w: project %s", ErrNoOpenStage, projectID)
+	}
+	return stages[0], nil
+}
+
+// requireKindInStage is the second decision: the kind must be in the whitelist
+// snapshot of the stage (§7.2 step 3). It is the only place a business kind is
+// compared against a stage whitelist, so every task-creation path — the wrapper,
+// the transaction core and whoever calls the core next — refuses the same kinds
+// and reports the same accepted ids in the same order.
+//
+// An empty whitelist is a refusal, not an allow: a stage whose snapshot lists no
+// business kind accepts no hand-created card, and the error then carries no
+// available id at all.
+func requireKindInStage(stage gateStage, kind enum.TaskKind) error {
+	whitelist, err := decodeKinds(stage.kindsJSON, stage.stageID)
+	if err != nil {
+		return err
+	}
+	for _, id := range whitelist {
+		if id == int(kind) {
+			return nil
+		}
+	}
+	return &KindNotInStageError{
+		Kind:       kind,
+		StageKey:   stage.key,
+		StageLabel: stage.label,
+		Available:  whitelist,
+	}
 }
 
 // SettleInput is the write model for SettleStage. Now and Card are only used when

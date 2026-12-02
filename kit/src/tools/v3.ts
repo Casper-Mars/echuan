@@ -471,10 +471,16 @@ export function createV3WriteTools(options: EchuanToolOptions): ToolDefinition[]
     ),
     writeTool(
       'echuan_project_create',
-      '创建项目容器（POST /v1/projects）：product_id / name / context_md / start_stage；不会创建任何任务。'
+      '创建项目容器（POST /v1/projects）：product_id / name / context_md / start_stage / tasks。'
+        + ' 不传 tasks 时不产生业务工作（只有项目容器、阶段行与开场编排卡）；'
+        + ' tasks 是可选数组，每条给 kind / title（必填，与 echuan_task_create 同一口径）、'
+        + 'task_id / parent_task_id / description_md / context_md / priority / max_attempts / depends_on，'
+        + '这些任务与它们的附件跟项目在同一个事务里落库：要么全写，要么一条都不写。'
+        + ' 每条任务可带 attachments（数组）：每项 material_id（必填）+ role（input / output）+ sort_no'
+        + '（缺省由平台取 0，不传就不要自己补）；附件挂在那条任务上，随任务一起出现在项目素材视图里。'
         + ' start_stage 是配置里的阶段 name（如 delivery），可指定从哪个阶段起步，缺省为第一个阶段；'
         + '指定后只物化该段及其后的阶段（ordinal 沿用配置位置，被跳过的阶段在项目里不存在，'
-        + '也不能做结算 / 回退 / 挂任务的目标）。',
+        + '也不能做结算 / 回退 / 挂任务的目标）；预置的任务都落在起步阶段，kind 必须在该阶段白名单里。',
       {
         product_id: { type: 'string', required: true },
         name: { type: 'string', required: true },
@@ -483,13 +489,53 @@ export function createV3WriteTools(options: EchuanToolOptions): ToolDefinition[]
           type: 'string',
           description: '起始阶段 name（见 echuan_stage_list 的阶段序列）；省略 = 第一个阶段',
         },
+        tasks: {
+          type: 'array',
+          description: '可选；不传 = 不产生业务工作。每项是一条业务卡（kind / title 必填），可带 attachments。',
+          items: {
+            type: 'object',
+            additionalProperties: true,
+            properties: {
+              kind: {
+                type: 'string',
+                required: true,
+                description: '业务任务类型 name（见 echuan_stage_list；不能是 orchestrate / settle）',
+              },
+              title: { type: 'string', required: true },
+              task_id: { type: 'string', description: '可选；缺省由平台生成 t_<ULID>（生成的就无法被 depends_on 引用）' },
+              parent_task_id: { type: 'string' },
+              description_md: { type: 'string' },
+              context_md: { type: 'string' },
+              priority: { type: 'integer' },
+              max_attempts: { type: 'integer' },
+              depends_on: { type: 'array', items: { type: 'string' } },
+              attachments: {
+                type: 'array',
+                description: '可选；挂在这条任务上的素材',
+                items: {
+                  type: 'object',
+                  additionalProperties: true,
+                  properties: {
+                    material_id: { type: 'string', required: true },
+                    role: { type: 'string', description: 'input / output（平台要求，缺了 400）' },
+                    sort_no: { type: 'integer', description: '可选；缺省由平台取 0，不传就不要自己补' },
+                  },
+                },
+              },
+            },
+          },
+        },
       },
       async args => {
+        // tasks 原样透传：不 trim、不补默认值、不重排——「调用方给的」与「发出去的」必须一致
+        // （尤其 sort_no：缺省不发明）。空数组 / 不传都落 undefined，即「没有业务工作」。
+        const tasks = Array.isArray(args.tasks) && args.tasks.length > 0 ? args.tasks : undefined
         const result = await client.createV3Project({
           product_id: requireText(args.product_id, 'product_id'),
           name: requireText(args.name, 'name'),
           context_md: typeof args.context_md === 'string' ? args.context_md : undefined,
           start_stage: typeof args.start_stage === 'string' ? args.start_stage : undefined,
+          tasks,
         } as any)
         if (result.kind === 'empty') throw new EchuanValidationError('平台返回 204', 'unexpected_empty', 'project_id')
         return { kind: 'project_created', project: result.data, text: formatV3ProjectCreated(result.data) }

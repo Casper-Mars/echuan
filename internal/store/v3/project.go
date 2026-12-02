@@ -61,6 +61,17 @@ func CreateProject(ctx context.Context, s *storedb.Store, in CreateProjectInput)
 			}
 		}
 
+		// The pre-filled tasks are part of the same fact (issue #229 §1.3): the
+		// project, its stage rows, the tasks, their dependency edges and their
+		// attachments are written in this transaction, in the order the caller
+		// computed, so a rejected task list leaves no project behind — and a
+		// half-built project can never be observed.
+		if len(in.Tasks) > 0 {
+			if err := insertProjectTasksTx(ctx, tx, projectID, in.Tasks, in.Now); err != nil {
+				return err
+			}
+		}
+
 		out = Project{
 			ID:          pk,
 			ProjectID:   projectID,
