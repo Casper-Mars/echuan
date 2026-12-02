@@ -242,7 +242,9 @@ export function stageActions(stage: Stage | null, input: StageActionsInput): Sta
     reason = '结算任务在跑：等编排 agent 交回结果，再决定。'
     reasonTone = 'warn'
   } else if (!settled) {
-    reason = '先结算，再决定：推进要求这条阶段上已经有结算结果。'
+    // 动词按段位换词（PRD AC11 / §4.4）：末段与唯一段是「完成要求…」，首段与中间段保持
+    // 「推进要求…」原文。这里写死「推进」会让末段的原因行露出一句 PRD 明确禁止的「推进」字样。
+    reason = `先结算，再决定：${advanceLabel}要求这条阶段上已经有结算结果。`
     reasonTone = 'warn'
     reasonAction = 'settle'
   } else if (openTaskIds.length > 0) {
