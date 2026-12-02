@@ -61,7 +61,7 @@
 3. 现有任务**不为空** → 逐条判断是否受上游变更影响：受影响就**新建**调整任务（`depends_on` 指向受影响的旧任务），不要删已完成的任务，也不要改动别人在跑的任务。
 4. 只用白名单里的业务类型；**不要建 `orchestrate` / `settle`**（平台类型，本地会拒），也不要建其它阶段的任务。
 5. 交付用 `echuan_task_report`，`summary_md` 写**说明**而不是业务交付物：建了（或调整了）哪些任务、每条为什么、还差什么、哪些判断需要人确认。
-6. 交付后任务进 `in_review`，等人 decide。被驳回时按 `reason` 只补被指出的那部分，用同一个 `lease_id` 重交。
+6. 交付后任务进 `in_review`，等人 decide。被驳回时按 `reason` 只补被指出的那部分，用同一个 `lease_id` 重交。**例外**：若该类型配置 `skipReview: true`，平台收到报告后直接记 `done`（不进入 `in_review`，不需要人 decide）——以 report 回包的 `status` 为准。
 
 ## 4. 结算任务协议（领到 `settle`）
 
@@ -107,6 +107,7 @@ Agent 不改状态、不改优先级、不取消任务。
 
 - `dev` 卡：`echuan_task_report(task_id, lease_id, summary_md=...)`，平台落成 report 资料并转 `in_review`。
 - 阶段卡：同样的调用，`summary_md` 就是需求 / 方案 / 计划正文。
+- 免审类型（配置 `skipReview: true`）：平台收到报告后直接记 `done`，不进入 `in_review`、不需要人 decide；以 report 回包的 `status` 为准，工具回显里也不会让你去等验收。
 - `breakdown` 的 `summary_md` 是 JSON 文档：
 
   ```json

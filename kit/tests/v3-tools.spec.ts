@@ -670,6 +670,40 @@ describe('echuan_stage_list：配置两段（类型目录 + 阶段序列）', ()
     expect(text).toContain('- #1 intake｜label=立项｜白名单：空｜最后阶段')
   })
 
+  // issue #221：平台侧 scheme 升到 4（PR #219 只加了任务类型级 skipReview，回包形状没变），
+  // kit 曾按 scheme === 3 严格相等判定，把所有 echuan 工具打成 incompatible_platform。
+  it('scheme=4 的真实回包（形状与 3 一致）→ 正常渲染两段，不抛错', async () => {
+    const getV3Flow = vi.fn().mockResolvedValue(ok({ ...flow, scheme: 4 }))
+    const { byName } = buildOptions({ getV3Flow })
+
+    const { text } = await runAndRender(byName, 'echuan_stage_list')
+
+    // 段一在首行：scheme 4 是已验证版本，不该在段一之前插提示行。
+    expect(text.split('\n')[0]).toBe('任务类型（共 6 个；建任务只能填 platform=false 的 name）')
+    expect(text).toContain('- [1] requirement｜label=需求｜素材类型=requirement')
+    expect(text).toContain('- [5] orchestrate｜label=编排｜素材类型=report｜平台类型（不能手工建）')
+    expect(text).toContain('阶段（共 3 个；按此顺序执行，一个项目同时只有一个 open）')
+    expect(text).toContain('- #1 requirement｜label=需求｜白名单：requirement')
+    expect(text).toContain('- #3 dev｜label=开发｜白名单：dev｜最后阶段')
+    expect(text).not.toContain('高于本 kit 验证过')
+  })
+
+  it('scheme=5 的回包 → 按形状放行，输出带提示行且两段照常渲染', async () => {
+    const getV3Flow = vi.fn().mockResolvedValue(ok({ ...flow, scheme: 5 }))
+    const { byName } = buildOptions({ getV3Flow })
+
+    const { text } = await runAndRender(byName, 'echuan_stage_list')
+
+    // 提示要在段一之前，并说清 scheme 号与「没验证过、按形状放行」。
+    const noticeIndex = text.indexOf('高于本 kit 验证过')
+    expect(noticeIndex).toBeGreaterThan(-1)
+    expect(noticeIndex).toBeLessThan(text.indexOf('任务类型（共 6 个'))
+    expect(text).toContain('scheme=5')
+    expect(text).toContain('按回包形状判定放行')
+    expect(text).toContain('任务类型（共 6 个')
+    expect(text).toContain('阶段（共 3 个')
+  })
+
   it('无入参、在 READ_TOOL_NAMES 里，描述写明两段配置', () => {
     const { byName } = buildOptions({})
     const tool = byName.get('echuan_stage_list')!
@@ -702,7 +736,7 @@ describe('echuan_stage_list：配置两段（类型目录 + 阶段序列）', ()
   })
 })
 
-describe('echuan_stage_list：不兼容平台必须显式报错，不静默降级（0.9.0，方案 §10.2 R2）', () => {
+describe('echuan_stage_list：不兼容平台必须显式报错，不静默降级（0.9.0 起，方案 §10.2 R2）', () => {
   const cases: Array<[string, unknown]> = [
     ['scheme=2 的老回包（只有 stages[]，带 description）', {
       default: false,
@@ -727,6 +761,12 @@ describe('echuan_stage_list：不兼容平台必须显式报错，不静默降�
       kinds: [{ id: 1, name: 'requirement', label: '需求', material: 'requirement' }],
       stages: [{ id: 1, name: 'requirement', label: '需求', closing: true, kinds: ['requirement'] }],
     }],
+    // 放行新 scheme 不等于放松形状校验：scheme 4 缺 kinds[] 条目字段照旧报错。
+    ['scheme=4 但 kinds[] 条目缺 platform 标记', {
+      scheme: 4,
+      kinds: [{ id: 1, name: 'requirement', label: '需求', material: 'requirement' }],
+      stages: [{ id: 1, name: 'requirement', label: '需求', closing: true, kinds: ['requirement'] }],
+    }],
   ]
 
   for (const [label, payload] of cases) {
@@ -737,8 +777,14 @@ describe('echuan_stage_list：不兼容平台必须显式报错，不静默降�
       const tool = byName.get('echuan_stage_list')!
       await expect(tool.execute({} as any, {} as any)).rejects.toThrow(/incompatible_platform/)
       await expect(tool.execute({} as any, {} as any)).rejects.toThrow(/不兼容/)
-      // 报错里必须给出可执行的下一步，而不是只说「形状不对」。
-      await expect(tool.execute({} as any, {} as any)).rejects.toThrow(/scheme 3/)
+
+      const message = await tool.execute({} as any, {} as any).then(
+        () => '',
+        (error: unknown) => (error as Error).message,
+      )
+      // 报错里必须给出可执行的下一步，而不是只说「形状不对」；且不再写死 kit 版本号。
+      expect(message).toMatch(/scheme ≥ 3/)
+      expect(message).not.toContain('kit 0.9.0')
       expect(getV3Flow).toHaveBeenCalled()
     })
   }
@@ -926,6 +972,41 @@ describe('V3 写工具：成功即带关键编号的确认文本', () => {
     expect(text).toContain('task_id：t_1')
     expect(text).toContain('material_id：m_1')
     expect(text).toContain('待验收（in_review）')
+  })
+
+  // issue #221：免审类型（flow.kinds[].skipReview: true）交付时平台直接记 done，
+  // 标题再写「转入待验收」就会和回包状态打架。
+  it('task_report 在 status=done（免审类型）下不回显「待验收」', async () => {
+    const reportV3Task = vi.fn().mockResolvedValue(ok({ ...task, status: 'done' }))
+    const { byName } = buildOptions({ reportV3Task, createV3Material: vi.fn() })
+
+    const { text } = await runAndRender(byName, 'echuan_task_report', {
+      task_id: 't_1',
+      lease_id: 'l_1',
+      material_id: 'm_1',
+    })
+    expect(text).toContain('任务已完成（该类型免审，平台直接归档）')
+    expect(text).toContain('已完成（done）')
+    expect(text).toContain('skipReview')
+    // 不能出现「待验收」这个待办语义：标题不回「转入待验收」，下一步也不让人等验收结论。
+    // （下一步原文是「无需等待验收」，字面上含「待验收」三个字，所以按整句断言。）
+    expect(text).not.toContain('任务转入待验收')
+    expect(text).not.toContain('等待平台验收结论')
+    expect(text).toContain('无需等待验收')
+  })
+
+  it('task_report 在 status=in_review 下保持「转入待验收」文案', async () => {
+    const reportV3Task = vi.fn().mockResolvedValue(ok({ ...task, status: 'in_review' }))
+    const { byName } = buildOptions({ reportV3Task, createV3Material: vi.fn() })
+
+    const { text } = await runAndRender(byName, 'echuan_task_report', {
+      task_id: 't_1',
+      lease_id: 'l_1',
+      material_id: 'm_1',
+    })
+    expect(text).toContain('报告已提交，任务转入待验收')
+    expect(text).toContain('下一步：等待平台验收结论')
+    expect(text).not.toContain('skipReview')
   })
 
   it('task_create 成功文本回显新任务编号', async () => {
