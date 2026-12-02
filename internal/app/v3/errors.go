@@ -70,6 +70,22 @@ func invalidField(field, format string, args ...any) *Error {
 	return err
 }
 
+// withField names the request field of an existing application error, keeping
+// its status, code and message. Callers use it where the answer already carries
+// a message worth keeping (the kind resolver's list of usable kinds,
+// platform_kind's explanation) but has to point at one field of the request
+// body — a combined create-project request reports tasks[i].kind, not "kind"
+// (issue #229 §6). A non-application error is returned unchanged.
+func withField(err error, field string) error {
+	var appErr *Error
+	if !errors.As(err, &appErr) {
+		return err
+	}
+	named := *appErr
+	named.Field = field
+	return &named
+}
+
 // FieldOf returns the request field carried by err ("" when err is not a
 // field-level application error).
 func FieldOf(err error) string {

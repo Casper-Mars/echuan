@@ -73,7 +73,12 @@ type CreateProjectRequest struct {
 	// exactly today's behaviour. A value the running flow does not know is a
 	// 400 whose details.field is start_stage; no row is created.
 	StartStage string
-	Actor      string
+	// Tasks are the business tasks the caller pre-fills the stage with (issue
+	// #229). They are validated here and — in this step of the work split — not
+	// written yet. A non-empty list also suppresses the stage's opening
+	// orchestration card (§5); see CreateProject.
+	Tasks []CreateProjectTaskRequest
+	Actor string
 }
 
 // CreateProject validates and inserts one project together with its stage rows
@@ -92,6 +97,14 @@ func (s *ProjectService) CreateProject(ctx context.Context, req CreateProjectReq
 	if err != nil {
 		return storev3.Project{}, err
 	}
+	// The task-level static checks are stage A of the combined request (§3): they
+	// run before anything is written, so a rejected task list leaves no project,
+	// no stage row and no task row behind. The normalised list is deliberately
+	// dropped: writing the tasks and their attachments is the next card of this
+	// work split, and this card must not leave a half-built write path behind.
+	if _, err := validateProjectTasks(s.flow, req.Tasks, s.now()); err != nil {
+		return storev3.Project{}, err
+	}
 	now := formatTime(s.now())
 	stages, err := s.newStageRows(now, start)
 	if err != nil {
@@ -105,7 +118,12 @@ func (s *ProjectService) CreateProject(ctx context.Context, req CreateProjectReq
 	// total (M, not the row count): a project that started at stage N of M must
 	// read as "第 N/M 阶段", not "第 1/(M-N+1) 阶段" (issue #209 A-3).
 	var openCard *storev3.PlatformCard
-	if len(stages) > 0 {
+	// §5 of issue #229: whether the stage opens with its card is decided by one
+	// fact and one fact only — the caller sent a non-empty tasks array. Absent,
+	// explicit null and [] all mean "no pre-filled work", so one length check
+	// covers the three spellings, and no start_stage / whitelist / configuration
+	// condition can drift the decision.
+	if len(stages) > 0 && len(req.Tasks) == 0 {
 		card, err := orchestrateCard(s.flow, s.now(), s.maxAttempts, orchestrateRequest{
 			stageLabel: stages[0].Label,
 			ordinal:    stages[0].Ordinal,
