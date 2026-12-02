@@ -221,6 +221,64 @@ func TestGateProjectOpensWithOrchestrationCard(t *testing.T) {
 	}
 }
 
+// TestGateProjectWithTasksSkipsOrchestrationCard is the "with tasks" half of
+// TestGateProjectOpensWithOrchestrationCard (tech design issue #229 §8.3): the
+// same project, created with the stage's first business tasks, opens with no
+// orchestration card at all and N business cards on the first stage. The case
+// above is left exactly as it was — this one is the second half of the split,
+// not a rewrite of it.
+func TestGateProjectWithTasksSkipsOrchestrationCard(t *testing.T) {
+	a := newGateServer(t)
+	a.seedProduct(t, "APP")
+
+	resp, payload := a.do(t, http.MethodPost, "/v1/projects", map[string]any{
+		"product_id": "APP", "name": "带任务的立项",
+		"tasks": []map[string]any{
+			{"kind": "requirement", "title": "需求一", "task_id": "t_req1"},
+			{"kind": "需求", "title": "需求二", "task_id": "t_req2"},
+		},
+	})
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("create project with tasks = %d (%s), want 201", resp.StatusCode, payload)
+	}
+	projectID := decodeBody[v3ProjectResponse](t, payload).ProjectID
+
+	stages := gateStages(t, a, projectID)
+	if len(stages) != 3 {
+		t.Fatalf("stages = %d, want 3", len(stages))
+	}
+	if stages[0].Status != enum.StageOpen {
+		t.Fatalf("first stage status = %s, want open", stages[0].Status)
+	}
+
+	// §7.1 step 3 is suppressed: no platform card was written for the open stage.
+	cards := stageCards(t, a, stages[0].StageID)
+	if len(cards) != 2 {
+		t.Fatalf("cards of the open stage = %d (%+v), want the 2 pre-filled business cards", len(cards), cards)
+	}
+	for _, card := range cards {
+		if card.Kind != "requirement" {
+			t.Errorf("card %s kind = %q, want requirement", card.TaskID, card.Kind)
+		}
+		if card.ProjectStageID == nil || *card.ProjectStageID != stages[0].StageID {
+			t.Errorf("card %s stage = %v, want the open stage %s", card.TaskID, card.ProjectStageID, stages[0].StageID)
+		}
+		if card.Status != enum.Ready {
+			t.Errorf("card %s status = %s, want ready", card.TaskID, card.Status)
+		}
+	}
+	if got := countRows(t, a, "SELECT COUNT(*) FROM tasks WHERE kind = ?", int(enum.Orchestrate)); got != 0 {
+		t.Errorf("orchestration cards = %d, want 0 (a pre-filled stage opens without one)", got)
+	}
+	// The other two stages are untouched: opening the project pre-fills the first
+	// stage only, so they hold no card at all yet.
+	for _, stage := range stages[1:] {
+		if got := stageCards(t, a, stage.StageID); len(got) != 0 {
+			t.Errorf("cards of stage %s = %+v, want none", stage.Key, got)
+		}
+	}
+}
+
 // ── §7.2 / §7.4 / §7.5: 白名单、结算落阶段、推进 ─────────────────────────
 
 func TestGateSettleAndAdvance(t *testing.T) {

@@ -227,16 +227,18 @@ func TestValidateProjectTasksRejectsDuplicateTaskID(t *testing.T) {
 // create-with-tasks request.
 func TestCreateProjectWithTasksWritesThem(t *testing.T) {
 	now := testClock
-	_, st := newTestService(t, &now)
+	tasksSvc, st := newTestService(t, &now)
 	seedProductOnly(t, st, "APP")
+	materialID := createMaterial(t, tasksSvc, "m_req")
 	projects := NewProjectService(st).WithClock(func() time.Time { return now })
 
 	project, err := projects.CreateProject(context.Background(), CreateProjectRequest{
 		ProductID: "APP",
 		Name:      "带任务的建项目",
 		Tasks: []CreateProjectTaskRequest{
-			{Kind: "requirement", Title: "写需求"},
-			{Kind: "需求", Title: "再写一条需求"},
+			{Kind: "requirement", Title: "写需求", TaskID: "t_a",
+				Attachments: []CreateProjectTaskAttachment{{MaterialID: materialID, Role: "input", SortNo: 1}}},
+			{Kind: "需求", Title: "再写一条需求", TaskID: "t_b"},
 		},
 	})
 	if err != nil {
@@ -270,6 +272,12 @@ func TestCreateProjectWithTasksWritesThem(t *testing.T) {
 	assertTaskCounts(t, st, 2, 2, "project created with tasks")
 	if got := countTasksOfProject(t, st, project.ProjectID); got != 2 {
 		t.Errorf("tasks of %s = %d, want 2", project.ProjectID, got)
+	}
+	// The third count of §8.3's split — 平台卡 0 张、业务卡 N 张、附件 M 条: the one
+	// attachment of the request lands with the same transaction (which task owns
+	// it, and in which role, is the AC2 case's business).
+	if got := countTable(t, st, "attachments"); got != 1 {
+		t.Errorf("attachments = %d, want 1 (the pre-filled task's attachment)", got)
 	}
 	tasks, err := storev3.ListTasks(context.Background(), st.Read(), storev3.TaskFilter{ProjectID: project.ProjectID})
 	if err != nil {

@@ -84,11 +84,15 @@ func TestCreateProjectWithTasksSkipsOpenCard(t *testing.T) {
 	}
 }
 
-// TestCreateProjectEmptyTasksKeepsOpenCard is AC4 / AC5 over HTTP: the three wire
-// spellings of "no pre-filled work" — the field absent, an explicit null and an
-// empty array — all keep today's behaviour. Each project gets exactly one
-// orchestration card and no business task.
-func TestCreateProjectEmptyTasksKeepsOpenCard(t *testing.T) {
+// TestCreateProjectEmptyTasksKeepsOpenCardAC4AC5 is AC4 / AC5 over HTTP: the
+// three wire spellings of "no pre-filled work" — the field absent, an explicit
+// null and an empty array — all keep today's behaviour. Each project gets exactly
+// one orchestration card and no business task, and the three spellings are
+// asserted the same way so AC5's "与 AC4 逐条相同" is what the case checks.
+//
+// The AC numbers are in the name so `go test ./internal/api -run AC4AC5` runs
+// this acceptance line on its own.
+func TestCreateProjectEmptyTasksKeepsOpenCardAC4AC5(t *testing.T) {
 	cases := []struct {
 		name string
 		body func(name string) map[string]any
