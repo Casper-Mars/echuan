@@ -555,6 +555,65 @@ describe('建项：requirement_md 必填且正文原样发送', () => {
   })
 })
 
+describe('建项 V3：tasks 只在非空数组时进 body（issue #229）', () => {
+  /** 请求体的原始字节：契约要求「不传 tasks 时与 tasks 出现之前逐字节一致」，只能按字符串比。 */
+  const rawBody = (init: RequestInit): string => String(init.body)
+
+  it('不传 / 空数组：body 与 tasks 出现之前逐字节一致，不多出 tasks 键', async () => {
+    const { calls, fetchImpl } = createFetch(() => jsonResponse({ project_id: 'APP-1' }))
+    const client = createClient(config, { fetchImpl })
+
+    await client.createV3Project({ product_id: 'APP', name: '新项目' })
+    await client.createV3Project({
+      product_id: 'APP',
+      name: '新项目',
+      context_md: '# 上下文\n',
+      start_stage: 'delivery',
+    })
+    // 契约：不传 / null / 空数组是同一件事——空数组不算「有任务」。
+    await client.createV3Project({ product_id: 'APP', name: '新项目', tasks: [] })
+
+    expect(calls).toHaveLength(3)
+    for (const call of calls) expect(new URL(call.url).pathname).toBe('/v1/projects')
+    // 键序 product_id → name →（context_md / start_stage：调用方给了才有），一个 tasks 都不多。
+    expect(rawBody(calls[0]!.init)).toBe('{"product_id":"APP","name":"新项目"}')
+    expect(rawBody(calls[1]!.init)).toBe(
+      '{"product_id":"APP","name":"新项目","context_md":"# 上下文\\n","start_stage":"delivery"}',
+    )
+    expect(rawBody(calls[2]!.init)).toBe('{"product_id":"APP","name":"新项目"}')
+  })
+
+  it('非空 tasks：写进 body（排在 start_stage 之后），attachments 原样、不发明 sort_no', async () => {
+    const { calls, fetchImpl } = createFetch(() => jsonResponse({ project_id: 'APP-1' }))
+    const client = createClient(config, { fetchImpl })
+
+    const tasks = [
+      {
+        task_id: 't_sol_design',
+        kind: 'design',
+        title: '出登录改造方案',
+        priority: 1,
+        attachments: [
+          { material_id: 'AGRDMDRSXYCNSG3RH2C6QOV5DY', role: 'input' as const, sort_no: 0 },
+          { material_id: 'AGRDMDRSXYCNSG3RH2C6QOV5DZ', role: 'input' as const },
+        ],
+      },
+      { task_id: 't_sol_breakdown', kind: 'breakdown', title: '拆解登录接口任务', depends_on: ['t_sol_design'], max_attempts: 3 },
+    ]
+
+    await client.createV3Project({ product_id: 'APP', name: '登录改造', start_stage: 'solution', tasks })
+
+    expect(calls).toHaveLength(1)
+    const body = bodyOf(calls[0]!.init) as Record<string, unknown>
+    expect(Object.keys(body)).toEqual(['product_id', 'name', 'start_stage', 'tasks'])
+    expect(body.tasks).toStrictEqual(tasks)
+    // 深比较之外再按字节核一次：缺省 sort_no 的附件不该被补出该键。
+    expect(JSON.stringify(body.tasks)).toBe(JSON.stringify(tasks))
+    const attachments = (body.tasks as Array<{ attachments: Array<Record<string, unknown>> }>)[0]!.attachments
+    expect(Object.keys(attachments[1]!)).toEqual(['material_id', 'role'])
+  })
+})
+
 describe('产品改/删：本地不拦参数，原样透传，由平台判定（决策 D2）', () => {
   it('updateProduct 带 product_id：不抛 EchuanValidationError，body 原样携带该键', async () => {
     const { calls, fetchImpl } = createFetch(() =>
