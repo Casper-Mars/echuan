@@ -70,7 +70,7 @@
 | AC25 | 409 stage_not_open 落点 | 弹层不关；换成 `这个阶段已经不在进行中了（409 stage_not_open）` + 主按钮 `刷新阶段`（造法：弹层打开后另一窗口回退掉该段）：`s3-gate-stale__ge1280/md768/lt768.png` | PASS |
 | AC26 | 首段「推进」提交 | `POST /v1/stages/advance`，`postData={"stage_id":"ps_01M8TTRWA1B0G84RRNBJ2ZDRW3","actor":"zhang"}`；成功后 `1:done 2:open 3:pending`：`evidence-r2b.json`、`s3-first-advance-after__*.png` | PASS |
 | AC27 | 首段 done 回退到首段 | `POST /v1/stages/rollback`，`postData={"target_stage_id":"ps_01M8TTRWDA806632GBTNJ9BDGM",…}` 与首段 stage_id 相同；回退后 `1:open`、`2:pending + suspended`、`3:pending`：`evidence-r2b.json`、`s3-first-done-after-rollback__*.png` | PASS |
-| AC28 | 末段 open 已结算时「重新结算」的禁用提示 | 点「重新结算」后（settle 响应人为拖慢 4s 抓提交中态）：桌面/平板在**结算区**可见那颗禁用，title = `正在提交：这一次决定还没回来，等它回来再动手。`；<768 的底栏那颗同样禁用同一条 title（桌面底栏本就不显示它）；原因行 `!正在提交：…` 不以「可以完成」结尾，提交完成后才回到 `已结算、业务任务全部完成：可以完成。`：`s3-last-open-resettle-busy__*.png`、`evidence-r2c.json` | PASS |
+| AC28 | 末段 open 已结算时「重新结算」的禁用提示 | 每个断点各做一次（先切好视口再点，settle 响应人为拖慢 8s，**截图前那一刻的 DOM 已确认是禁用态**）：桌面/平板在**结算区**可见那颗 `重新结算` disabled，title = `正在提交：这一次决定还没回来，等它回来再动手。`（同档底栏那颗 disabled 但被桌面 CSS 隐藏）；<768 档结算区与底栏两颗都可见、都 disabled、同一条 title；原因行 `!正在提交：…` 不以「可以完成」结尾，提交完成后才回到 `已结算、业务任务全部完成：可以完成。`：`s3-last-open-resettle-busy__ge1280/md768/lt768.png`、`evidence-r2f.json` | PASS |
 
 ## 回归面逐条（卡片第 6 项）
 
