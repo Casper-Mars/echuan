@@ -70,57 +70,88 @@ func GetMaterialByID(ctx context.Context, q storedb.Querier, id int64) (Material
 	return material, nil
 }
 
+// resolveMaterialPK resolves a material business id (`m_...`) onto its primary
+// key. It reads through the caller's transaction on purpose: a write that points
+// at a material resolves it at the moment the row lands, so the answer cannot be
+// stale by the time the attachment exists, and the write rolls back with the
+// transaction when the material is not there (ErrMaterialNotFound).
+func resolveMaterialPK(ctx context.Context, tx *sql.Tx, materialID string) (int64, error) {
+	var pk int64
+	if err := tx.QueryRowContext(ctx,
+		`SELECT id FROM materials WHERE material_id = ?`, materialID).Scan(&pk); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return 0, fmt.Errorf("%w: %s", ErrMaterialNotFound, materialID)
+		}
+		return 0, fmt.Errorf("v3: resolve material %s: %w", materialID, err)
+	}
+	return pk, nil
+}
+
 // Attach links one material to a project or a task. Exactly one owner must be
 // set; the database enforces the same rule.
 func Attach(ctx context.Context, s *storedb.Store, in AttachInput) (Attachment, error) {
+	var out Attachment
+	err := s.Tx(ctx, func(tx *sql.Tx) error {
+		var err error
+		out, err = AttachTx(ctx, tx, in)
+		return err
+	})
+	return out, err
+}
+
+// AttachTx is Attach inside a caller-owned transaction. It is the seam a caller
+// uses to link a material to a row it is writing in the same transaction — the
+// combined create-project request attaches the materials of a pre-filled task
+// (§1.3 of issue #229) — so "the task exists" and "its attachments exist" cannot
+// disagree. The transaction lifecycle stays with the caller.
+//
+// The owner rule is checked here, once, so the two entry points cannot drift: an
+// attachment has exactly one owner (project or task), never both and never
+// neither.
+func AttachTx(ctx context.Context, tx *sql.Tx, in AttachInput) (Attachment, error) {
 	if (in.ProjectID == "") == (in.TaskID == "") {
 		return Attachment{}, ErrInvalidAttachment
 	}
 
-	var out Attachment
-	err := s.Tx(ctx, func(tx *sql.Tx) error {
-		var (
-			projectPK *int64
-			taskPK    *int64
-		)
-		if in.ProjectID != "" {
-			pk, err := resolveProjectPK(ctx, tx, in.ProjectID)
-			if err != nil {
-				return err
-			}
-			projectPK = &pk
+	var (
+		projectPK *int64
+		taskPK    *int64
+	)
+	if in.ProjectID != "" {
+		pk, err := resolveProjectPK(ctx, tx, in.ProjectID)
+		if err != nil {
+			return Attachment{}, err
 		}
-		if in.TaskID != "" {
-			pk, err := resolveTaskPK(ctx, tx, in.TaskID)
-			if err != nil {
-				return err
-			}
-			taskPK = &pk
+		projectPK = &pk
+	}
+	if in.TaskID != "" {
+		pk, err := resolveTaskPK(ctx, tx, in.TaskID)
+		if err != nil {
+			return Attachment{}, err
 		}
+		taskPK = &pk
+	}
 
-		res, err := tx.ExecContext(ctx, `
-			INSERT INTO attachments (project_id, task_id, material_id, role, sort_no, create_time)
-			VALUES (?, ?, ?, ?, ?, ?)`,
-			projectPK, taskPK, in.MaterialID, in.Role, in.SortNo, in.Now)
-		if err != nil {
-			return fmt.Errorf("v3: insert attachment: %w", err)
-		}
-		pk, err := res.LastInsertId()
-		if err != nil {
-			return fmt.Errorf("v3: attachment id: %w", err)
-		}
-		out = Attachment{
-			ID:         pk,
-			ProjectID:  projectPK,
-			TaskID:     taskPK,
-			MaterialID: in.MaterialID,
-			Role:       in.Role,
-			SortNo:     in.SortNo,
-			CreateTime: in.Now,
-		}
-		return nil
-	})
-	return out, err
+	res, err := tx.ExecContext(ctx, `
+		INSERT INTO attachments (project_id, task_id, material_id, role, sort_no, create_time)
+		VALUES (?, ?, ?, ?, ?, ?)`,
+		projectPK, taskPK, in.MaterialID, in.Role, in.SortNo, in.Now)
+	if err != nil {
+		return Attachment{}, fmt.Errorf("v3: insert attachment: %w", err)
+	}
+	pk, err := res.LastInsertId()
+	if err != nil {
+		return Attachment{}, fmt.Errorf("v3: attachment id: %w", err)
+	}
+	return Attachment{
+		ID:         pk,
+		ProjectID:  projectPK,
+		TaskID:     taskPK,
+		MaterialID: in.MaterialID,
+		Role:       in.Role,
+		SortNo:     in.SortNo,
+		CreateTime: in.Now,
+	}, nil
 }
 
 // ListTaskAttachments lists attachments of one task, optionally by role.

@@ -36,13 +36,29 @@ func NewProjectService(st *storedb.Store) *ProjectService {
 }
 
 // WithMaxAttempts sets the attempt budget of the orchestration card a new project
-// opens with. Non-positive values are ignored: platform.Config.normalize rejects
-// them before the wiring runs, so a zero here can only be a caller bug.
+// opens with, and the configured default of its pre-filled tasks. Non-positive
+// values are ignored: platform.Config.normalize rejects them before the wiring
+// runs, so a zero here can only be a caller bug.
 func (s *ProjectService) WithMaxAttempts(n int) *ProjectService {
 	if n > 0 {
 		s.maxAttempts = n
 	}
 	return s
+}
+
+// attemptLimit resolves the attempt budget of a pre-filled task exactly like
+// Service.attemptLimit resolves it for POST /v1/tasks: an explicit request value
+// wins, otherwise the configured limit applies, and only an unwired service falls
+// back to the default. The store's own fallback (3) is never the answer here — it
+// exists to catch a caller that forgot to resolve the budget at all.
+func (s *ProjectService) attemptLimit(requested int) int {
+	if requested > 0 {
+		return requested
+	}
+	if s.maxAttempts > 0 {
+		return s.maxAttempts
+	}
+	return defaultMaxAttempts
 }
 
 // WithFlow installs the flow snapshot a new project's stage rows come from. It is
@@ -75,8 +91,9 @@ type CreateProjectRequest struct {
 	// 400 whose details.field is start_stage; no row is created.
 	StartStage string
 	// Tasks are the business tasks the caller pre-fills the stage with (issue
-	// #229). They are validated here and — in this step of the work split — not
-	// written yet. A non-empty list also suppresses the stage's opening
+	// #229). They are validated here, then written in the project transaction in
+	// their stable topological order, together with their dependency edges and
+	// their attachments. A non-empty list also suppresses the stage's opening
 	// orchestration card (§5); see CreateProject.
 	Tasks []CreateProjectTaskRequest
 	Actor string
@@ -117,11 +134,19 @@ func (s *ProjectService) CreateProject(ctx context.Context, req CreateProjectReq
 	// begins, so a self reference, a duplicate, an unknown id or a cycle is a 400
 	// with nothing written — project, stage rows and tasks included.
 	//
-	// The order is not used yet: writing the tasks and their attachments is the
-	// next card of this work split, and this card must not leave a half-built
-	// write path behind. That card must reuse orderProjectTasks and this exact
-	// sequence (same function, same inputs) rather than compute a second one.
-	if _, err := orderProjectTasks(normalised, existingTaskIDs); err != nil {
+	// This is the order the write step inserts the tasks in: the same slice, in
+	// the same sequence, is handed to the store (§1.3). Nothing downstream may
+	// sort again — a dependency on a task of the same request only resolves
+	// because orderProjectTasks put the dependency first.
+	ordered, err := orderProjectTasks(normalised, existingTaskIDs)
+	if err != nil {
+		return storev3.Project{}, err
+	}
+	// The attachment checks that need no database (role, material_id present) run
+	// here, before any write, and the store write model is built from the ordered
+	// slice: mapping only, never a second ordering.
+	taskWrites, err := s.projectTaskWrites(ordered)
+	if err != nil {
 		return storev3.Project{}, err
 	}
 	now := formatTime(s.now())
@@ -155,6 +180,9 @@ func (s *ProjectService) CreateProject(ctx context.Context, req CreateProjectReq
 		}
 		openCard = &card
 	}
+	// The tasks land in the project transaction (§1.3): the project, its stage
+	// rows, the tasks, their dependency edges and their attachments are one fact,
+	// so a request refused on its third task leaves no first task behind.
 	project, err := storev3.CreateProject(ctx, s.st, storev3.CreateProjectInput{
 		ProductID: req.ProductID,
 		Name:      req.Name,
@@ -163,8 +191,9 @@ func (s *ProjectService) CreateProject(ctx context.Context, req CreateProjectReq
 		Now:       now,
 		Stages:    stages,
 		OpenCard:  openCard,
+		Tasks:     taskWrites,
 	})
-	return project, Translate(err)
+	return project, s.translateProjectTaskWrite(err)
 }
 
 // existingProjectTaskIDs reports which of the ids the normalised tasks depend on
