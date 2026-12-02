@@ -9,7 +9,7 @@
 
 - 项目：驿传 Echuan · 阶段交互（技术方案 `tech-spec-195-flow-stage-v7.md`，已按 §6.1/§6.3/§7.4/§8.2/§8.5 的更新对齐）
 - 设计包：`/workspace/design-195/`（= 待入 repo 的 `design/` 增量）
-- **design_ref：本次入库 commit**（分支 `design/228-stage-segment`；取值见 §2，回填 commit 只改本行与 `MANIFEST.sha256`）
+- **design_ref：`b6e3295`**（分支 `design/228-stage-segment`；物料入库 commit，本次回填只改本行与 `MANIFEST.sha256`）
 - 涉及屏：`stage-bar`、`stage-panel`、`rollback-dialog`、`advance-confirm`、`tasks`、`task-detail`、`create-task`
 - 必须覆盖的状态（**44 个**，清单见 §4）：
   - `stage-bar`：default / settling / settled-open / settled-clear / last-done / rolled-back / loading / error
@@ -27,7 +27,7 @@
 
 ## 2. design_ref 与凭据
 
-1. **design_ref = 本次 v3 内容 commit**（分支 `design/228-stage-segment`）。物料路径：`design/stage-ui-195/`。取值：该分支上「docs(design): 段位收敛」那条 commit 的 sha——回填 commit 会把具体 sha 写在本行，只改本行与 `MANIFEST.sha256`，不动 `refs/`。
+1. **design_ref = `b6e3295`**（分支 `design/228-stage-segment`，2026-12-02 入库）。物料路径：`design/stage-ui-195/`。它是本卡的内容 commit（三处文档改写 + mock 段位派生 + refs 新增/重出）；其后的回填 commit 只改本行与 `MANIFEST.sha256`，不动 `refs/`。
 2. 历史沿革：v1 `628a405`（物料入库，`refs/` 252 张）、v2 `408e0f8`（口径修正，只改文档）、v2 回填 `b1980aa`。**取图与取口径都以本次 design_ref 为准**，历史 sha 只用于追溯。
 3. `MANIFEST.sha256`（281 项，`node manifest.mjs` 生成）是内容完整性凭据，用于核对「dev 手里的图与设计手里的图是同一批」；它是内容哈希，**不是** design_ref（无法被 `git cat-file` 解析）。
 4. `shots/` 未入库（与 `refs/` 逐字节相同，可由 `mock/build-mocks.mjs` + `mock/shoot.sh` 重生成）。
