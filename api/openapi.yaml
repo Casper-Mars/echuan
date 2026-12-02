@@ -104,6 +104,11 @@ paths:
         string) and has to be in the whitelist of the stage this project starts in
         (`start_stage`, or the first stage): every seeded task lands in that stage.
 
+        There is no cap on the number of entries in this release (§11.3): `tasks`
+        only has to be an array, and the one ceiling on the list is the 1 MiB
+        request body — a list big enough to cross it is refused as 413
+        `too_large`, never as a task-count 400.
+
         `task_id` may be omitted, in which case the platform generates one (ULID).
         A generated id cannot be known in advance, so it **cannot** be referenced
         from `depends_on`: every `depends_on` entry must be an id written explicitly
@@ -122,43 +127,50 @@ paths:
         including one inside a `tasks` entry, is a 400 `invalid_argument` instead of
         being silently ignored, and the whole body is capped at 1 MiB.
 
-        One complete request — two tasks, the first carries an attachment supplied
-        by the caller, the second declares `depends_on` on the first:
+        One complete request against the shipped flow configuration: `start_stage`
+        `solution` whitelists `design` and `breakdown`, the first task carries two
+        attachments supplied by the caller (one naming `sort_no`, one leaving it
+        out), the second declares `depends_on` on the first. The two entries may
+        equally be sent in the opposite order — array order carries no meaning:
 
         {
           "product_id": "APP",
           "name": "登录改造",
-          "start_stage": "design",
+          "start_stage": "solution",
           "tasks": [
             {
-              "task_id": "t_login_spec",
+              "task_id": "t_sol_design",
               "kind": "design",
               "title": "出登录改造方案",
               "description_md": "写清接口约定与迁移步骤。",
               "priority": 1,
               "attachments": [
-                {"material_id": "m_01J8Z0R9QK3T7V2B6N4X", "role": "input", "sort_no": 0}
+                {"material_id": "01J8Z0R9QK3T7V2B6N4XABC5DE", "role": "input", "sort_no": 0},
+                {"material_id": "01J8Z0R9QK3T7V2B6N4XABC5DF", "role": "input"}
               ]
             },
             {
-              "task_id": "t_login_api",
-              "kind": "develop",
-              "title": "实现登录接口",
-              "depends_on": ["t_login_spec"],
+              "task_id": "t_sol_breakdown",
+              "kind": "breakdown",
+              "title": "拆解登录接口任务",
+              "depends_on": ["t_sol_design"],
               "max_attempts": 3
             }
           ]
         }
 
+        The answer is two tasks in the `solution` stage — the second waiting for the
+        first — with two attachments on the first task.
+
         A non-empty `tasks` array replaces the **opening** orchestration card of the
-        first stage: that stage is created without the card and nothing is
-        dispatched to an `orchestrate` worker. Only the opening card is affected —
-        advancing into a later stage, rolling back and dispatching a settlement keep
-        creating their orchestration cards under the unchanged rules. The seeded
-        tasks are ordinary business cards: one that is not delivered yet keeps the
-        stage from advancing (409 `stage_has_open_cards`, existing rule, no
-        exemption here) and the stage still settles, advances and rolls back
-        normally.
+        stage the project starts in: that stage is created without the card and
+        nothing is dispatched to an `orchestrate` worker. Only the opening card is
+        affected — advancing into a later stage, rolling back and dispatching a
+        settlement keep creating their orchestration cards under the unchanged
+        rules. The seeded tasks are ordinary business cards: one that is not
+        delivered yet keeps the stage from advancing (409 `stage_has_open_cards`,
+        existing rule, no exemption here) and the stage still settles, advances and
+        rolls back normally.
 
         The 201 answer is unchanged: the same project object as before, with no
         additional `tasks` array. To keep the ids of the seeded tasks, supply
@@ -171,10 +183,11 @@ paths:
         - 400 `invalid_argument` with `details.field` naming the offending position:
           `product_id` / `name` (missing or blank), `start_stage` (a name the running
           flow does not have — the usable names are in `details.reason` — or a value
-          that is not a JSON string), `tasks` (not an array), `tasks[i].kind` (a kind
-          the flow does not know), `tasks[i].title` (blank), `tasks[i].task_id`
-          (duplicated inside this request), `tasks[i].depends_on` (self reference,
-          cycle, or an id that is neither in this request nor in the task table),
+          that is not a JSON string), `tasks` (not an array; the count itself is
+          unbounded, see above), `tasks[i].kind` (a kind the flow does not know),
+          `tasks[i].title` (blank), `tasks[i].task_id` (duplicated inside this
+          request), `tasks[i].depends_on` (self reference, cycle, or an id that is
+          neither in this request nor in the task table),
           `tasks[i].attachments[j].material_id` (unknown material) and
           `tasks[i].attachments[j].role` (not `input` / `output`);
         - 400 `platform_kind` at `tasks[i].kind` — the entry asks for a platform task
