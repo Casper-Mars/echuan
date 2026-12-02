@@ -123,7 +123,10 @@ const ISSUES = [
 
 /** 场景：一次渲染需要的全部数据 */
 function scene(name) {
+  // 单段配置（PRD §4.1「唯一段」）：既是首段也是末段，项目里只有这一条阶段
+  if (name === 'single-open') return singleStageScene()
   const base = {
+    stageTotal: 3,
     stages: {
       intake: { key: 'intake', label: '立项', ordinal: 1, status: 'done', suspended: false, open_tasks: 0, done_tasks: 2, settled_at: '11-26 11:20', settled_by: 'zhang', decided_by: 'zhang', done_at: '11-26 11:35' },
       solution: { key: 'solution', label: '方案', ordinal: 2, status: 'open', suspended: false, open_tasks: 2, done_tasks: 2, settled_at: '', settled_by: '', decided_by: '', done_at: '' },
@@ -230,6 +233,24 @@ function scene(name) {
       s.platform.intake = [P('intake', 't_01M9F9ORCHINT000000000001', '阶段编排：立项（第 1 / 3 阶段）', 'orchestrate', 'ready', '09:10')]
       s.platform.solution = []
       break
+    case 'first-open':
+      // 首段 open（项目 ≥2 段）：未结算、0 个未完成业务任务 → 推进（禁用：先结算）+ 结算；**没有回退**
+      st.intake.status = 'open'
+      st.intake.settled_at = ''
+      st.intake.settled_by = ''
+      st.intake.decided_by = ''
+      st.intake.done_at = ''
+      st.intake.open_tasks = 0
+      st.intake.done_tasks = 2
+      st.solution.status = 'pending'
+      st.solution.open_tasks = 0
+      st.solution.settled_at = ''
+      st.solution.settled_by = ''
+      st.delivery.status = 'pending'
+      s.business.solution = []
+      s.platform.intake = [P('intake', 't_01M9F9ORCHINT000000000001', '阶段编排：立项（第 1 / 3 阶段）', 'orchestrate', 'in_progress', '09:10')]
+      s.platform.solution = []
+      break
     case 'advance-last':
       s.business.intake = (s.business.intake || []).map((t) => ({ ...t, status: 'done' }))
       s.business.solution = (s.business.solution || []).map((t) => ({ ...t, status: 'done' }))
@@ -286,6 +307,9 @@ const PANEL_TARGET = {
   pending: ['pending-panel', 'delivery'],
   loading: ['settled-open', 'solution'],
   error: ['settled-open', 'solution'],
+  // issue #228 新增：段位收敛的两格（首段 open / 唯一段 open）
+  'first-open': ['first-open', 'intake'],
+  'single-open': ['single-open', 'delivery'],
 }
 
 const BAR_SCENE = {
@@ -298,6 +322,53 @@ const BAR_SCENE = {
   loading: 'settled-open',
   error: 'settled-open',
 }
+
+/** 单段配置的夹具：1 段项目、这一段已结算且业务任务全完成（PRD §4.1「唯一段 open」） */
+function singleStageScene() {
+  return {
+    stageTotal: 1,
+    stages: {
+      delivery: { key: 'delivery', label: '交付', ordinal: 1, status: 'open', suspended: false, open_tasks: 0, done_tasks: 2, settled_at: '11-26 15:10', settled_by: 'zhang', decided_by: '', done_at: '' },
+    },
+    business: {
+      delivery: [
+        T('delivery', 't_01M9G1A2B3C4D5E6F7G8H9J0K1', '阶段条与面板接入看板', 'done', '15:40', '开发', 60),
+        T('delivery', 't_01M9G1A2B3C4D5E6F7G8H9J0K2', '平台任务徽标与阶段记录页签', 'done', '15:30', '开发', 55),
+      ],
+    },
+    platform: {
+      delivery: [
+        P('delivery', 't_01M9G2ORCHDLV000000000001', '阶段编排：交付（第 1 / 1 阶段）', 'orchestrate', 'done', '13:40'),
+        P('delivery', 't_01M9G2SETLDLV000000000002', '阶段结算：交付', 'settle', 'done', '15:10'),
+      ],
+    },
+    handoff: `### 这一段交付了什么
+
+- 阶段面板、决定区与底栏已接入交付页
+- 结算结果（交接事项 + 问题清单）直接记在阶段行上
+
+### 这一段没有下一段
+
+单段配置：这一段完成后项目里没有进行中的阶段。关闭项目仍走阶段条的既有入口，不在「完成」里。`,
+    issues: [
+      { target: '交付', ordinal: 1, detail: '「完成」只把这一段标为已完成：项目状态不变，关闭项目另有入口。' },
+      { target: '交付', ordinal: 1, detail: '回退目标是这一段自身：单段项目要把这一段重开，只能从回退走。' },
+    ],
+    lastSettleTaskId: 't_01M9G2SETLDLV000000000002',
+    note: '',
+  }
+}
+
+/** 段位：按项目实际阶段序列判定（首段 = 最小 ordinal，末段 = 最大 ordinal），不写死 3 段 */
+function segmentOf(st, total) {
+  if (total <= 1) return 'only'
+  if (st.ordinal === 1) return 'first'
+  if (st.ordinal === total) return 'last'
+  return 'middle'
+}
+
+/** 项目阶段序列（按 ordinal），单段项目也成立 */
+const orderedStages = (s) => Object.values(s.stages).sort((a, b) => a.ordinal - b.ordinal)
 
 /* ---------------- 组件片段 ---------------- */
 
@@ -316,7 +387,7 @@ function stageChip(st) {
 }
 
 function stageBar(s, opts = {}) {
-  const list = ['intake', 'solution', 'delivery'].map((k) => s.stages[k])
+  const list = orderedStages(s)
   const open = list.find((st) => st.status === 'open')
   const mid = opts.mid && !open ? opts.mid : open ? `${open.label}` : '没有进行中的阶段'
   const idx = open ? open.ordinal : list.length
@@ -403,10 +474,10 @@ function identityChip(opts = {}) {
 }
 
 function pageHead(s, opts = {}) {
-  const open = ['intake', 'solution', 'delivery'].map((k) => s.stages[k]).find((x) => x.status === 'open')
+  const open = orderedStages(s).find((x) => x.status === 'open')
   const bizCount = Object.values(s.business).flat().length
   const sub = open
-    ? `echuan-1 · 第 ${open.ordinal} / 3 段进行中（${open.label}）· ${bizCount} 个业务任务 · 15s 自动刷新`
+    ? `echuan-1 · 第 ${open.ordinal} / ${s.stageTotal} 段进行中（${open.label}）· ${bizCount} 个业务任务 · 15s 自动刷新`
     : `echuan-1 · 没有进行中的阶段 · ${bizCount} 个业务任务 · 15s 自动刷新`
   const createDisabled = !open
   const segmented = opts.segmented
@@ -432,15 +503,30 @@ function pageHead(s, opts = {}) {
 
 /* ---------------- 阶段面板 ---------------- */
 
-/** 阶段动作派生：决定区、底栏、弹层**共用这一组**，避免同一屏两个「推进」状态不一致 */
+/**
+ * 阶段动作派生：决定区、底栏、弹层**共用这一组**，避免同一屏两个「推进」状态不一致。
+ *
+ * 段位口径（issue #228 / PRD v0.3 §4.1）：
+ *   - 首段 open：不渲染「回退」（docs: screens/stage-panel.md）
+ *   - 末段 open / 唯一段 open：主按钮用「完成」替代「推进」
+ *   - 首段 done：只剩「回退」，目标是自身；唯一段 done 同
+ *   - 中间段：一字不改
+ */
 function stageActions(st, openTasks, opts = {}) {
+  const total = opts.stageTotal || 3
+  const segment = opts.segment || segmentOf(st, total)
+  const closing = segment === 'last' || segment === 'only'
+  const advanceLabel = closing ? '完成' : '推进'
   const settled = Boolean(st.settled_at)
   const isOpen = st.status === 'open'
   const settleRunning = Boolean(opts.settleRunning)
   const dataError = Boolean(opts.dataError)
   const taskIds = openTasks.map((t) => t.id)
 
-  const canRollback = (isOpen || st.status === 'done') && !dataError && !opts.submitting
+  // 首段 open 没有回退入口：不是置灰，是 DOM 里没有这颗按钮
+  // 首段 open、唯一段 open 都不渲染回退（不是置灰）；done 一律保留（首段 done 的目标就是自身）
+  const showRollback = st.status === 'done' || (isOpen && segment !== 'first' && segment !== 'only')
+  const canRollback = showRollback && !dataError && !opts.submitting
   const canAdvance = isOpen && settled && openTasks.length === 0 && !dataError && !opts.submitting
   const canSettle = isOpen && !settled && !settleRunning && !dataError && !opts.submitting
 
@@ -450,24 +536,28 @@ function stageActions(st, openTasks, opts = {}) {
     reason = '阶段数据没读全：先重试，动作暂时全部禁用。'
     reasonTone = 'warn'
   } else if (!isOpen) {
-    reason = '只有进行中的阶段能推进或结算。'
+    reason = `只有进行中的阶段能${advanceLabel}或结算。`
   } else if (!settled && settleRunning) {
     reason = '结算任务在跑：等编排 agent 交回结果，再决定。'
     reasonTone = 'warn'
   } else if (!settled) {
-    reason = '先结算，再决定：推进要求这条阶段上已经有结算结果。'
+    reason = `先结算，再决定：${advanceLabel}要求这条阶段上已经有结算结果。`
     reasonTone = 'warn'
   } else if (openTasks.length > 0) {
     reason = `还有 ${openTasks.length} 个未完成业务任务：${taskIds.join('、')}。平台任务（编排/结算）不算在内。`
     reasonTone = 'warn'
   } else {
-    reason = '已结算、业务任务全部完成：可以推进。'
+    reason = `已结算、业务任务全部完成：可以${advanceLabel}。`
   }
 
-  return { isOpen, settled, settleRunning, dataError, taskIds, canAdvance, canRollback, canSettle, reason, reasonTone }
+  return { isOpen, settled, settleRunning, dataError, taskIds, segment, closing, advanceLabel, showRollback, canAdvance, canRollback, canSettle, reason, reasonTone }
 }
 
-function settlementBlock(sceneName, st, readonly = false) {
+function settlementBlock(sceneName, st, readonly = false, s) {
+  // 单段配置（唯一段）的结算内容与三段项目不同：交接事项、问题归属、上次结算任务都取自场景夹具
+  const handoffMd = (s && s.handoff) || HANDOFF
+  const issueList = (s && s.issues) || ISSUES
+  const lastSettleTaskId = (s && s.lastSettleTaskId) || 't_01M9F9SETLSOL000000000002'
   if (!st.settled_at) {
     if (sceneName === 'settling') {
       // settling_task_id 非空 => 结算在跑（派生字段，客户端不做反推）
@@ -482,9 +572,11 @@ function settlementBlock(sceneName, st, readonly = false) {
       ${emptyBlock('尚未结算', '结算会派一张任务给编排 agent：它把这一段的交接事项与问题清单写回来，结果直接记在这条阶段上，不用你审批。', st.status === 'open' ? '结算' : '')}
     </div>`
   }
-  const issues = ISSUES.map(
-    (it, i) => `<li class="issue-row"><span class="issue-idx">${i + 1}</span><span class="issue-body"><span class="issue-target">归属 #${it.target === '方案' ? 2 : 3} ${it.target}</span><span>${esc(it.detail)}</span></span></li>`,
-  ).join('')
+  const issues = issueList
+    .map(
+      (it, i) => `<li class="issue-row"><span class="issue-idx">${i + 1}</span><span class="issue-body"><span class="issue-target">归属 #${it.ordinal ?? (it.target === '方案' ? 2 : 3)} ${esc(it.target)}</span><span>${esc(it.detail)}</span></span></li>`,
+    )
+    .join('')
   const settleBtn = readonly
     ? ''
     : `<button class="btn btn-ghost" type="button" ${st.status === 'open' ? '' : 'disabled title="只有进行中的阶段能重新结算"'}>重新结算</button>`
@@ -492,10 +584,10 @@ function settlementBlock(sceneName, st, readonly = false) {
     <div class="settle-head">
       <span class="section-title">结算结果</span>
       ${settleBtn}
-      <span class="settle-sub">${esc(st.settled_by)} 于 ${esc(st.settled_at)} 结算 · 上次结算任务 <span class="mono">t_01M9F9SETLSOL000000000002</span></span>
+      <span class="settle-sub">${esc(st.settled_by)} 于 ${esc(st.settled_at)} 结算 · 上次结算任务 <span class="mono">${esc(lastSettleTaskId)}</span></span>
     </div>
-    <div class="handoff"><div class="markdown">${markdown(HANDOFF)}</div></div>
-    <div class="issue-head"><span class="section-title" style="font-size:var(--text-small-size)">问题清单</span><span class="settle-sub">${ISSUES.length} 条 · 每条带归属阶段</span></div>
+    <div class="handoff"><div class="markdown">${markdown(handoffMd)}</div></div>
+    <div class="issue-head"><span class="section-title" style="font-size:var(--text-small-size)">问题清单</span><span class="settle-sub">${issueList.length} 条 · 每条带归属阶段</span></div>
     <ol class="issue-list">${issues}</ol>
   </div>`
 }
@@ -516,14 +608,15 @@ function markdown(md) {
 const inline = (t) => esc(t).replace(/`([^`]+)`/g, '<code>$1</code>')
 
 function decisionBlock(st, acts) {
-  const { isOpen, settled, settleRunning, canAdvance, canRollback, canSettle, reason, reasonTone, taskIds } = acts
+  const { isOpen, settled, settleRunning, canAdvance, canRollback, canSettle, showRollback, advanceLabel, closing, reason, reasonTone, taskIds } = acts
   const live = isOpen
-  let hint = isOpen ? '这一段做完了吗？往下走，还是回去改？' : st.status === 'done' ? '这一段已完成，只读。' : '这一段还没开始。'
+  // 末段 / 唯一段 open 的提示句按 PRD §4.2 换词；首段与中间段保持原文案
+  let hint = isOpen ? (closing ? '这一段做完了吗？完成后项目里没有进行中的阶段。' : '这一段做完了吗？往下走，还是回去改？') : st.status === 'done' ? '这一段已完成，只读。' : '这一段还没开始。'
   if (st.status === 'pending' && st.suspended) hint = '这一段被上游回退让位。'
 
   let note = ''
   if (st.status === 'done') {
-    note = `<p class="decision-note"><span class="note-mark">✓</span><span>这一段已完成：${esc(st.decided_by)} 于 ${esc(st.done_at)} 推进。需要改就回退到这一段。</span></p>`
+    note = `<p class="decision-note"><span class="note-mark">✓</span><span>这一段已完成：${esc(st.decided_by)} 于 ${esc(st.done_at)} ${closing ? '完成' : '推进'}。需要改就回退到这一段。</span></p>`
   } else if (st.status === 'pending' && st.suspended) {
     note = `<p class="decision-note"><span class="note-mark">!</span><span>上游回退后这一段退回待开始：已经有 ${st.open_tasks} 个未完成业务任务，历史任务原样保留，但这一段的活暂时不会派单。</span></p>`
   } else if (st.status === 'pending') {
@@ -539,8 +632,8 @@ function decisionBlock(st, acts) {
     <div class="decision" data-live="${live}">
       <p class="decision-hint">${hint}</p>
       <div class="decision-actions">
-        ${isOpen ? `<button class="btn btn-primary" type="button" ${canAdvance ? '' : 'disabled title="' + esc(reason) + '" aria-describedby="decision-reason"'}>推进</button>` : ''}
-        ${st.status === 'pending' ? '' : `<button class="btn" type="button" ${canRollback ? '' : 'disabled title="只有进行中或已完成的阶段能回退"'}>回退</button>`}
+        ${isOpen ? `<button class="btn btn-primary" type="button" ${canAdvance ? '' : 'disabled title="' + esc(reason) + '" aria-describedby="decision-reason"'}>${advanceLabel}</button>` : ''}
+        ${showRollback ? `<button class="btn" type="button" ${canRollback ? '' : 'disabled title="只有进行中或已完成的阶段能回退"'}>回退</button>` : ''}
         ${isOpen && !settled ? `<button class="btn btn-ghost" type="button" ${canSettle ? '' : 'disabled title="' + esc(reason) + '" aria-describedby="decision-reason"'}>${settleLabel}</button>` : ''}
       </div>
       ${note}
@@ -565,7 +658,7 @@ const ACTION_TEXT = {
   suspended: { text: '因上游回退退回待开始（应带 from）', tone: 'warning' },
 }
 
-function timeline(sceneName, st) {
+function timeline(sceneName, st, closing = false) {
   const rows = []
   // from：suspended 条目按 notes.from 渲染「因「<from>」回退退回待开始」，不写死「上游」
   const add = (at, action, by, extra = '', from = '') => rows.push({ at, action, by, extra, from })
@@ -582,7 +675,7 @@ function timeline(sceneName, st) {
     if (st.suspended) add('11-26 15:26', 'suspended', 'zhang', '', '方案')
   } else if (st.key === 'intake') {
     add('11-26 09:10', 'opened', 'zhang', '<span class="tl-sub">初始编排任务 t_01M9F9ORCHINT000000000001</span>')
-    add('11-26 11:20', 'settled', 'zhang', '<span class="tl-sub">2 条问题</span>')
+    if (st.settled_at) add('11-26 11:20', 'settled', 'zhang', '<span class="tl-sub">2 条问题</span>')
     if (st.status === 'done') add('11-26 11:35', 'advance', 'zhang', '<span class="tl-sub">下一段：方案</span>')
     if (sceneName === 'rolled-back') {
       add('11-26 15:26', 'rollback', 'zhang', '<span class="tl-sub">理由：并发口径不一致，回到立项重新定 · 回退编排任务 t_01M9H1ORCHINT000000000001</span>')
@@ -596,7 +689,12 @@ function timeline(sceneName, st) {
   return `<ol class="timeline">${rows
     .map((r) => {
       const meta = ACTION_TEXT[r.action]
-      const actionText = r.action === 'suspended' && r.from ? `因「${r.from}」回退退回待开始` : meta.text
+      const actionText =
+        r.action === 'suspended' && r.from
+          ? `因「${r.from}」回退退回待开始`
+          : r.action === 'advance' && closing
+            ? '完成 · 阶段完成'
+            : meta.text
       return `<li class="tl-row"><span class="tl-time">${esc(r.at)}</span><span class="tl-dot" data-tone="${meta.tone}"></span>
         <span class="tl-body"><span class="tl-action">${actionText}</span><span class="tl-sub">${esc(r.by)}</span>${r.extra}</span></li>`
     })
@@ -632,7 +730,8 @@ function panelTasks(s, st) {
 function stagePanel(s, st, opts = {}) {
   const openTasks = (s.business[st.key] || []).filter((t) => ['pending', 'ready', 'in_progress', 'in_review'].includes(t.status))
   const sceneName = opts.sceneName || BAR_SCENE[state] || 'open-unsettled'
-  const acts = stageActions(st, openTasks, { settleRunning: sceneName === 'settling', dataError: state === 'error' })
+  const segment = segmentOf(st, s.stageTotal)
+  const acts = stageActions(st, openTasks, { settleRunning: sceneName === 'settling', dataError: state === 'error', segment, stageTotal: s.stageTotal })
   const disableAttr = (can, why) => (can ? '' : ` disabled title="${esc(why)}" aria-describedby="decision-reason"`)
 
   // 底栏「推进」「结算」与决定区同一组派生：同一屏不允许出现两个结论
@@ -646,9 +745,9 @@ function stagePanel(s, st, opts = {}) {
       ? `<div class="drawer-body">${skLines(3)}<div class="sk" style="height:120px"></div>${skLines(3)}<div class="sk" style="height:160px"></div></div>`
       : `<div class="drawer-body">
           ${state === 'error' ? banner('阶段加载失败：阶段数据没读全，动作先禁用（GET /v1/stages）') : ''}
-          ${settlementBlock(sceneName, st)}
+          ${settlementBlock(sceneName, st, false, s)}
           ${decisionBlock(st, acts)}
-          <div class="stage-panel-section"><div class="section-head"><span class="section-title">时间线</span><span class="section-count">阶段动作流水</span></div>${timeline(sceneName, st)}</div>
+          <div class="stage-panel-section"><div class="section-head"><span class="section-title">时间线</span><span class="section-count">阶段动作流水</span></div>${timeline(sceneName, st, acts.closing)}</div>
           ${panelTasks(s, st)}
         </div>`
   return `<aside class="drawer stage-panel" role="dialog" aria-label="阶段：${esc(st.label)}">
@@ -656,7 +755,7 @@ function stagePanel(s, st, opts = {}) {
       <span class="panel-head-ordinal">#${st.ordinal}</span>
       <h2 class="panel-head-label">${esc(st.label)}</h2>
       ${stagePill(st)}
-      <span class="panel-head-note">第 ${st.ordinal} / 3 段 · echuan-1</span>
+      <span class="panel-head-note">第 ${st.ordinal} / ${s.stageTotal} 段 · echuan-1</span>
       <button class="icon-btn" type="button" aria-label="关闭阶段面板">✕</button>
     </header>
     ${body}
@@ -664,8 +763,8 @@ function stagePanel(s, st, opts = {}) {
       <button class="btn btn-ghost" type="button">关闭</button>
       <span style="margin-left:auto"></span>
       ${acts.isOpen ? `<button class="btn btn-ghost foot-settle" type="button"${disableAttr(acts.canSettle, settleDisabledWhy)}>结算</button>` : ''}
-      ${st.status === 'pending' ? '' : `<button class="btn" type="button"${disableAttr(acts.canRollback, '只有进行中或已完成的阶段能回退')}>回退</button>`}
-      ${acts.isOpen ? `<button class="btn btn-primary" type="button"${disableAttr(acts.canAdvance, acts.reason)}>推进</button>` : ''}
+      ${acts.showRollback ? `<button class="btn" type="button"${disableAttr(acts.canRollback, '只有进行中或已完成的阶段能回退')}>回退</button>` : ''}
+      ${acts.isOpen ? `<button class="btn btn-primary" type="button"${disableAttr(acts.canAdvance, acts.reason)}>${acts.advanceLabel}</button>` : ''}
     </div>
   </aside>`
 }
@@ -769,9 +868,10 @@ function advancePage() {
     body = `<div class="banner" data-tone="warning"><span>这个阶段已经不在进行中了（可能在另一个窗口被推进或回退，409 stage_not_open）。</span></div>`
   } else if (state === 'last') {
     title = '完成最后一个阶段？'
-    body = `<div class="banner" data-tone="info"><span>这是最后一个阶段。完成后项目里没有进行中的阶段：新建任务前先关闭项目，或回退到某一段继续。关闭项目不会改阶段状态，重开时原样恢复。</span></div>
+    // 正文沿用既有那句（讲项目侧事实与既有出口），不改写成「完成后项目关闭」（PRD §4.2）
+    body = `<div class="banner" data-tone="info"><span>这是最后一个阶段。完成后项目里没有进行中的阶段：新建任务前先关闭项目，或回退到某一段继续。</span></div>
       <ul class="precheck"><li>已结算（11-26 15:10）</li><li>业务任务全部完成</li></ul>
-      ${identityLine(unset)}`
+      ${identityLine(unset, '完成')}`
   } else if (unset) {
     body = `<div class="banner" data-tone="warning"><span>还没有设定你是谁：推进会把决定写进阶段流水（决定人自述字段），先在页头设定身份再推进。</span></div>
       <ul class="precheck"><li>已结算（11-26 14:02）</li><li>业务任务全部完成</li></ul>
@@ -791,7 +891,7 @@ function advancePage() {
           ? '<button class="btn btn-primary" type="button">刷新阶段</button>'
           : unset
             ? '<button class="btn btn-primary" type="button">去设定身份</button>'
-            : '<button class="btn btn-primary" type="button">推进</button>'
+            : `<button class="btn btn-primary" type="button">${state === 'last' ? '完成' : '推进'}</button>`
 
   const advanceDisabled =
     unset || state === 'settle-required' || state === 'open-cards' || state === 'stale'

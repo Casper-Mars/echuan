@@ -24,7 +24,7 @@ ONLY="${2:-}"
 
 declare -A STATES=(
   [stage-bar]="default,settling,settled-open,settled-clear,last-done,rolled-back,loading,error"
-  [stage-panel]="default,settling,settled-open,settled-clear,done,rolled-back,pending,loading,error"
+  [stage-panel]="default,settling,settled-open,settled-clear,done,rolled-back,pending,loading,error,first-open,single-open"
   [rollback-dialog]="default,empty,submitting,error"
   [advance-confirm]="default,last,settle-required,open-cards,stale,identity-unset"
   [tasks]="default,empty,loading,error,no-open-stage"

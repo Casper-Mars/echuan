@@ -44,9 +44,11 @@
 | 状态 | 内容 | 截图 |
 |---|---|---|
 | `default` | 两条 done 阶段可选（立项、方案），选中「方案」；理由已填一句；提示「`#2 方案` 重新开始，下游 `#3 实施` 退回待开始」；`回退` 可用 | refs/rollback-dialog__{desktop,tablet,mobile}__dark__default.png |
-| `empty` | 没有 done 阶段（项目刚开始 / 只有一条 open 阶段）：列表位置空态「还没有已完成的阶段，暂时没有可以回退的目标」+ 说明「阶段完成之后才能回退」；`回退` 禁用；`取消` 为唯一动作 | refs/rollback-dialog__{desktop,tablet,mobile}__dark__empty.png |
+| `empty` | **防御态（不作为验收路径）**：没有 done 阶段可退时，列表位置空态「还没有已完成的阶段，暂时没有可以回退的目标」+ 说明「阶段完成之后才能回退」；`回退` 禁用；`取消` 为唯一动作 | refs/rollback-dialog__{desktop,tablet,mobile}__dark__empty.png |
 | `submitting` | 提交中：`回退` 变 loading + 禁用、`取消` 禁用、列表与理由只读（防重复提交）；浮层不关闭 | refs/rollback-dialog__{desktop,tablet,mobile}__dark__submitting.png |
 | `error` | 409 `stage_not_done`（另一处已把它退掉或推进了）：顶部错误条「目标阶段已经不是已完成了，可能刚被回退」+ `刷新可回退阶段`；已选目标被标灰并取消选中 | refs/rollback-dialog__{desktop,tablet,mobile}__dark__error.png |
+
+> **`empty` 是防御态（issue #228）**：本期首段 `open` 不再渲染回退入口（PRD §4.1），正常路径上只剩中间段 / 末段 `open` 与任意段 `done` 能打开本弹层，而这些格都至少有一个 done 阶段可退（首段 `done` 的目标就是首段自身）。因此 `empty` 只在**并发或数据不同步**（阶段状态刚被别处改掉、阶段行与流程配置对不上）时落到。分支与 refs 保留，**不作为验收路径**，也不许当死代码删。
 
 ## 交互
 

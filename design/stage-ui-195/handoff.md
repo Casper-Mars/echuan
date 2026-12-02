@@ -1,35 +1,37 @@
-# 设计交接单 · 阶段交互（issue #195）· v2
+# 设计交接单 · 阶段交互（issue #195 + #228）· v3
 
-按 `ui-handoff` 模板填写。**本卡只交付设计**（`/workspace/design-195/`），不写产品代码、不动 `/workspace/repo`。
-v2 = 按 CTO 裁决（G1–G13）与返工 6 条更新：修正「同一屏两个推进状态矛盾」、身份入口搬家、结算区改确定断言、时间线用 `from`、按阶段视图收紧、board.md 旧 refs 处置说明。
+按 `ui-handoff` 模板填写。**本卡只交付设计**（物料路径 `design/stage-ui-195/`）：不写产品代码，仓库里只改 `design/`。
+
+- v2 = 按 CTO 裁决（G1–G13）与返工 6 条更新：修正「同一屏两个推进状态矛盾」、身份入口搬家、结算区改确定断言、时间线用 `from`、按阶段视图收紧、board.md 旧 refs 处置说明。
+- **v3 = issue #228（PRD v0.3 §4.1 / §4.2）：动作集合按段位收敛**——首段 `open` 不渲染回退、末段 / 唯一段 `open` 用「完成」替代「推进」、中间段一字不改；三处文档改写 + 三组图重出（详见 §5 的 v3 行）。
 
 ## 1. 交接单
 
 - 项目：驿传 Echuan · 阶段交互（技术方案 `tech-spec-195-flow-stage-v7.md`，已按 §6.1/§6.3/§7.4/§8.2/§8.5 的更新对齐）
 - 设计包：`/workspace/design-195/`（= 待入 repo 的 `design/` 增量）
-- **design_ref：`408e0f8`**（分支 `design/195-stage-ui`；物料入库 `628a405` + 口径修正 `408e0f8`，两 commit 的 `refs/` 逐字节相同）
+- **design_ref：`b6e3295`**（分支 `design/228-stage-segment`；物料入库 commit，本次回填只改本行与 `MANIFEST.sha256`）
 - 涉及屏：`stage-bar`、`stage-panel`、`rollback-dialog`、`advance-confirm`、`tasks`、`task-detail`、`create-task`
-- 必须覆盖的状态（**42 个**，清单见 §4）：
+- 必须覆盖的状态（**44 个**，清单见 §4）：
   - `stage-bar`：default / settling / settled-open / settled-clear / last-done / rolled-back / loading / error
-  - `stage-panel`：default / settling / settled-open / settled-clear / done / rolled-back / pending / loading / error
+  - `stage-panel`：default / settling / settled-open / settled-clear / done / rolled-back / pending / loading / error / **first-open** / **single-open**（v3 新增，段位收敛的两格）
   - `rollback-dialog`：default / empty / submitting / error
   - `advance-confirm`：default / last / settle-required / open-cards / stale / **identity-unset**（本版新增）
   - `tasks`：default / empty / loading / error / no-open-stage
   - `task-detail`：default / stage-record / orchestrate / settle / loading / error
   - `create-task`：default / no-open-stage / loading / error
 - 三视口：`desktop 1440×900` / `tablet 1024×768` / `mobile 390×844`；双主题 **`dark`（默认与验收基准）** + `light`（对照）——沿用既有 `design/README.md`「B 暗色仪表盘」与 `web/src/theme` 的 `DEFAULT_THEME_MODE = 'dark'`
-- 验收方式：对照 **`refs/<screen>__<viewport>__dark__<state>.png`**（与 `shots/` 逐字节相同）；`__light__` 同名文件是同状态的亮色对照，不进验收基准。`check.mjs` 只校验「亮色命名的 252 张都在」，不改变验收基准口径
-- 契约校验：`node <design-kit>/scripts/check.mjs /workspace/design-195` → **通过（0 错误 0 警告）**
-- 截图总量：42 态 × 3 视口 × 2 主题 = **252 张**（`refs/` 与 `shots/` 各 252）；v2.1 只重出 `stage-panel` 54 张，**数量不变**
+- 验收方式：对照 **`refs/<screen>__<viewport>__dark__<state>.png`**（与 `shots/` 逐字节相同）；`__light__` 同名文件是同状态的亮色对照，不进验收基准。`check.mjs` 只校验「亮色命名的 264 张都在」，不改变验收基准口径
+- 契约校验：`node <design-kit>/scripts/check.mjs design/stage-ui-195` → **通过（0 错误 0 警告）**
+- 截图总量：44 态 × 3 视口 × 2 主题 = **264 张**（`refs/` 264；`shots/` 可由脚本重生成）。v3 新增 `stage-panel` 两态 12 张、重出 `advance-confirm` 的 `last` 6 张；另 `rollback-dialog` 全 24 张重出（它的背景面板就是阶段面板：末段背景主按钮变「完成」、首段背景不再有「回退」；`empty` 场景的时间线同时修掉「未结算却显示结算已交付」）
 - 未覆盖（本期不做）：阶段类型/任务类型配置界面；账号、登录、权限（§6.5）；阶段级评论留言（§3.5）；`settle_invalid`（只发生在 agent 交付路径，人看不到）；阶段流水与任务事件合并展示。
 
 ## 2. design_ref 与凭据
 
-1. **design_ref = `408e0f8`**（分支 `design/195-stage-ui`，2026-11-29 入库）。物料路径：`design/stage-ui-195/`。
-2. 该分支两个 commit：`628a405` 物料入库（301 文件，含 `refs/` 252 张）、`408e0f8` 口径修正（只改文档，`refs/` 逐字节未变）。取图与取口径都以 `408e0f8` 为准。
-3. `MANIFEST.sha256`（269 项，`node manifest.mjs` 生成）是内容完整性凭据，用于核对「dev 手里的图与设计手里的图是同一批」；它是内容哈希，**不是** design_ref（无法被 `git cat-file` 解析）。
+1. **design_ref = `b6e3295`**（分支 `design/228-stage-segment`，2026-12-02 入库）。物料路径：`design/stage-ui-195/`。它是本卡的内容 commit（三处文档改写 + mock 段位派生 + refs 新增/重出）；其后的回填 commit 只改本行与 `MANIFEST.sha256`，不动 `refs/`。
+2. 历史沿革：v1 `628a405`（物料入库，`refs/` 252 张）、v2 `408e0f8`（口径修正，只改文档）、v2 回填 `b1980aa`。**取图与取口径都以本次 design_ref 为准**，历史 sha 只用于追溯。
+3. `MANIFEST.sha256`（281 项，`node manifest.mjs` 生成）是内容完整性凭据，用于核对「dev 手里的图与设计手里的图是同一批」；它是内容哈希，**不是** design_ref（无法被 `git cat-file` 解析）。
 4. `shots/` 未入库（与 `refs/` 逐字节相同，可由 `mock/build-mocks.mjs` + `mock/shoot.sh` 重生成）。
-5. dev 卡在拿到 commit sha 前不得开工（`ui-handoff` 规则）；本包的 sha 已就位。
+5. dev 卡在拿到 commit sha 前不得开工（`ui-handoff` 规则）；本包的 sha 在回填后即就位。
 
 ## 3. 屏清单与文件落点
 
@@ -58,12 +60,12 @@ v2 = 按 CTO 裁决（G1–G13）与返工 6 条更新：修正「同一屏两�
 | 卡 | 范围 | 必须覆盖的状态 |
 |---|---|---|
 | D1 | ui 组件层 12 个 + `ui/index.ts` + `ui.css` + `ui-imports-check` | `components.md` 各组件状态矩阵 |
-| D2 | 页头身份 + 阶段条 + 阶段面板（4 接口、409 内联、底栏与决定区共用派生） | `stage-bar` 8 态、`stage-panel` 9 态 |
+| D2 | 页头身份 + 阶段条 + 阶段面板（4 接口、409 内联、底栏与决定区共用派生、段位收敛） | `stage-bar` 8 态、`stage-panel` 11 态（含 v3 的 `first-open` / `single-open`） |
 | D3 | 回退弹层 + 推进确认（身份只读行） | `rollback-dialog` 4 态、`advance-confirm` 6 态 |
 | D4 | 任务详情阶段记录页签 + 平台任务分支 + 新建任务白名单 + 「按阶段」渲染分支 | `task-detail` 6 态、`create-task` 4 态、`tasks` 5 态 |
 | D5 | 移动端收口（阶段条滚动、面板底栏、弹层贴底、身份 chip）+ 亮色对照 | 全部屏 `mobile` 列 + `light` 对照 |
 
-## 4. 状态清单（42 个，`refs/` 与 `shots/` 各 252 张 = 42 × 3 视口 × 2 主题）
+## 4. 状态清单（44 个，`refs/` 264 张 = 44 × 3 视口 × 2 主题）
 
 | 屏 | 状态 | 这个状态要证明什么 |
 |---|---|---|
@@ -78,7 +80,9 @@ v2 = 按 CTO 裁决（G1–G13）与返工 6 条更新：修正「同一屏两�
 | | `settling` | 「结算任务 t_… 已派出，等 agent 交回」+ 重新结算禁用原因；**底栏推进同步禁用** |
 | | `settled-open` | 结算结果完整可读（上次结算任务号）+ 推进禁用原因列任务号；**底栏推进同步禁用**（返工点 1 的核心证据） |
 | | `settled-clear` | 推进可点（决定区与底栏同时可点） |
-| | `done` | 只读 + 只留回退 |
+| | `done` | 只读 + 只留回退（中间段；末段 / 唯一段这一行的 note 动词是「完成」） |
+| | `first-open` | **v3 新增**：首段 open → 推进（禁用：先结算）+ 结算；决定区、桌面底栏、移动底栏三处都没有回退 |
+| | `single-open` | **v3 新增**：唯一段（单段配置）open → 决定区只有「完成」，没有「推进」、没有「回退」；底栏同 |
 | | `rolled-back` | 已退回说明 + 无动作按钮 + 时间线「因「方案」回退退回待开始」 |
 | | `pending` | 未到的阶段：三处空态，不白屏 |
 | | `loading` / `error` | 骨架 / 错误条 + 动作全禁用（共用一个原因） |
@@ -123,6 +127,7 @@ v2 = 按 CTO 裁决（G1–G13）与返工 6 条更新：修正「同一屏两�
 | `handoff.md`、`README.md` | G 清单状态、42 态、252 张、变更表、board.md 处置说明 | — |
 | `mock/src/mock.js`、`screens/stage-panel.md`、`components.md` | **v2.1 文案收尾**：`suspended` 时间线行按 `notes.from` 渲染「因「方案」回退退回待开始」（原来写死「上游回退」，与规格第 32 行不一致）；状态矩阵行与 §ui/StageTimeline 的动作文案同步 | 重出 `stage-panel` 全 9 态 54 张；**内容变化的只有 `rolled-back` 6 张**（desktop/tablet/mobile × light/dark），其余 48 张逐字节不变（已用 md5 对比确认） |
 | `MANIFEST.sha256` | 重算 | — |
+| **v3（issue #228：动作集合按段位收敛）** `mock/src/mock.js`、`mock/shoot.sh`、`screens/stage-panel.md`、`screens/advance-confirm.md`、`flows.md`、`README.md`、`handoff.md`、`MANIFEST.sha256` | ① `stageActions` 增加 `segment` / `advanceLabel` / `showRollback`：首段 open 与唯一段 open 不渲染回退，末段 / 唯一段 open 用「完成」；② 末段弹层的标题 / 主按钮 / 身份行 / 轻确认按 PRD §4.2 换词，正文沿用既有那句；③ 状态矩阵补 `first-open` / `single-open` 两态与「段位 × 状态动作矩阵」逐格对照（PRD §4.1）；④ `flows.md` F6 末段分支、F7 入口与 empty 防御态改写；⑤ `rollback-dialog` empty 场景的时间线修正（未结算的 intake 不再显示「结算已交付」） | 新增 `stage-panel__*__first-open` / `__single-open` 各 6 张（三断点 × 双主题）；重出 `advance-confirm__*__last` 6 张；`rollback-dialog` 全 24 张重出（背景面板段位换词 + empty 时间线修正）；**其余 222 张逐字节未变**（全量重跑后 md5 对比：252 张旧图中 6 + 24 张有变化） |
 | **v2.2（口径修正，无图变化）** `README.md`、`handoff.md`、7 份 `screens/*.md`、`mock/shoot.sh` 注释 | 验收基准方向纠正：**`dark` = 默认与验收基准、`light` = 对照**（与既有 `design/README` 与 `web/src/theme` 的 `DEFAULT_THEME_MODE = 'dark'` 一致）；状态矩阵第三列的路径由 `__light__` 改指 `__dark__`；并写明 `check.mjs` 只按亮色命名校验「252 张都在」，不代表验收基准。另删除出图时的开发残留 `.tmp/probe*.mjs` | **不重出图**（252 张两套都在，未增删；`refs/` 未变） |
 
 ### 可直接粘进 `design/screens/board.md` 的说明（返工点 6）
@@ -190,6 +195,7 @@ v2 = 按 CTO 裁决（G1–G13）与返工 6 条更新：修正「同一屏两�
 7. 界面里**不出现**「审核结算 / 通过结算 / 驳回结算」，也不出现「环节」。
 8. 不新增 token、不改 17 个 semantic 角色、不引新 UI 库。
 9. 身份只从页头（+ 弹层里的「改」）来：弹层里不出现身份输入框；`actor` 校验 1–64 字符、不以 `agent:` 开头。
+10. **段位只派生一处**：`stageActions` 输出 `advanceLabel` 与 `showRollback`，决定区 + 桌面底栏 + 移动底栏同读；不许在按钮上散落 `if (isLast)` 改字或 `if (isFirst)` 藏按钮。段位按 `ordinal` + 阶段总数判定，单段配置也要成立（AC17）。
 
 ### tester 点检
 
@@ -201,7 +207,10 @@ v2 = 按 CTO 裁决（G1–G13）与返工 6 条更新：修正「同一屏两�
    - 回退后目标段变进行中、下游变「已退回」，历史任务仍在；时间线写「因「方案」回退退回待开始」；
    - 末段完成后新建任务被阻断并给关闭项目出口；
    - 身份未设定时推进不可点，给出 `去设定身份`；
-   - `done` / `pending` 上**没有**推进按钮（G12：有意偏离，不报缺陷）。
+   - `done` / `pending` 上**没有**推进按钮（G12：有意偏离，不报缺陷）；
+   - **段位收敛（v3）**：首段 open 的决定区与三处底栏都没有「回退」，键盘遍历遍历不到回退入口（AC4–AC6）；末段 open 与唯一段 open 的主按钮都是「完成」、不出现「推进」（AC1–AC3、AC17），唯一段 open 同时没有「回退」；中间段 open 仍是「推进」+「回退」（AC14）；
+   - 末段弹层标题 / 主按钮 / 身份行全是「完成」，正文仍讲「项目里没有进行中的阶段」而不是「项目关闭」（AC7、AC8）；末段完成后项目 `status` 仍是 `open`，阶段条尾部仍是「全部阶段已完成」+「关闭项目」（AC9、AC10）；
+   - 首段 done 的回退弹层列出首段自身，不给空态（AC15）；回退弹层的 empty 态只作**防御态**，不作为验收路径。
 4. 移动端 390：阶段条可切到第 3 段、面板底栏按钮可达、身份 chip 可点、结算结果与问题清单可读、无横向溢出。
 5. 亮色对照：`refs/*__light__*` 看对比度与硬编码颜色（重点：禁用主按钮的中性底、已退回虚线与警告色在浅底上的可读性）；暗色为验收基准，逐屏按 `__dark__` 判。
 
@@ -216,10 +225,13 @@ v2 = 按 CTO 裁决（G1–G13）与返工 6 条更新：修正「同一屏两�
 | 证据 | 位置 |
 |---|---|
 | 契约校验通过 | `node <kit>/scripts/check.mjs /workspace/design-195` → `[check] 通过（0 个警告）` |
-| 截图总数 | `ls refs \| wc -l` → `252`；`ls shots \| wc -l` → `252` |
+| 截图总数 | `ls refs \| wc -l` → `264`（`shots/` 由 `mock/shoot.sh` 重生成，不入库） |
 | 命名规则 | `<screen>__<desktop\|tablet\|mobile>__<light\|dark>__<state>.png`；**`__dark__` = 验收基准**，`__light__` = 对照 |
 | 复现命令 | `README.md` §复现命令（`mock/build-mocks.mjs` → `mock/shoot.sh both`） |
 | 物料哈希 | `MANIFEST.sha256`（`node manifest.mjs`） |
 | v2.1 文案收尾的证据图 | `refs/stage-panel__*__dark__rolled-back.png`（时间线末条「因「方案」回退退回待开始」；亮色同名文件为对照） |
 | 返工点 1 的证据图 | `refs/stage-panel__desktop__dark__settled-open.png`（决定区与底栏同时禁用；亮色对照 `__light__`） |
 | 身份态证据图 | `refs/advance-confirm__desktop__dark__identity-unset.png`、`refs/stage-bar__desktop__dark__default.png`（页头 chip） |
+| v3 首段 open 证据图 | `refs/stage-panel__*__dark__first-open.png`（决定区 = 推进 + 结算，**没有回退**；桌面底栏只有推进，移动底栏是结算 + 推进） |
+| v3 唯一段 open 证据图 | `refs/stage-panel__*__dark__single-open.png`（唯一段：决定区只有 `完成`，没有 `推进`、没有 `回退`；底栏只有 `完成`） |
+| v3 末段 last 证据图 | `refs/advance-confirm__*__dark__last.png`（标题「完成最后一个阶段？」/ 主按钮 `完成` / 身份行「以 zhang 身份完成」；背景面板的决定区与底栏也是 `完成` + `回退`） |
