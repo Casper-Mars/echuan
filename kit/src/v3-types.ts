@@ -136,12 +136,24 @@ export interface V3Material {
   title: string
 }
 
+/** worker 注册表的**列表项**（`GET /v1/workers` 的 `items[]`）。 */
 export interface V3Worker {
   worker_id: string
   state: 'idle' | 'busy'
   current_task_id?: number | null
   current_lease_id?: string | null
   last_seen: string
+  /**
+   * 最近一次成功心跳上报的元数据（issue #249 起列表项也带，与详情的 `metadata` 同源同形，
+   * 同一行同一时刻逐字节相同；平台缺省给 `{}` 而不是缺键）。
+   *
+   * 类型只能是 `unknown`：平台透传库里 `metadata_json` 的原文，**服务端可能返回非对象**
+   * （数组 / 字符串 / 数字 / `null`），声明成 `Record<string, unknown>` 会让
+   * `Object.entries(worker.metadata)` 通过编译却在运行时抛错。**读之前先判形状**
+   * （`typeof v === 'object' && v !== null && !Array.isArray(v)`），判不出来就当「没有可读元数据」，
+   * 不要直接展开。声明为可选是为了兼容还没带该字段的旧平台（回退窗口内不会因为缺键报错）。
+   */
+  metadata?: unknown
 }
 
 export interface V3List<T> {

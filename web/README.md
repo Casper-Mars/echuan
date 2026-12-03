@@ -64,7 +64,7 @@ Mantine 要求必须在 `<AppShell>` 里），三形态与几何仍全部由 `sr
 - **结构**：页头（标题 + 一句计数说明 + 该屏动作）→ `ui/DataTable` 卡片。列定义照 `design/screens/<screen>.md`：
   产品（产品名 + `product_id` 副标题 / 仓库 mono / 项目数 / 查看项目）、
   项目（序号 / 名称 + `project_id` / 状态 `ui/StatusPill` / 更新时间 `MM-DD HH:mm` / 打开看板）、
-  执行节点（节点 mono / 状态 / 当前任务 mono / 心跳 / 查看任务）。
+  执行节点（节点 mono / 状态 / 当前任务 mono / 心跳 / 元数据 mono / 查看任务）。
 - **状态矩阵**：产品与项目 `default / empty / loading / error`；执行节点多一个 `stale`。
   `empty` 用 `ui/EmptyState`，`loading` 用 `ui/SkeletonCard`，`error` 用 `ui/Alert`（danger + 重试）。
   非 default 态下页头不出现「新建」动作（与 `design/refs` 一致）。
@@ -73,6 +73,10 @@ Mantine 要求必须在 `<AppShell>` 里），三形态与几何仍全部由 `sr
   `presence` 缺失或取值非法时**不淡底、不红徽标、不计入页头过期数**。
   过期的行整行淡底（`ui/DataTable` 的 warn-row 变体，行上有 `data-warn`），心跳格换成 `ui/StatusPill`
   的 danger 徽标并明写「心跳过期」——不只靠颜色表达；心跳相对时长（`4m12s 前`）只是文案。
+- **元数据列**（执行节点第 5 列，`design/screens/workers.md`「元数据列」）：取同一次列表响应里的 `metadata`
+  （心跳上报的原文，可能是对象 / 数组 / 字符串 / null），一格多行、一行一个 `key: value`，最多 6 行 + 末行 `+N`；
+  键序 host → os → agent_version → 其余字典序，键 ≤16 / 值 ≤24 码点，没有可读条目时与本屏其它列同款单个 `—`。
+  取值与排布全在 `src/features/workers/metadata.ts`（纯函数），样式在 `workers.css`。
 - **移动端（<768）**：`ui/DataTable` 自带的卡片式媒体块生效，每格 `data-label` 就是字段名（产品 / 仓库 /
   项目 / 操作 …），页面不靠横向滚动；外层卡片在该断点让位给逐行卡片。
 - **数据**：只用既有接口——`GET /v1/products`（页头产品数与 `project_count`）、
