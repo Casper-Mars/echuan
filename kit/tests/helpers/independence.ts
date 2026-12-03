@@ -35,14 +35,26 @@ export type Finder = (content: string) => Hit[]
  *
  * 没有这层排除时，「按驳回意见改正文」「可见正文第 3 段」会被误判成跨文指针（上一轮评审复现）。
  * 反过来说，只要前字不在这张表里，「具体见正文第 3 段」这类真指针照样会被拦下。
+ *
+ * **硬约束：这张表只许放单个汉字**，不许出现 `-` `]` `^` 反斜杠这类正则元字符——它会被原样
+ * 拼进字符类，混进元字符会静默变成区间或取反，真指针就被误放行。该约束由
+ * skill-independence.spec.ts 的「前字表只放单个汉字」用例守着（逐字符断言）。
  */
-const NON_POINTER_PREFIX = '意可偏遇罕少常听看碰显易一瞥梦窥多再不没只见所'
+export const NON_POINTER_PREFIX = '意可偏遇罕少常听看碰显易一瞥梦窥多再不没只见所'
 
-/** 跨文指针正则：前三类是显式指针词，最后一类是「见 + 技能/正文/文档」的语境式指针。 */
-export const CROSS_REF = new RegExp(
-  '详见|参见|另见|见另一份|(?<![' + NON_POINTER_PREFIX + '])见[^。\\n]{0,10}(?:技能|正文|文档)',
-  'g',
-)
+/**
+ * 造一个跨文指针正则：前三类是显式指针词，最后一类是「见 + 技能/正文/文档」的语境式指针。
+ *
+ * **每次返回新实例，且不把可变正则导出给外部**：带 `/g` 的正则带 lastIndex 状态，一旦共享，
+ * 某处写一次 `.test(...)` 就会把 lastIndex 推走，之后别处的 `matchAll` 会从非零偏移起步、
+ * 跳过早期命中——静默 fail-open，正是本轮在消灭的那类问题。
+ */
+export function crossRefPattern(): RegExp {
+  return new RegExp(
+    '详见|参见|另见|见另一份|(?<![' + NON_POINTER_PREFIX + '])见[^。\\n]{0,10}(?:技能|正文|文档)',
+    'g',
+  )
+}
 
 /** 逐行扫描，把行号一起交给回调。 */
 function forEachLine(content: string, visit: (text: string, line: number) => void): void {
@@ -51,9 +63,11 @@ function forEachLine(content: string, visit: (text: string, line: number) => voi
 
 /** 找跨文指针：逐行扫，命中带上行号。 */
 export function findCrossRefs(content: string): Hit[] {
+  // 只用本次调用新建的实例：不受任何外部 .test/.exec 留下的 lastIndex 影响。
+  const pattern = crossRefPattern()
   const hits: Hit[] = []
   forEachLine(content, (text, line) => {
-    for (const match of text.matchAll(CROSS_REF)) hits.push({ line, text: match[0] })
+    for (const match of text.matchAll(pattern)) hits.push({ line, text: match[0] })
   })
   return hits
 }

@@ -9,10 +9,16 @@
  * 2. **自足性**（§6.2 第 2 条）——自动断言。两份正文都不得出现跨文指针，命中要能定位到
  *    「哪一份、哪一行」。正则与查找函数**只有一份实现**（helpers/independence.ts），
  *    skill-project-setup.spec.ts 共用它。
- * 3. **重叠上限**（§6.2 第 3 条）——**上限判定按方案原文属人工评审动作**，不写成门禁。
- *    本文件只做两件事：① 台账格式校验（每行归属必须落在允许清单三项或「清单外·方案授权」，
- *    清单外的行必须写出 §5 出处，字段非空）；② 整张规则表复制的**红线 smoke check**
- *    （表头比对，只能拦整表搬运；整段非表格的规则复制仍归人判）。台账是供人验收读的记录。
+ *
+ *    这里比方案原文查得宽一点：§6.2.2 只要求**新正文**自足，本文件也查旧正文。理由不是
+ *    「只查一份等于没查」（那句是第 1 条互指论证），而是——旧正文已冻结、检查成本为零，而两份
+ *    并列注册后读者读到哪一份在先并不确定，旧正文里出现跨文指针同样会挂空引用。放宽或删掉这条
+ *    不会让任何既有判据变绿，所以保留。
+ * 3. **重叠上限**（§6.2 第 3 条）——**上限判定不写成断言**：方案原文把它定为人工评审动作。
+ *    但下面两块仍**随 vitest run 跑**，只是它们不裁定「是否超上限」：① 台账格式校验（每行归属
+ *    必须落在允许清单三项或「清单外·方案授权」，清单外的行必须写出 §5 出处，字段非空）；
+ *    ② 整张规则表复制的**红线 smoke check**（表头比对，只能拦整表搬运；整段非表格的规则复制
+ *    仍归人判）。台账是供人验收读的记录。
  *
  * ## 口径与授权（写在文件里，不只在 PR 里）
  *
@@ -31,14 +37,15 @@
  * 变异副本用例（系统临时目录，不碰交付树）调的是**同一个 expectNoHit**：真文件断言与副本红证据
  * 走同一条代码路径，不存在「只在副本上生效的另一套逻辑」。
  */
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterAll, describe, expect, it } from 'vitest'
 import { ECHUAN_PROJECT_SETUP_SKILL_NAME, ECHUAN_SKILL_NAME } from '../src/skill.js'
 import {
-  CROSS_REF,
+  NON_POINTER_PREFIX,
+  crossRefPattern,
   expectNoHit,
   findCrossRefs,
   finderOf,
@@ -115,8 +122,9 @@ function thrownMessage(run: () => void): string {
 
 describe('双向不互指（方案 §6.2 第 1 条）', () => {
   it('两份正文都真的从磁盘读到了内容，且不是同一份文件', () => {
+    // 不再写 existsSync：两份正文在模块顶层就 readFileSync 过了，文件缺失会是**收集期** ENOENT，
+    // 用例体里的存在性断言永远走得到不到失败分支（上一版留了一条到不了的断言）。
     for (const asset of ASSETS) {
-      expect(existsSync(path.join(kitRoot, asset.rel)), '缺正文：' + asset.rel).toBe(true)
       expect(asset.content.length, asset.label + ' 读成空了').toBeGreaterThan(1500)
     }
     expect(OLD_ASSET.rel).not.toBe(NEW_ASSET.rel)
@@ -161,9 +169,22 @@ describe('自足性：两份正文都不出现跨文指针（方案 §6.2 第 2 
     }
   })
 
-  it('导出的 CROSS_REF 仍能匹配（共用方不会拿到一个恒不匹配的空壳）', () => {
-    expect(CROSS_REF).toBeInstanceOf(RegExp)
-    expect('详见另一份正文'.match(CROSS_REF)).not.toBeNull()
+  it('每次查找都拿新正则：共享一份带 /g 的正则会 fail-open', () => {
+    // ① 带 /g 的正则有 lastIndex 状态：被 .test 推走之后，matchAll 从非零偏移起步，
+    //    第一条命中被跳过——这就是「共享可变正则」的静默 fail-open。
+    const poisoned = crossRefPattern()
+    expect(poisoned.test('详见另一份技能正文')).toBe(true)
+    expect([...'详见另一份技能正文'.matchAll(poisoned)]).toEqual([])
+    // ② 工厂每次给新实例，findCrossRefs 只用自己的实例：同一段文本照常从第 1 行起命中。
+    expect(crossRefPattern()).not.toBe(crossRefPattern())
+    expect(findCrossRefs('详见另一份技能正文。\n详见另一份技能正文。').map(hit => hit.line)).toEqual([1, 2])
+  })
+
+  it('前字表只放单个汉字：混入正则元字符会静默变成区间或取反，这里拦住', () => {
+    for (const char of NON_POINTER_PREFIX) {
+      expect(char, '前字表里出现了非汉字字符（会污染字符类）：' + char).toMatch(/^[\u4e00-\u9fff]$/)
+    }
+    expect(NON_POINTER_PREFIX).not.toMatch(/[-^\]\\[(){}|?*+.\s]/)
   })
 
   it('命中定位精确到份与行（不是只报「有跨文指针」）', () => {
