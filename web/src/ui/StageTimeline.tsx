@@ -6,7 +6,7 @@
 // 空态「还没有动作记录」；加载中由面板给骨架，本组件不自己转圈。
 // 可访问性：<ol> 语义；时间用 <time datetime>。
 import type { StageNote } from '../api/types'
-import { DEFAULT_ADVANCE_LABEL, noteText, noteTone, stageTime, type StageAdvanceLabel } from '../lib/stage'
+import { DEFAULT_ADVANCE_LABEL, noteBy, noteText, noteTone, stageTime, type StageAdvanceLabel } from '../lib/stage'
 import { Chip } from './Chip'
 import { cx } from './internal'
 
@@ -33,6 +33,7 @@ export function StageTimeline({
       {notes.map((note, index) => {
         const taskId = note.settle || note.task || ''
         const reason = note.action === 'rollback' ? (note.reason ? '理由：' + note.reason : '没有填理由') : ''
+        const by = noteBy(note)
         const key = (note.at || 'at') + '|' + (note.action || 'action') + '|' + String(index)
         return (
           <li className="ui-stage-timeline__row" key={key} data-tone={noteTone(note)}>
@@ -42,7 +43,7 @@ export function StageTimeline({
             <span className="ui-stage-timeline__dot" aria-hidden="true" />
             <span className="ui-stage-timeline__body">
               <span className="ui-stage-timeline__action">{noteText(note, advanceLabel)}</span>
-              {note.by ? <span className="ui-stage-timeline__by">{note.by}</span> : null}
+              {by ? <span className="ui-stage-timeline__by">{by}</span> : null}
               {reason ? <span className="ui-stage-timeline__note">{reason}</span> : null}
               {taskId ? (
                 <Chip title={taskId} onClick={onOpenTask ? () => onOpenTask(taskId) : undefined}>

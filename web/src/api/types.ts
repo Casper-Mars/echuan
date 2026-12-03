@@ -130,6 +130,12 @@ export interface StageNote {
   task?: string
   settle?: string
   reason?: string
+  /**
+   * `settle` 专用：这次派结算的来源（方案 §3.4）。
+   * `auto` = 平台在业务卡进入终态后自动派出；`manual` = 人点的「派结算 / 重派结算」。
+   * **本功能上线前的旧记录没有这个键**——读侧一律当人工，不补默认值、不改写历史流水。
+   */
+  source?: string
   /** `suspended` 专用：退回来源阶段的显示名（时间线直接渲染，不做 ordinal → label 映射） */
   from?: string
   from_key?: string
