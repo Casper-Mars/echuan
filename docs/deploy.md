@@ -128,7 +128,7 @@ docker exec echuan-v2 id                      # uid=10001 gid=10001
 
 `docker compose ps` 的 `STATUS` 应显示 `Up (healthy)`。
 
-> **代理环境说明**：Docker Desktop 会把 ```/.docker/config.json` 里的 `proxies` 注入**每个容器**
+> **代理环境说明**：Docker Desktop 会把 `~/.docker/config.json` 里的 `proxies` 注入**每个容器**
 > （`HTTP_PROXY/HTTPS_PROXY/ALL_PROXY` 及小写变体，本机还会自动附带一份含 `127.0.0.1` 的 `NO_PROXY`）。
 > busybox 的 `wget` 会读 `http_proxy` 并把 `127.0.0.1` 的请求也发给代理，且**完全不认 `NO_PROXY`**，
 > 结果代理返回 `502 Bad Gateway`，探针连败直到 `FailingStreak` 超限，容器长期显示 `unhealthy`——
@@ -754,14 +754,14 @@ docker run --rm echuan-v2:local sh -c 'command -v go; command -v node; command -
 
 | reason | 含义 | 值班该做什么 |
 |---|---|---|
-| `not a business card` | 收尾的是平台卡（编排 / 结算），不是业务任务 | 正常：阶段没收尾 |
-| `card belongs to no stage` | 卡不属于任何阶段（阶段层之前的历史卡） | 正常，人工兜底 |
 | `project is closed` | 项目已关闭 | 正常 |
 | `stage is not open` | 该阶段不是当前阶段 | 正常 |
 | `stage already settled` | 阶段已有结算结果 | 想再算一次就在 Web 上点「重派结算」 |
 | `stage never had a business card` | 阶段只有编排卡，没有业务任务 | 正常（PRD §2.1 第 2 条） |
 | `stage still has unfinished business cards` | 还有未完成的业务卡（等待 / 可领取 / 处理中 / 待审核） | 正常：等最后一张收尾 |
 | `settlement already running` | 已有未结束的结算卡，复用不新建 | 正常 |
+
+> 还有两条判据发生在拿到阶段之前，**不写日志行**：收尾的是平台卡（编排 / 结算），或卡属于阶段层之前的历史数据（`tasks.project_stage_id` 为空）。没有阶段可指的行只会稀释有判据信息的行，这两类情况看卡片类型就能判断。
 
 排查「为什么没自动派」的顺序：先看这一行日志（有 `reason` 就是判据不满足，不是缺陷）→ 没有日志再看开关（启动 banner 的 `settlement switch loaded`）→ 都不是再查 `dispatch-failed`。
 
@@ -802,7 +802,7 @@ SQL
 ### 11.4 已知边界
 
 - **不回溯**：打开开关不会给历史阶段补派结算，进程启动也没有扫描逻辑（关开开关 + 重启不产生新卡）。
-- 同一阶段同时只有一张未结束的结算卡：批量验收（多张同批进入终态）只产生一张，后到的复用。
+- 同一阶段同时只有一张未结束的结算卡：批量验收（多张同批进入终态）只产生一张——同批里除最后一张外都是「还有未完成业务卡」被跳过，建卡之后再出现的终态事件才走复用。
 - 不自动推进 / 不自动收尾末段 / 不自动关项目；末段结算完仍要人点「完成」。
 - 失败与取消的任务不阻塞结算（沿用平台今天的行为，本期不新增判定）。
 - 结算卡没人领取、结算交付反复失败都没有新告警：这类阶段停在「结算中」，看板可见，靠人兜。

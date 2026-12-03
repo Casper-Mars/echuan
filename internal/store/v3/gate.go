@@ -481,14 +481,27 @@ type settleOutcome struct {
 	openCards []string
 }
 
-// settleSourceOf normalises the source of one dispatch. A note written without a
-// source was written before the field existed, and every dispatch back then was
-// a human clicking the button (§3.4).
+// settleSourceOf normalises the source of one dispatch, one branch per accepted
+// value. The two ways of saying "a human did it" are the empty value (every
+// dispatch written before the field existed was a human click, §3.4) and the
+// explicit manual value.
+//
+// Anything else is a caller bug and lands on manual, deliberately: only the
+// automatic trigger passes a source (it always passes auto) and the button passes
+// none, so an unknown value can never mean "the platform dispatched this". Turning
+// it into auto would inflate the automatic trigger rate with events the platform
+// did not cause; manual keeps the metric honest and the timeline readable. The
+// caller-facing behaviour is identical either way — the source only labels the
+// note, it never takes part in the six conditions.
 func settleSourceOf(source string) string {
-	if strings.TrimSpace(source) == "" {
+	switch strings.TrimSpace(source) {
+	case SettleSourceAuto:
+		return SettleSourceAuto
+	case "", SettleSourceManual:
+		return SettleSourceManual
+	default:
 		return SettleSourceManual
 	}
-	return source
 }
 
 // SettleStage dispatches (or re-dispatches) the settlement card of a stage in a

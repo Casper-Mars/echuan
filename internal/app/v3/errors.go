@@ -175,6 +175,17 @@ func Translate(err error) error {
 		return nil
 	}
 	switch {
+	// The automatic settlement dispatch is asked first, before anything else and
+	// in particular before the families its cause may belong to. The hook wraps
+	// the original error with %w twice (fmt.Errorf("%w: %w", ...)), so a failure
+	// whose cause is a not-found or a unique-violation hit those cases first and
+	// would answer 404/409 — the derivation would then be indistinguishable from
+	// a bad request, which is exactly what issue #250 §3.1 requirement 3 forbids.
+	// The dispatch broke inside the write that closed a card: the whole write
+	// rolled back, so the card is where it was (choice 甲), and the answer is an
+	// operator action — turn stage_auto_settle off — not a retry.
+	case errors.Is(err, storev3.ErrAutoSettleDispatch):
+		return internalCode("auto_settle_failed", "%s", err.Error())
 	case errors.Is(err, storev3.ErrNoWork):
 		return &NoWorkError{}
 	case errors.Is(err, storev3.ErrProjectNotFound), errors.Is(err, storev3.ErrProductNotFound),
@@ -202,12 +213,6 @@ func Translate(err error) error {
 		return conflictCode("kind_not_in_stage", "%s", err.Error())
 	case errors.Is(err, storev3.ErrPlatformKind):
 		return invalidCode("platform_kind", "%s", err.Error())
-	// The automatic settlement dispatch broke inside the write that closed a
-	// card: the whole write rolled back, so the card is exactly where it was
-	// (issue #250 §3.1, choice 甲). The code is its own because the answer is an
-	// operator action — turn stage_auto_settle off — and not a retry.
-	case errors.Is(err, storev3.ErrAutoSettleDispatch):
-		return internalCode("auto_settle_failed", "%s", err.Error())
 	case errors.Is(err, storev3.ErrProjectClosed),
 		errors.Is(err, storev3.ErrProjectNotEmpty),
 		errors.Is(err, storev3.ErrInvalidTransition),

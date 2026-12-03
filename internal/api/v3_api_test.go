@@ -61,14 +61,17 @@ const harnessFlowYAML = `flow:
 // they inherit the harness stages instead of the narrow built-in whitelists.
 func harnessConfig(t *testing.T) platform.Config {
 	t.Helper()
-	return flowConfig(t, harnessFlowYAML)
+	cfg, _ := flowConfig(t, harnessFlowYAML)
+	return cfg
 }
 
-// flowConfig loads one flow body into the default configuration: it is what the
-// suite starts from when a test needs the flow of its own file *and* a
-// configuration value the defaults do not have (issue #250's stage_auto_settle,
-// for instance).
-func flowConfig(t *testing.T, body string) platform.Config {
+// flowConfig writes one flow body to a temporary file, loads it through the real
+// startup path and returns the configuration plus the path it came from. It is the
+// one place the suite repeats that recipe: a test that needs the flow of its own
+// file — and possibly a configuration value the defaults do not have, such as
+// issue #250's stage_auto_settle — starts here, and so does the router builder in
+// v3_flow_test.go, which returns the path to compare GET /v1/flow's source with.
+func flowConfig(t *testing.T, body string) (platform.Config, string) {
 	t.Helper()
 	cfg := platform.DefaultConfig()
 	path := filepath.Join(t.TempDir(), "echuan.yaml")
@@ -80,7 +83,7 @@ func flowConfig(t *testing.T, body string) platform.Config {
 		t.Fatalf("platform.Load: %v", err)
 	}
 	cfg.Flow = loaded.Flow
-	return cfg
+	return cfg, path
 }
 
 func newAPIServer(t *testing.T) *apiServer {

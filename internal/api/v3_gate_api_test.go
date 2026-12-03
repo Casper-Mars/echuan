@@ -37,7 +37,7 @@ const gateFlowYAML = `flow:
 // its own suite (v3_auto_settle_api_test.go), which runs on the default value.
 func newGateServer(t *testing.T) *apiServer {
 	t.Helper()
-	cfg := flowConfig(t, gateFlowYAML)
+	cfg, _ := flowConfig(t, gateFlowYAML)
 	cfg.StageAutoSettle = false
 	return newAPIServerWithConfig(t, cfg)
 }

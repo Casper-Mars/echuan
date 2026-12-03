@@ -29,13 +29,15 @@ func settleNotesOf(t *testing.T, a *apiServer, projectID, stageID string) []map[
 }
 
 // countUnsettledSettleCards is the panel "结算中" in query form: the settlement
-// cards of one stage that are not done.
+// cards of one stage that are not done. The two ids come from the enum package,
+// never from a literal: a literal would keep matching after the enum moves and
+// turn the assertion into "always zero".
 func countUnsettledSettleCards(t *testing.T, a *apiServer, stageID string) int {
 	t.Helper()
 	return countRows(t, a, `
 		SELECT COUNT(*) FROM tasks t JOIN project_stages ps ON ps.id = t.project_stage_id
 		 WHERE ps.stage_id = ? AND t.kind = ? AND t.status <> ?`,
-		stageID, 6, 5)
+		stageID, int(enum.Settle), int(enum.Done))
 }
 
 // addBusinessCard creates one business card in the open stage and returns it.

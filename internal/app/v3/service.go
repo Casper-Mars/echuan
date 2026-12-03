@@ -386,6 +386,7 @@ func (s *Service) Report(ctx context.Context, taskID, leaseID, materialID string
 		}
 	}
 	if err := report(ctx, s.st, in); err != nil {
+		s.logAutoSettleFailure(taskID, err)
 		return storev3.Task{}, Translate(err)
 	}
 	s.logAutoSettle(settle)
@@ -467,6 +468,7 @@ func (s *Service) Decide(ctx context.Context, req DecideRequest) (storev3.Task, 
 	}
 	task, err := storev3.DecideTask(ctx, s.st, decide)
 	if err != nil {
+		s.logAutoSettleFailure(req.TaskID, err)
 		return task, Translate(err)
 	}
 	s.logAutoSettle(settle)

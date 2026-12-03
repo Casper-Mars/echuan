@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"log/slog"
 	"strings"
 	"testing"
@@ -298,5 +300,40 @@ func TestAutoSettleRunsOnTheNoReviewDelivery(t *testing.T) {
 	}
 	if notes[0]["by"] != platformActor {
 		t.Errorf("settle note by = %v, want %s", notes[0]["by"], platformActor)
+	}
+}
+
+// TestAutoSettleFailureCodeWinsOverItsCause is the other half of AC9 (§3.1
+// requirement 3): the hook wraps the original error with %w as well, so the
+// failure of the derivative can also be reachable as a not-found or a unique
+// violation. Translate must answer the dispatch code anyway — otherwise an
+// operator cannot tell "turn stage_auto_settle off" from "fix the request", and a
+// 404 on an approval would read as a missing card.
+func TestAutoSettleFailureCodeWinsOverItsCause(t *testing.T) {
+	cases := []struct {
+		name  string
+		cause error
+	}{
+		{"stage not found", storev3.ErrStageNotFound},
+		{"task not found", storev3.ErrTaskNotFound},
+		{"unique violation", storedb.ErrUniqueViolation},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			// The exact shape the hook produces: sentinel first, cause second.
+			wrapped := fmt.Errorf("%w: %w", storev3.ErrAutoSettleDispatch, tc.cause)
+			// The cause stays reachable on the raw error: the answer wins over it,
+			// it does not erase it.
+			if !errors.Is(wrapped, storev3.ErrAutoSettleDispatch) || !errors.Is(wrapped, tc.cause) {
+				t.Fatalf("wrapped error does not carry both the sentinel and the cause %v", tc.cause)
+			}
+			translated := Translate(wrapped)
+			if got := StatusOf(translated); got != 500 {
+				t.Errorf("status = %d, want 500", got)
+			}
+			if got := CodeOf(translated); got != "auto_settle_failed" {
+				t.Errorf("code = %q, want auto_settle_failed (the cause family must not win)", got)
+			}
+		})
 	}
 }
