@@ -258,7 +258,7 @@ curl -fsS --get --data-urlencode 'id=<worker_id>' http://127.0.0.1:8720/v1/worke
 - `kinds` 与配置一致（都是任务类型 name；编排 agent 还会含 `orchestrate` / `settle`）：平台只会派这些类型的任务。
 - `current_work_item_id` 非空：正在干活。
 - 超过 `worker_ttl`（默认 45s）没有心跳：`presence=offline`。
-- `?id=` 详情比列表多 `first_seen` / `heartbeat_interval_ms` / `lease_ttl_seconds` / `metadata`；
+- `?id=` 详情比列表多 `first_seen` / `heartbeat_interval_ms` / `lease_ttl_seconds`；
   id 不在册是 `404 not_found`，空白 id 是 `400 invalid_argument`（`details[0].field=id`）。
 
 插件日志关键字（启动时 / 卸载时）：
