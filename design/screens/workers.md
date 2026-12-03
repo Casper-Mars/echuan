@@ -2,26 +2,125 @@
 
 > 主题：**暗色为默认**（验收基准 `refs/<screen>__<viewport>__dark__<state>.png`）；亮色同套保留，见同名 `__light__` 文件。
 
-- 目标：判断 worker 是否在线、在忙什么、心跳是否过期。
-- 断点：桌面/平板表格；<768 转为卡片式行（字段名作为 `data-label`）。
-- 结构：页头（忙碌/空闲/过期计数 + 刷新）→ 表格（节点 · 状态 · 当前任务 · 心跳 · 操作）。
-- 使用 token：`surface.raised` `surface.overlay` `border.subtle` `feedback.danger` `feedback.success` `font-mono`
+- 目标：判断 worker 是否在线、在忙什么、心跳是否过期，以及**这台机器是谁**（`metadata`）。
+- 断点：桌面 / 平板（≥768）表格；<768 转卡片式行（字段名作为 `data-label`）。
+- 结构：页头（忙碌 / 空闲 / 过期计数 + 刷新）→ 表格（节点 · 状态 · 当前任务 · 心跳 · **元数据** · 操作）。
+- 使用 token：`surface.raised` `surface.overlay` `border.subtle` `feedback.danger` `feedback.success` `text.primary` `text.muted` `font-mono` `text.caption`
 - 组件：`ui/DataTable`、`ui/StatusPill`、`ui/EmptyState`、`ui/SkeletonCard`、`ui/Alert`、`ui/Button`
-- 状态矩阵：
 
-| 状态 | 内容 | 截图 |
+## 元数据列（本期新增）
+
+### 1. 位置：第 5 列，在「心跳」之后、「操作」之前
+
+唯一结论：**节点 · 状态 · 当前任务 · 心跳 · 元数据 · 操作**。不留第二候选。
+
+为什么放这里（按一行的读序）：
+
+1. 一行的读序是「谁 → 在不在忙 → 忙哪张卡 → 还活着吗 → 这是台什么机器 → 能对它做什么」。metadata 是节点自身的属性（host / os / 版本），既不改变「忙不忙」，也不改变「忙的是哪张卡」，所以**不能插在状态与当前任务之间**：那两列是同一件事的两个面（忙碌 = 正持有这张卡），拆开读就得在两段之间回头对齐。
+2. **也不能插在当前任务与心跳之间**：心跳过期时唯一要看的就是「押着哪张卡 + 多久没报」，这两列必须相邻。
+3. metadata 与心跳**同源**——都是「最近一次成功心跳」带回来的东西；放在心跳右边，一眼读出「它上次报的身份 + 多久没报了」。
+4. 操作列永远是最后一列（右端），新增列不改变它的位置。
+
+### 2. 单元格形态：同格多行，一行一个 `key: value`，整格最多 6 行
+
+- 每个键值对渲染为一行纯文本 `key: value`：键 `text.muted`、冒号与键同色、值 `text.primary`；两者同一等宽字号（`font-mono` + `text.caption` 12px，行距 1.5），行间隔 `space-1`。
+- 选「同格多行」而不是「同行分隔」：键名本身就长（`agent_version` 13 字符），横排两个键值对在 25% 的列宽里必然互相挤压；多行让每个值都拿到完整一行，扫读按行对齐。
+- 不把「前 N 个 + 更多」当默认形态：实测 metadata 是 4–8 个键（`docs/worker-ops.md` 的心跳示例为 `host` / `os` / `agent_version` 三键），4–6 键落在 6 行上限内、可以整份看到；只有超过 6 键才降级（见 §4）。
+- **键的排序：固定优先级 + 字典序兜底**。`host` → `os` → `agent_version` 依次在前，其余键按字典序（小写比较，仅大小写不同时按原串）排在后面；键与值都原样显示，不做大小写转换、不翻译。
+  - 不整体按字典序：字典序会把 `agent_version` 排到 `host` 前面（a < h），最有辨识度的机器名被挤到第二行之后。
+  - 不按上报顺序：服务端整体替换存的是**原始 JSON**，客户端序列化顺序各不相同（Go 的 map 序列化还会按字典序重排），同一节点两次心跳之间顺序可能变；单元格内容会随 15s 自动刷新跳位。
+
+### 3. 空值：与其它列同款的单个 `—`
+
+- 这一屏现有的空值写法只有一种：**单个 em dash `—`，无其它文字**。两处实例：
+  - 「当前任务」：`current_work_item_id` 为 null / 空串时渲染 `—`（`text.muted`，见 `web/src/features/workers/WorkersPage.tsx`）；
+  - 「心跳」：`last_seen` 不可解析时给 `—`（同文件 `heartbeatLabel`）。
+- 因此元数据列在以下任一情况都渲染同一个 `—`（`text.muted`，字号随本列）：`metadata` 缺失 / null / 空对象 `{}` / 不是对象（数组、字符串、数字）/ 所有键都是空串或只有空白。
+- 不渲染 `{}`、不渲染「无元数据」、不留空白单元格。
+
+### 4. 超长与异常：可判定的降级规则
+
+| 情况 | 规则 |
+|---|---|
+| 键数 > 6 | 只显示排序后的前 6 行；第 6 行末尾接 `+N`（N = 总键数 − 6，如 8 键 → `+2`）；N = 0 时该文本不出现 |
+| 单个值 > 24 个字符（按 Unicode 码点计） | 显示前 23 个 + `…` |
+| 单个键 > 16 个字符 | 显示前 15 个 + `…` |
+| 值不是字符串 | 数字 / 布尔用 `String(v)`（`16`、`true`）；null 显示 `null`；对象 / 数组用紧凑 JSON（`{"count":2}`） |
+| 值里有换行或连续空白 | 折成单个空格，首尾去空白 |
+| 键是空串或只有空白 | 该条目不显示（`": v"` 读不出键名），其余键照常 |
+| 一行仍放不下 | 行内 `white-space: nowrap` + `overflow: hidden` + `text-overflow: ellipsis`：由列宽兜底截断，不撑宽表格 |
+
+- **「查看全部」入口：本期不给。** 列表行不可点、操作列只有「查看任务」，没有节点详情页；单元格里放一个点了没地方去的链接等于骗点击。完整文档从 `GET /v1/workers?id=<worker_id>` 的 `metadata` 字段取。`+N` 是静态文本：不是按钮、不进 tab 序、不响应点击。
+- **脏值（详情侧退化为 `{}`）**：列表按上面的空值 `—` 渲染。同一节点详情里看到 `{}`、列表里看到 `—`，表达的是同一件事（没有可读的 metadata）；页面不因脏值报错，也不显示半截 JSON。
+- **8192 字节上限与实测 4–8 键的落差**：上限只约束「允许多大」，不改变上面的规则。哪怕文档塞满 8 KB，落地仍是「前 6 键 + 每值 ≤24 字符 + 行内省略」，单元格高度与列宽都不变。
+
+### 5. 列宽与对齐
+
+- 六列按表格宽度的百分比分配（无裸 px，三视口同一套比例）：**节点 12% · 状态 8% · 当前任务 33% · 心跳 10% · 元数据 25% · 操作 12%**。
+- 实测（`getBoundingClientRect`，mock 出图同源）：desktop 1440 表格内容宽 1118 → 节点 134 / 状态 89 / 当前任务 369 / 心跳 112 / **元数据 280** / 操作 134；tablet 1024 表格内容宽 878 → 105 / 70 / 290 / 88 / **220** / 105。两档下全部键值对（15 行 × 2 档）都没有触发省略（逐行 `scrollWidth == clientWidth`）。
+- 行内**顶端对齐**（`vertical-align: top`）：元数据是多行单元格，顶端对齐让同一行里各字段首行落在同一基线，扫读不跳。
+- 动作列按钮 `white-space: nowrap`：10–12% 的窄槽里「查看任务」不折行。
+
+### 6. 窄屏 <768：卡片里单独占一块
+
+- 表格转卡片式行后六个字段各一行，字段名走 `data-label`（「元数据」），与该屏其它字段同一套中文。
+- 元数据这一行**不用「左 72px 字段名 + 右值」的两列格式**：字段名单独占一行，键值块在下一行、占满卡片内容宽度。
+  - 理由：卡片内容宽 332，左列格式下值区只剩 252（72 字段名列 + 8 间距），`agent_version: 0.6.0` 这种 20 字符对会被砍；字段名单独一行后键值块宽 **314**（实测），4–6 个键都能整行读完。
+- 卡片里的键值块仍是「一行一个 `key: value`」、仍是最多 6 行 + `+N`、值仍 ≤24 字符——与桌面同一套规则，全屏只有「字段名占不占左列」这一处分歧。
+- 不折叠成「N 个键」摘要：手机上恰恰最需要看机器名（一眼分清 build-01 / build-02）。
+
+### 7. 状态覆盖
+
+- metadata 只在有行时出现：`default`、`stale`、`error` 三态看得见；`empty`（无节点）与 `loading`（骨架）没有表格行，故没有该单元格。
+- `stale`（心跳过期）**不改**元数据呈现：metadata 本来就是「最近一次成功上报」的内容，随心跳一起变旧；行不变，只有心跳列换红色徽标 + 整行淡底。
+- `error` 态**不清空表格**：错误条在表格上方，行与元数据列沿用上一次成功响应（`useAutoRefresh` 的契约就是「失败保留上一次的数据」）。
+  - 与当前实现有偏差：`WorkersPage.tsx` 在 `error !== ''` 时只渲染 `Alert`、表格被整块替换。按 refs 应为「错误条 + 表格」，该偏差已登记在 `design/README.md` 的契约同步记录里，不在本卡修。
+- `default` 一屏覆盖单元格四态，可逐格对照：4 键（`w_d6f2a1` → 4 行）、5 键（`w_a91c33` → 5 行）、0 键（`w_77b0e4` → `—`）、8 键（`w_2fe8c0` → 6 行 + `+2`）。
+
+### 8. 数据来源与依赖（给实施卡）
+
+- 本列显示「最近一次心跳上报的 metadata」，整体替换、不合并（`docs/worker-ops.md` §2.1）。
+- **现状**：`GET /v1/workers`（列表）不返回 metadata，只有 `GET /v1/workers?id=` 返回（字段 `metadata`，脏行退化为 `{}`，见 `internal/api/v3_handlers.go` 的 `workerMetadata`）。
+- 本卡的视觉契约以「列表响应能拿到 metadata」为前提；列表怎么带出这个字段属实施范围，本卡不定 API 形状，也不改过期判定。
+- 本列只显示 metadata 的键值，**不显示 `kinds`**（能力清单不在本期范围）。
+
+## 状态矩阵
+
+5 态 × 3 视口 × 2 主题 = **30 张**，命名 `workers__<viewport>__<theme>__<state>.png`（viewport ∈ desktop 1440×900 / tablet 1024×768 / mobile 390×844；theme ∈ dark / light）。
+
+| 状态 | 内容 | 截图（三种视口 + 亮色同构） |
 |---|---|---|
-| default | 4 行：2 忙 1 闲、心跳 3s/8s/21s | refs/workers__{desktop,tablet,mobile}__dark__default.png |
-| empty | 无节点：空态 + 「查看部署说明」 | refs/workers__{desktop,tablet,mobile}__dark__empty.png |
-| loading | 3 个 SkeletonCard | refs/workers__{desktop,tablet,mobile}__dark__loading.png |
-| error | 错误条 + 重试 | refs/workers__{desktop,tablet,mobile}__dark__error.png |
-| stale | 心跳过期行整行淡底 + 红色心跳徽标（4m12s 前） | refs/workers__{desktop,tablet,mobile}__dark__stale.png |
+| default | 4 行：2 忙 1 闲、心跳 3s / 8s / 21s；元数据四态齐全（4 键 / 5 键 / `—` / 8 键 + `+2`） | `refs/workers__{desktop,tablet,mobile}__{dark,light}__default.png` |
+| empty | 无节点：空态 + 「查看部署说明」 | `refs/workers__{desktop,tablet,mobile}__{dark,light}__empty.png` |
+| loading | 3 个 SkeletonCard | `refs/workers__{desktop,tablet,mobile}__{dark,light}__loading.png` |
+| error | 错误条 + 重试；表格保留上一次成功的数据（含元数据列） | `refs/workers__{desktop,tablet,mobile}__{dark,light}__error.png` |
+| stale | 心跳过期行整行淡底 + 红色心跳徽标（4m 12s 前）；该行元数据不变（6 行 + `+2`） | `refs/workers__{desktop,tablet,mobile}__{dark,light}__stale.png` |
 
-- 交互：行内「查看任务」跳到该 worker 当前任务的详情路由。`GET /v1/workers` 只给
-  `current_work_item_id`（`t_...`）、没有 `project_id`，所以一次点击**先反查一次**
-  `GET /v1/tasks?id=<tid>` 取 `project_id`，再跳 `#/projects/<pid>/tasks/<tid>`（详情抽屉）；
-  反查在飞时按钮 loading、不可重复点。反查失败（404 / 响应缺 `project_id` / 网络异常）或
-  节点本来没有当前任务时，按钮**禁用 + 行内可见原因**（`title` 同一句），页面不跳转——
-  不猜 `project_id`，也不出现「可点但没反应」。
-- 数据来源：`GET /v1/workers`（`worker_id` / `state` / `current_task_id`）。
-- 不做：远程终止 worker、改 lease（属后端能力，不在本期纯前端范围）。
+逐张对照（同一态的 dark / light 两图构型相同，只是配色不同）：
+
+| 状态 | desktop 1440×900 | tablet 1024×768 | mobile 390×844 |
+|---|---|---|---|
+| default | 六列表头「节点 · 状态 · 当前任务 · 心跳 · 元数据 · 操作」+ 4 行；元数据依次 4 / 5 / `—` / 6 行 + `+2`；各字段顶端对齐 | 同左，列宽收窄（元数据 220），无省略 | 卡片式行；卡片内「元数据」字段名单独一行、键值块宽 314；首屏可见前 2 张卡片 |
+| stale | 第 4 行整行淡底 + 红色心跳徽标（4m 12s 前），该行元数据仍是 6 行 + `+2` | 同左 | 首屏是前 2 张卡片，过期卡片在折叠下方；淡底与元数据按 desktop / tablet 图对照 |
+| empty | 空态块「还没有执行节点」+「查看部署说明」 | 同左 | 同左（单列） |
+| loading | 3 张骨架卡 | 同左 | 同左 |
+| error | 错误条「执行节点加载失败：连接超时（GET /v1/workers）」+ 重试；表格 4 行照常，元数据齐全 | 同左 | 错误条 + 卡片列表，元数据在每张卡片内 |
+
+- 折叠口径：三视口都是**首屏截图**（390×844 一屏只放得下 2 张卡片），所以 mobile 的 `stale` 图看不到过期那张卡；过期态以 desktop / tablet 的图为对照，不用滚动后的截图。
+
+## 交互
+
+- 行内「查看任务」跳到该 worker 当前任务的详情路由。`GET /v1/workers` 只给 `current_work_item_id`（`t_...`）、没有 `project_id`，所以一次点击**先反查一次** `GET /v1/tasks?id=<tid>` 取 `project_id`，再跳 `#/projects/<pid>/tasks/<tid>`（详情抽屉）；反查在飞时按钮 loading、不可重复点。反查失败（404 / 响应缺 `project_id` / 网络异常）或节点本来没有当前任务时，按钮**禁用 + 行内可见原因**（`title` 同一句），页面不跳转——不猜 `project_id`，也不出现「可点但没反应」。
+- 元数据列不新增任何交互：行不可点，单元格里没有按钮 / 链接 / 悬浮层。
+
+## 数据来源
+
+- `GET /v1/workers`（`worker_id` / `state` / `current_work_item_id` / `last_seen` / `presence`）。
+- 元数据列依赖同一次列表响应里的 `metadata`（见 §8）；本期不额外发请求、不逐行调详情接口。
+
+## 不做
+
+- 远程终止 worker、改 lease（属后端能力，不在本期纯前端范围）。
+- 节点详情页 / 抽屉（因此本列不给「查看全部」入口）。
+- 展示 `kinds`（能力清单）。
+- 改动派单、租约、心跳过期判定：`presence` 仍是唯一的过期判据。
