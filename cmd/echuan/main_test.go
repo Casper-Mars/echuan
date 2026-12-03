@@ -177,6 +177,59 @@ func anyStrings(values []any) []string {
 	return out
 }
 
+// TestLogSettleSwitchLine pins the startup line of the settlement switch (§10 of
+// the issue #250 plan): one info line that names stage_auto_settle and says
+// whether web_base_url is configured, and never prints the address itself.
+func TestLogSettleSwitchLine(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		cfg        platform.Config
+		wantSwitch bool
+		wantURL    bool
+	}{
+		{
+			name:       "default on, base url unset",
+			cfg:        platform.Config{StageAutoSettle: true},
+			wantSwitch: true,
+			wantURL:    false,
+		},
+		{
+			name:       "switch off, base url configured",
+			cfg:        platform.Config{StageAutoSettle: false, WebBaseURL: "https://echuan.example.com"},
+			wantSwitch: false,
+			wantURL:    true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var buf bytes.Buffer
+			logSettleSwitch(platform.NewBannerLogger(&buf), tc.cfg)
+
+			lines := strings.Split(strings.TrimSpace(buf.String()), "\n")
+			if len(lines) != 1 || lines[0] == "" {
+				t.Fatalf("switch lines = %d, want exactly 1; output = %q", len(lines), buf.String())
+			}
+
+			var entry map[string]any
+			if err := json.Unmarshal([]byte(lines[0]), &entry); err != nil {
+				t.Fatalf("switch line is not valid JSON: %v; output = %q", err, lines[0])
+			}
+			if entry["level"] != "INFO" {
+				t.Errorf("level = %v, want INFO", entry["level"])
+			}
+			if entry["stage_auto_settle"] != tc.wantSwitch {
+				t.Errorf("stage_auto_settle = %v, want %v", entry["stage_auto_settle"], tc.wantSwitch)
+			}
+			if entry["web_base_url_configured"] != tc.wantURL {
+				t.Errorf("web_base_url_configured = %v, want %v", entry["web_base_url_configured"], tc.wantURL)
+			}
+			// The switch line only reports "configured", never the address.
+			if tc.cfg.WebBaseURL != "" && strings.Contains(lines[0], tc.cfg.WebBaseURL) {
+				t.Errorf("switch line leaks the base address: %q", lines[0])
+			}
+		})
+	}
+}
+
 // TestBusinessLoggerStillHonoursLogLevel guards against fixing the banner by
 // forcing the global level to info.
 func TestBusinessLoggerStillHonoursLogLevel(t *testing.T) {
