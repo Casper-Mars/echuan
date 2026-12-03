@@ -72,6 +72,43 @@
   gap: var(--space-2);
 }
 
+/* ===== 六列宽度与行内对齐（design/screens/workers.md「元数据列」§5）=======
+ * 百分比口径（节点 12 / 状态 8 / 当前任务 33 / 心跳 10 / 元数据 25 / 操作 12），无裸 px、三视口同一套比例。
+ * table-layout: fixed 让百分比成为硬约束：元数据列里的超长值只在本列内省略，不会反过来撑宽整张表。
+ */
+.wk-card .ui-data-table {
+  table-layout: fixed;
+}
+
+.wk-card .ui-data-table thead th:nth-child(1) {
+  width: 12%;
+}
+
+.wk-card .ui-data-table thead th:nth-child(2) {
+  width: 8%;
+}
+
+.wk-card .ui-data-table thead th:nth-child(3) {
+  width: 33%;
+}
+
+.wk-card .ui-data-table thead th:nth-child(4) {
+  width: 10%;
+}
+
+.wk-card .ui-data-table thead th:nth-child(5) {
+  width: 25%;
+}
+
+.wk-card .ui-data-table thead th:nth-child(6) {
+  width: 12%;
+}
+
+/* 元数据是多行格：行内顶端对齐，同一行各字段的首行落在同一基线，扫读不跳（§5） */
+.wk-card .ui-data-table tbody td {
+  vertical-align: top;
+}
+
 /* ===== 单元格 =========================================================== */
 .wk-id,
 .wk-task {
@@ -110,6 +147,52 @@
   text-transform: none;
 }
 
+/* ===== 元数据单元格（design/screens/workers.md「元数据列」§2 / §4）=====
+ * 一格多行、一行一个 `key: value`：键与冒号 muted、值 primary，同一等宽字号（caption 12 / 行距 1.5），
+ * 行间隔 space-1。排序、6 行上限、`+N`、键 / 值的截断都在 features/workers/metadata.ts 里判定，
+ * 本文件只兜「一行仍放不下」：行内 nowrap + overflow hidden + 省略号，由列宽截断，不撑宽表格。
+ */
+.wk-meta {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  min-inline-size: 0;
+  font-family: var(--font-mono);
+  font-size: var(--text-caption-size);
+  line-height: var(--text-caption-line-height);
+}
+
+.wk-meta__line {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-2);
+  min-inline-size: 0;
+  white-space: nowrap;
+}
+
+/* 省略号挂在这一层：键 + 冒号 + 值作为一个不可换行的整体，超宽时在行尾截断 */
+.wk-meta__pair {
+  display: inline-block;
+  min-inline-size: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.wk-meta__key,
+.wk-meta__sep {
+  color: var(--text-muted);
+}
+
+.wk-meta__val {
+  color: var(--text-primary);
+}
+
+/* 「+N」是静态文本（不是按钮、不进 tab 序）：不收缩，始终贴在末行末尾 */
+.wk-meta__more {
+  flex: 0 0 auto;
+  color: var(--text-muted);
+}
+
 /* 行内动作区：按钮 + 一行可见原因（配 .wk-actions-note）。
  * 「查看任务」在该 worker 持有当前任务时可点——一次反查 `GET /v1/tasks?id=` 取 project_id 后跳详情
  * （见 WorkersPage.tsx 的 openWorkerTask）；反查失败或本来没有当前任务时按钮禁用，
@@ -125,6 +208,11 @@
   color: var(--text-muted);
   font-size: var(--text-caption-size);
   line-height: var(--text-caption-line-height);
+}
+
+/* 12% 的窄槽里「查看任务」不折行（§5） */
+.wk-actions-cell .ui-button {
+  white-space: nowrap;
 }
 
 /* ===== 移动端（<768）：表格转卡片行 =====================================
@@ -162,6 +250,22 @@
     border: 0;
     background-color: transparent;
     box-shadow: none;
+  }
+
+  /* 元数据在窄屏独占一块（§6）：字段名单独一行，键值块下一行、占满卡片内容宽度——
+   * 不再走「左侧 space-11 字段名 + 右值」的两列格式（那样 `agent_version: 0.6.0` 这种键会被砍）。 */
+  .wk-card .ui-data-table tbody td[data-label='元数据'] {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: var(--space-1);
+  }
+
+  .wk-card .ui-data-table tbody td[data-label='元数据']::before {
+    min-inline-size: 0;
+  }
+
+  .wk-card .ui-data-table tbody td[data-label='元数据'] .wk-meta {
+    inline-size: 100%;
   }
 
   .wk-card .ui-data-table tbody tr {

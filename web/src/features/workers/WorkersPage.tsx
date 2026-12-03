@@ -23,6 +23,7 @@ import { useAutoRefresh } from '../../hooks/useAutoRefresh'
 import { REFRESH_INTERVALS } from '../../lib/refresh'
 import { Alert, Button, DataTable, EmptyState, SkeletonCard, StatusPill } from '../../ui'
 import type { DataTableColumn } from '../../ui'
+import { metadataCell } from './metadata'
 import './workers.css'
 
 /** 稳定的空数组：避免每渲染新建引用，也避免把空态误判成 loading。 */
@@ -228,6 +229,15 @@ export function WorkersPage() {
       },
     },
     {
+      key: 'metadata',
+      header: '元数据',
+      // 最近一次心跳上报的 metadata（design/screens/workers.md「元数据列」）：一格多行、一行一个
+      // `key: value`，最多 6 行 + 末行 `+N`；没有可读条目时与本屏其它列同款单个 `—`。
+      // 只在有行时出现（empty / loading 没有表格行）；stale 行不改本列呈现（只是整行淡底 + 红徽标）。
+      // 不新增任何交互：行不可点、格里没有按钮 / 链接 / 悬浮层，因此也不给「查看全部」入口。
+      render: (worker) => <MetadataCellContent metadata={worker.metadata} />,
+    },
+    {
       key: 'actions',
       header: '操作',
       // 不设 actions: true —— design/refs 移动端卡片里「操作」也带字段名（data-label）。
@@ -315,6 +325,38 @@ export function WorkersPage() {
         </div>
       )}
     </section>
+  )
+}
+
+/**
+ * 元数据单元格（design/screens/workers.md「元数据列」§2–§4）。
+ *
+ * 服务端透传的是任意 JSON，取值与排布规则全在 `metadata.ts`（纯函数）；这里只负责落地成
+ * 「一行一个 `key: value`」的文本块。没有可读条目时返回单个 `—`（与本屏「当前任务」「心跳」同款）。
+ */
+function MetadataCellContent({ metadata }: { metadata: unknown }) {
+  const cell = metadataCell(metadata)
+  if (cell === null) {
+    return (
+      <span className="wk-meta">
+        <span className="wk-muted">—</span>
+      </span>
+    )
+  }
+  const lastIndex = cell.lines.length - 1
+  return (
+    <span className="wk-meta">
+      {cell.lines.map((line, index) => (
+        <span className="wk-meta__line" key={`${line.key}-${index}`}>
+          <span className="wk-meta__pair">
+            <span className="wk-meta__key">{line.key}</span>
+            <span className="wk-meta__sep">{': '}</span>
+            <span className="wk-meta__val">{line.value}</span>
+          </span>
+          {index === lastIndex && cell.more > 0 ? <span className="wk-meta__more">+{cell.more}</span> : null}
+        </span>
+      ))}
+    </span>
   )
 }
 
