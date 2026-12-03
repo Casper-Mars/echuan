@@ -10,13 +10,17 @@
  * - **禁止项只覆盖英文阶段名 / 类型名 key**（十个 key 见 `BANNED_KEYS`）：正文里中文的
  *   「需求 / 方案 / 设计 / 结算」是泛称，按裁定允许出现，本文件不对中文泛称做断言。
  * - **跨文指针只覆盖模式**（详见 / 参见 / 另见 / 见……技能|正文|文档），不禁汉字「见」：
- *   「意见」「可见」属正常措辞，禁字会把正文逼去绕口表述。
+ *   「意见」「可见」属正常措辞，禁字会把正文逼去绕口表述。正则、查找器与断言都来自
+ *   `tests/helpers/independence.ts`，与 `skill-independence.spec.ts` 的高频双向检查**共用一份
+ *   实现**——本文件不再自带第二份正则。
  * - 构建后逐字节一致那条断言依赖 `pnpm build` 已跑过，未构建时跳过而不是伪造通过。
  */
 import { existsSync, readFileSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
+import { ECHUAN_SKILL_NAME } from '../src/skill.js'
+import { expectNoHit, findCrossRefs, finderOf } from './helpers/independence.js'
 
 const here = path.dirname(fileURLToPath(import.meta.url))
 const kitRoot = path.resolve(here, '..')
@@ -119,8 +123,6 @@ const BANNED_KEYS: readonly string[] = [
   'sett@le',
 ].map(token => token.replace('@', ''))
 
-/** 跨文指针模式（不含汉字「见」的普通用法）。 */
-const CROSS_REF = /详见|参见|另见|见另一份|见[^。\n]{0,10}(?:技能|正文|文档)/
 
 describe('正文结构（边界声明 / 六个判断段 / 一页速查）', () => {
   it('三段结构齐全，标题层级与顺序正确', () => {
@@ -249,9 +251,12 @@ describe('不写死本部署的英文流程配置', () => {
 })
 
 describe('自足：不出现跨文指针', () => {
-  it('不提另一份正文或技能名，也不指向别的文档', () => {
-    expect(content).not.toContain(['echuan', 'task', 'execution'].join('-'))
-    expect(content).not.toMatch(CROSS_REF)
+  it('不提另一份正文或技能名，也不指向别的文档（实现共用 helpers/independence.ts）', () => {
+    // 覆盖与 skill-independence.spec.ts 的高频双向检查**同一份实现**：正则、查找器、
+    // 断言都从 helper import，任一处收紧或放宽两边同时生效，不会出现第二份实现静默失效。
+    // 技能名也从 src/skill.ts 取，不在测试里再写字面量（改名后不会还在检查旧名）。
+    expectNoHit({ label: 'echuan-project-setup.md', content }, finderOf(ECHUAN_SKILL_NAME), '旧技能名')
+    expectNoHit({ label: 'echuan-project-setup.md', content }, findCrossRefs, '跨文指针')
   })
 })
 
