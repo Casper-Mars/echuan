@@ -62,6 +62,25 @@ func (r *Runtime) Client() *feishu.Client {
 	return r.client
 }
 
+// SendText posts one plain text message to the first allowed chat and returns its
+// message id. It is the whole outbound surface the settlement notification needs
+// (issue #250 §3.3): the same conversation the review cards go to, no buttons, no
+// card JSON, and the returned id is never stored (§7.3).
+//
+// It deliberately reads nothing but the chat list: in particular it does not look
+// at QuietHours. The settlement notification is sent whenever it is produced —
+// AC9 requires 23:30 to behave like 09:00 — so a quiet-hours check here would be
+// the one line that turns that acceptance item red.
+func (r *Runtime) SendText(ctx context.Context, text string) (string, error) {
+	if r == nil {
+		return "", errors.New("im: the integration is disabled")
+	}
+	if len(r.cfg.AllowedChatIDs) == 0 {
+		return "", errors.New("im: no allowed chat ids configured")
+	}
+	return r.client.SendText(ctx, r.cfg.AllowedChatIDs[0], text)
+}
+
 // SetDocs attaches the material → document importer to the poller.
 func (r *Runtime) SetDocs(docs DocProvider) {
 	if r == nil || r.poller == nil {

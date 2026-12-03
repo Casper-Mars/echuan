@@ -38,6 +38,13 @@ type Service struct {
 	// materialBody reads a delivered material body. The settlement path parses
 	// that body as JSON (§7.4); the API layer wires the material service into it.
 	materialBody MaterialBodyFunc
+	// webBaseURL is the configured project page base (issue #250 §3.5). It is only
+	// used to build line 7 of the settlement notification; empty degrades that line
+	// to plain-text guidance (U1), it is never an error.
+	webBaseURL string
+	// notify is the post-commit settlement notification channel (§3.3). Nil means
+	// "no notification": the IM integration is off, or nothing was wired.
+	notify *SettleNotifyQueue
 }
 
 // New returns a service with the real clock, a 60s default lease, the built-in
