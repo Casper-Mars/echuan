@@ -284,6 +284,18 @@ export function stageActions(stage: Stage | null, input: StageActionsInput): Sta
 
 export type NoteTone = 'primary' | 'muted' | 'success' | 'warning'
 
+/**
+ * `settle` 条目的来源（方案 §3.4）：`auto` = 平台自动派出，`manual` = 人点的。
+ * 旧记录没有这个键，与 `manual` 同一表现——不补默认值、不改写历史流水（运维口径同 docs/deploy.md §11.3）。
+ */
+export const SETTLE_SOURCE_AUTO = 'auto'
+
+/** 平台自己的身份标识（后端 `platformActor`）：流水里显示中文「平台」，不露英文标识 */
+export const PLATFORM_ACTOR = 'platform'
+
+/** 自动派结算的文案后缀：动词与人工相同，只多这一句来源 */
+const SETTLE_AUTO_SUFFIX = ' · 自动'
+
 export const NOTE_LABEL: Record<string, { text: string; tone: NoteTone }> = {
   opened: { text: '进入阶段', tone: 'primary' },
   settle: { text: '派结算', tone: 'muted' },
@@ -303,11 +315,27 @@ export const NOTE_LABEL: Record<string, { text: string; tone: NoteTone }> = {
 export function noteText(note: StageNote, advanceLabel: string = DEFAULT_ADVANCE_LABEL): string {
   if (note.action === 'suspended' && note.from) return `因「${note.from}」回退退回待开始`
   if (note.action === 'advance') return `${advanceLabel} · 阶段完成`
+  // 派结算只按来源加后缀：人工 / 缺 source 的旧记录仍是「派结算」，动作值与流水都不动
+  if (note.action === 'settle' && note.source === SETTLE_SOURCE_AUTO) {
+    return `${NOTE_LABEL.settle.text}${SETTLE_AUTO_SUFFIX}`
+  }
   return NOTE_LABEL[note.action ?? '']?.text ?? note.action ?? ''
 }
 
 export function noteTone(note: StageNote): NoteTone {
   return NOTE_LABEL[note.action ?? '']?.tone ?? 'muted'
+}
+
+/**
+ * 一条流水的身份文案：平台自己的标识渲染成「平台」，其余原样（页头设的自述名）。
+ *
+ * 为什么不改后端：`by` 里的 `platform` 是**名字**不是角色（自动派结算也照写它，来源另在
+ * `notes.source`，§3.4），所以翻译成中文只在展示层做一次；空身份返回空串，调用方据此不渲染这一段。
+ */
+export function noteBy(note: StageNote): string {
+  const by = (note.by ?? '').trim()
+  if (by === '') return ''
+  return by === PLATFORM_ACTOR ? '平台' : by
 }
 
 // —— 时间格式化 ————————————————————————————————————————————————
