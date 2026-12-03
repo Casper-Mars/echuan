@@ -144,6 +144,23 @@ func run() error {
 		}()
 	}
 
+	// Settlement notifications (issue #250 §3.3): a bounded queue with one consumer.
+	// It only exists when the integration is on *and* a chat is configured — the
+	// §3.2 matrix reads "IM off ⇒ no settlement notification, the automatic
+	// dispatch itself unaffected", and an enabled integration without a chat has
+	// nowhere to send.
+	//
+	// The queue is installed on the task service after the router services exist
+	// because it needs the running IM runtime; the service is a pointer, so the
+	// settlement path sees it from the first delivery on.
+	if notifier != nil && len(cfg.IM.AllowedChatIDs) > 0 {
+		settleNotify := appv3.NewSettleNotifyQueue(im.RenderSettleNotice, notifier, logger)
+		taskService.WithSettleNotifier(settleNotify)
+		// Registered after the IM runtime's own deferred close, so it runs first:
+		// the queue stops while the connection it sends over is still open.
+		defer settleNotify.Close()
+	}
+
 	reclaimCtx, stopReclaim := context.WithCancel(context.Background())
 	defer stopReclaim()
 	go maintenanceLoop(reclaimCtx, taskService, workerService, cfg.WorkerRetention, logger)
@@ -235,7 +252,11 @@ func newTaskService(st *store.Store, cfg platform.Config) *appv3.Service {
 		// service keeps its default "on" and would ignore a configuration that
 		// turned it off — the documented circuit breaker would not break
 		// anything, which is the one thing it must never do.
-		WithStageAutoSettle(cfg.StageAutoSettle)
+		WithStageAutoSettle(cfg.StageAutoSettle).
+		// The web base address feeds line 7 of the settlement notification (§3.5).
+		// Without it every notice degrades to plain-text guidance, which is why it
+		// is wired here rather than read where the text is rendered.
+		WithWebBaseURL(cfg.WebBaseURL)
 }
 
 // newWorkerService builds the worker registry service. It publishes the same
