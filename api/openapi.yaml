@@ -702,11 +702,19 @@ paths:
         List item fields: `worker_id`, `kinds`, `state` (`idle`/`busy`),
         `current_task_id` (internal row id, omitted when idle), `current_work_item_id`
         (task business id `t_...`, explicit `null` when idle), `current_lease_id`
-        (omitted when idle), `last_seen`, `presence`.
+        (omitted when idle), `last_seen`, `presence`, `metadata`.
 
         Detail adds `first_seen`, `heartbeat_interval_ms`, `lease_ttl_seconds`,
-        `metadata`, and always carries `current_task_id` / `current_lease_id`
+        and always carries `current_task_id` / `current_lease_id`
         (explicit `null` when idle).
+
+        `metadata` is the document the worker reported on its latest heartbeat
+        (replaced wholesale, never merged). The key is always present on both
+        shapes — a worker that never reported metadata answers `{}`, not a
+        missing key — and list and detail carry the same value for the same row.
+        A dirty stored value (empty or malformed) degrades to `{}` and does not
+        fail the page; legal-but-non-object JSON (an array, a string, a number)
+        is passed through unchanged, so clients must not assume an object.
 
         `presence` is derived by the server from `last_seen + worker_ttl` and is
         `active` or `offline`; one derivation per response, and list/detail agree

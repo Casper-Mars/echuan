@@ -183,6 +183,10 @@ type v3WorkerResponse struct {
 	// `active` / `offline`（domain.Presence）。客户端不再用自己的常量猜
 	// 过期；同一个 last_seen 在列表与详情里得到同一个值（AC5）。
 	Presence string `json:"presence"`
+	// Metadata 是最近一次心跳上报的 metadata 原文。不带 omitempty：列表每一项
+	// 一定有这个键，心跳没报过 metadata 的行给 `{}` 而不是缺键（issue #249）。
+	// 取值只经过 workerMetadata，与详情同源，因此同一行两处逐字节相等。
+	Metadata json.RawMessage `json:"metadata"`
 }
 
 type v3WorkerListResponse struct {
@@ -197,14 +201,17 @@ type v3WorkerListResponse struct {
 // contract is "every field is present", so an idle worker answers null instead
 // of dropping the key. encoding/json prefers the shallower declaration, so the
 // embedded copies are shadowed rather than duplicated.
+//
+// metadata is deliberately NOT restated here: it is declared once on
+// v3WorkerResponse, so list and detail cannot drift apart (issue #249). Two
+// declarations would compile fine and quietly depend on shadowing rules.
 type v3WorkerDetailResponse struct {
 	v3WorkerResponse
-	CurrentTaskID       *int64          `json:"current_task_id"`
-	CurrentLeaseID      *string         `json:"current_lease_id"`
-	FirstSeen           string          `json:"first_seen"`
-	HeartbeatIntervalMS int64           `json:"heartbeat_interval_ms"`
-	LeaseTTLSeconds     int64           `json:"lease_ttl_seconds"`
-	Metadata            json.RawMessage `json:"metadata"`
+	CurrentTaskID       *int64  `json:"current_task_id"`
+	CurrentLeaseID      *string `json:"current_lease_id"`
+	FirstSeen           string  `json:"first_seen"`
+	HeartbeatIntervalMS int64   `json:"heartbeat_interval_ms"`
+	LeaseTTLSeconds     int64   `json:"lease_ttl_seconds"`
 }
 
 type v3EventResponse struct {
@@ -960,9 +967,10 @@ func (h *v3Handler) getWorker(w http.ResponseWriter, r *http.Request, workerID s
 }
 
 // workerDetailDTO assembles the detail object: the listing shape plus the
-// process-level freshness contract and first_seen/metadata. presence comes from
-// the service (the only place that owns worker_ttl), never from a handler-side
-// constant.
+// process-level freshness contract and first_seen. presence comes from the
+// service (the only place that owns worker_ttl), never from a handler-side
+// constant; metadata comes in through v3WorkerResponse, so the detail never
+// renders it a second time.
 func (h *v3Handler) workerDetailDTO(r *http.Request, worker storev3.Worker) v3WorkerDetailResponse {
 	rhythm := h.workers.Rhythm()
 	return v3WorkerDetailResponse{
@@ -972,7 +980,6 @@ func (h *v3Handler) workerDetailDTO(r *http.Request, worker storev3.Worker) v3Wo
 		FirstSeen:           worker.FirstSeen,
 		HeartbeatIntervalMS: rhythm.HeartbeatInterval.Milliseconds(),
 		LeaseTTLSeconds:     int64(rhythm.LeaseTTL / time.Second),
-		Metadata:            workerMetadata(worker),
 	}
 }
 
@@ -1019,13 +1026,21 @@ func workerDTO(worker storev3.Worker, kindNames []string, presence string) v3Wor
 		CurrentTaskID: worker.CurrentTaskID, CurrentWorkItemID: worker.CurrentTaskCode,
 		CurrentLeaseID: worker.CurrentLeaseID,
 		LastSeen:       worker.LastSeen, Presence: presence,
+		// The one renderer for both shapes (list + detail): dirty rows degrade to
+		// {} here, so "list and detail agree" is structural, not a convention.
+		Metadata: workerMetadata(worker),
 	}
 }
 
-// workerMetadata renders workers.metadata_json as an object. A dirty row must
-// not turn the detail into a 500 (writeJSON cannot encode invalid JSON), so an
-// empty or malformed value degrades to {} — the same "no metadata" the column's
-// default expresses.
+// workerMetadata is the single renderer of workers.metadata_json: workerDTO
+// (list) and workerDetailDTO (detail) both go through it, so the two shapes
+// cannot disagree for the same row, dirty values included.
+//
+// A dirty row must not turn the page into a 500 (writeJSON cannot encode
+// invalid JSON), so an empty or malformed value degrades to {} — the same "no
+// metadata" the column's default expresses. Legal-but-non-object JSON (an
+// array, a string, a number) passes through unchanged: reshaping it here would
+// narrow the existing detail contract.
 func workerMetadata(worker storev3.Worker) json.RawMessage {
 	raw := json.RawMessage(worker.MetadataJSON)
 	if len(raw) == 0 || !json.Valid(raw) {
