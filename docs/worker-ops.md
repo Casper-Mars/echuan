@@ -21,7 +21,7 @@
 | `review_stale_hours` | `ECHUAN_REVIEW_STALE_HOURS` | `72` | 保留配置项 | `GET /v1/inbox` 只取 `ready` / `in_review`，当前不消费 |
 | `worker_ttl` | `ECHUAN_WORKER_TTL` | `45s` | 最后一次心跳后多久算离线（presence 窗口） | 服务端唯一的过期判据：`GET /v1/workers` 每项与 `GET /v1/workers?id=` 的 `presence` 都由 `last_seen + worker_ttl` 推导（`active` / `offline`），客户端不得再用自己的阈值猜；必须严格小于 `worker_retention` |
 | `heartbeat_interval` | `ECHUAN_HEARTBEAT_INTERVAL` | `15s` | 服务端建议的心跳间隔 | 由 `GET /v1/workers?id=` 的 `heartbeat_interval_ms` 发布（列表不带该字段）；心跳本身是 204 空体，不回这个值，Worker 侧按自己的配置/兜底常量发心跳 |
-| `worker_metadata_max_bytes` | `ECHUAN_WORKER_METADATA_MAX_BYTES` | `8192` | metadata 上限 | 当前 V3 心跳未做大小校验（超限不会 413），配置值只参与校验 |
+| `worker_metadata_max_bytes` | `ECHUAN_WORKER_METADATA_MAX_BYTES` | `8192` | metadata 上限 | 当前 V3 心跳未做大小校验（超限不会 413），配置值只参与校验；列表项也返回 metadata，所以超限值会被整页原样带出（`limit=100` 时按节点数 × 实际体积算响应大小） |
 | `worker_retention` | `ECHUAN_WORKER_RETENTION` | `1h` | 离线且不持卡的 Worker 行保留多久后被删除 | **必须严格大于 `worker_ttl`**，否则进程拒绝启动；判定基于 `last_seen`（不是「进入 offline 之后又过了多久」） |
 | `material_max_bytes` | `ECHUAN_MATERIAL_MAX_BYTES` | `20971520` | 单个物料最大字节数（20 MiB） | 超限 413 `too_large`（`POST /v1/materials`） |
 | `log_level` | `ECHUAN_LOG_LEVEL` | `info` | `debug/info/warn/error` | 排查注册/派卡问题时用 `debug` |
@@ -255,7 +255,8 @@ curl -sS 'http://127.0.0.1:8721/v1/workers?limit=200'
 {"items":[{"worker_id":"w_holder","kinds":["dev"],"state":"busy","current_task_id":1,
            "current_work_item_id":"t_01M86JKRMV8YJ56VV89SB481VN",
            "current_lease_id":"l_01M86JKRN3QQRNVQGTEW6CDWFC",
-           "last_seen":"2026-11-24T10:46:18.531Z","presence":"active"}]}
+           "last_seen":"2026-11-24T10:46:18.531Z","presence":"active",
+           "metadata":{"host":"race-box"}}]}
 ```
 
 **详情**（`?id=` 存在即走详情：裸对象，不再包 `items`）：
@@ -273,7 +274,7 @@ curl -sS --get --data-urlencode 'id=w_holder' 'http://127.0.0.1:8721/v1/workers'
  "lease_ttl_seconds":90,"metadata":{"host":"race-box"}}
 ```
 
-字段判读（列表 6–8 个键：空闲行省略 `current_task_id` / `current_lease_id`；详情固定 12 个键，详情 ⊇ 列表）：
+字段判读（列表 7–9 个键：空闲行省略 `current_task_id` / `current_lease_id`；详情固定 12 个键，详情 ⊇ 列表）：
 
 | 字段 | 列表 | 详情 | 含义 |
 |---|---|---|---|
@@ -288,7 +289,7 @@ curl -sS --get --data-urlencode 'id=w_holder' 'http://127.0.0.1:8721/v1/workers'
 | `first_seen` | — | ✓ | 首次注册时间 |
 | `heartbeat_interval_ms` | — | ✓ | 服务端建议的心跳间隔（与 `heartbeat_interval` 同源，缺省 15000） |
 | `lease_ttl_seconds` | — | ✓ | claim 实际写入的租约时长（与 `lease_ttl` 同源，缺省 90） |
-| `metadata` | — | ✓ | 最近一次心跳上报的 metadata（整体替换；脏行退化为 `{}`） |
+| `metadata` | ✓ | ✓ | 最近一次心跳上报的 metadata（整体替换，不合并；心跳没报过给 `{}`，不是缺键；脏行退化为 `{}`）。列表与详情同源，同一行同一时刻**逐字节相同**；库里合法但非对象的 JSON（数组 / 字符串 / 数字）原样透传，所以别把它当成一定是对象 |
 
 `presence` 口径：
 
@@ -326,7 +327,7 @@ curl -sS --get --data-urlencode 'id=w_holder' 'http://127.0.0.1:8721/v1/workers'
 
 ### 4.3 UI
 
-Web 控制台侧栏 **worker**（路由 `#/workers`）展示注册表：页头「N 个忙碌 · M 个空闲 · K 个心跳过期」、节点、状态、当前任务、心跳、操作。页面数据来自 `GET /v1/workers`，与 API 同源；**过期只认响应里的 `presence`**：
+Web 控制台侧栏 **worker**（路由 `#/workers`）展示注册表：页头「N 个忙碌 · M 个空闲 · K 个心跳过期」、节点、状态、当前任务、心跳、元数据、操作。元数据列的数据来自同一次列表响应里的 `metadata`（不额外发请求、不逐行调详情）；该列为空的条件与展示形态见 `design/screens/workers.md`。页面数据来自 `GET /v1/workers`，与 API 同源；**过期只认响应里的 `presence`**：
 
 - `presence=offline`：整行淡底 + 红色心跳徽标 + 「心跳过期」，并计入页头「K 个心跳过期」（忙碌/空闲计数不含过期行）；
 - `presence=active`：正常行；
