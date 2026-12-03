@@ -467,15 +467,23 @@ func (s *Service) reportSettle(ctx context.Context, task storev3.Task, leaseID, 
 	if err != nil {
 		return storev3.Task{}, err
 	}
+	// One clock read for the whole delivery: the stage row, the timeline entry and
+	// the notification must describe the same instant (§3.3 line 4).
+	now := s.nowString()
 	if err := storev3.CompleteSettle(ctx, s.st, storev3.SettleReportInput{
 		TaskID:     task.TaskID,
 		LeaseID:    leaseID,
 		MaterialID: material.ID,
 		HandoffMD:  handoff,
 		IssuesJSON: issuesJSON,
-		Now:        s.nowString(),
+		Now:        now,
 	}); err != nil {
 		return storev3.Task{}, Translate(err)
 	}
+	// The notification is produced after the transaction committed, never inside it
+	// (§3.3): it is external IO, and the write pool has a single connection. A
+	// failure of the queue or of the send is only a log line — the settlement and
+	// the card state above are already committed and never depend on it.
+	s.notifySettlement(ctx, task, now, issuesJSON)
 	return s.GetTask(ctx, task.TaskID)
 }

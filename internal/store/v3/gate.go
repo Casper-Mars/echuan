@@ -43,7 +43,44 @@ var (
 	// ErrPlatformKind reports an attempt to create a platform task by hand
 	// (§6.6): 400 platform_kind.
 	ErrPlatformKind = errors.New("v3: platform task types are created by the platform")
+	// ErrAutoSettleDispatch wraps every failure of the automatic settlement
+	// dispatch (issue #250 §3.1). The dispatch runs inside the transaction that
+	// closes a business card, so a failure there rolls the whole write back —
+	// the card stays where it was. The sentinel exists so the caller can tell
+	// "the derivation broke" (an operator answers it by turning
+	// stage_auto_settle off) from "the request was wrong" (the client retries).
+	ErrAutoSettleDispatch = errors.New("v3: automatic settlement dispatch failed")
 )
+
+// Settle sources recorded on the stage timeline (issue #250 §3.4). The key is
+// written on every new "settle" note. A note without it was written before the
+// key existed, when every dispatch was a human clicking the button, so the read
+// side treats a missing source as manual and no backfill is needed.
+const (
+	// SettleSourceAuto says the platform dispatched this settlement when the last
+	// business card of the stage reached a terminal state.
+	SettleSourceAuto = "auto"
+	// SettleSourceManual says a human clicked 派结算 / 重派结算.
+	SettleSourceManual = "manual"
+)
+
+// The conditions of PRD §4.1 that can answer "not now". They are the skip
+// reasons the caller logs (issue #250 §10) instead of an error: a stage that is
+// not ready for its settlement is not a failure.
+const (
+	skipPlatformCard   = "not a business card"
+	skipNoStage        = "card belongs to no stage"
+	skipProjectClosed  = "project is closed"
+	skipStageNotOpen   = "stage is not open"
+	skipSettled        = "stage already settled"
+	skipNoBusinessCard = "stage never had a business card"
+	skipOpenCards      = "stage still has unfinished business cards"
+)
+
+// settleCardTaskLimit caps the cards handed to a renderer. It mirrors the limit
+// the stage endpoints use for the same list: a settlement prompt is a briefing,
+// not a full dump of a runaway stage.
+const settleCardTaskLimit = 200
 
 // OpenCardsError lists the business cards that still block a stage (§7.8). The
 // card ids are part of the answer on purpose: "stage has open cards" without
@@ -120,11 +157,7 @@ const stageGateSelect = `SELECT ps.id, ps.stage_id, ps.project_id, p.project_id,
 
 // loadGateStageTx reads one stage (and its project) by business id.
 func loadGateStageTx(ctx context.Context, tx *sql.Tx, stageID string) (gateStage, error) {
-	var out gateStage
-	err := tx.QueryRowContext(ctx, stageGateSelect+` WHERE ps.stage_id = ?`, stageID).
-		Scan(&out.pk, &out.stageID, &out.projectPK, &out.projectCode, &out.projectStatus,
-			&out.key, &out.label, &out.ordinal, &out.status,
-			&out.settledAt, &out.issuesJSON, &out.kindsJSON)
+	out, err := gateStageWhere(ctx, tx, "ps.stage_id = ?", stageID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return gateStage{}, fmt.Errorf("%w: %s", ErrStageNotFound, stageID)
 	}
@@ -132,6 +165,40 @@ func loadGateStageTx(ctx context.Context, tx *sql.Tx, stageID string) (gateStage
 		return gateStage{}, fmt.Errorf("v3: load stage %s: %w", stageID, err)
 	}
 	return out, nil
+}
+
+// gateStageByPKTx reads one stage (and its project) by row id. The automatic
+// trigger starts from a card, which carries the stage row, not its business id.
+func gateStageByPKTx(ctx context.Context, tx *sql.Tx, stagePK int64) (gateStage, error) {
+	out, err := gateStageWhere(ctx, tx, "ps.id = ?", stagePK)
+	if err != nil {
+		return gateStage{}, fmt.Errorf("v3: load stage row %d: %w", stagePK, err)
+	}
+	return out, nil
+}
+
+// gateStageWhere reads one stage row and the project status the gate depends on.
+func gateStageWhere(ctx context.Context, tx *sql.Tx, where string, arg any) (gateStage, error) {
+	var out gateStage
+	err := tx.QueryRowContext(ctx, stageGateSelect+" WHERE "+where, arg).
+		Scan(&out.pk, &out.stageID, &out.projectPK, &out.projectCode, &out.projectStatus,
+			&out.key, &out.label, &out.ordinal, &out.status,
+			&out.settledAt, &out.issuesJSON, &out.kindsJSON)
+	return out, err
+}
+
+// stageHasBusinessCardTx answers PRD §4.1 condition 2: the stage held at least
+// one business card. Platform cards do not count — a stage that only ever had its
+// orchestration card has nothing to settle (issue #250 §2.1 decision 2).
+func stageHasBusinessCardTx(ctx context.Context, tx *sql.Tx, stagePK int64) (bool, error) {
+	var n int
+	if err := tx.QueryRowContext(ctx, `
+		SELECT COUNT(*) FROM tasks
+		 WHERE project_stage_id = ? AND kind NOT IN (?, ?)`,
+		stagePK, int(orchestrateKind), int(settleKind)).Scan(&n); err != nil {
+		return false, fmt.Errorf("v3: count business cards of stage %d: %w", stagePK, err)
+	}
+	return n > 0, nil
 }
 
 // openBusinessCardsTx lists the business cards that still block a stage (§7.8):
@@ -366,6 +433,17 @@ func requireKindInStage(stage gateStage, kind enum.TaskKind) error {
 	}
 }
 
+// SettleCardRender builds the settlement card of one stage inside the dispatch
+// transaction. It is handed the stage row and the cards it holds, both read on
+// the caller transaction, so the card describes the stage as it is at the moment
+// of the dispatch — not as the caller saw it before the write. The labels belong
+// to the flow, which only the application layer knows; keeping the renderer a
+// callback is what lets the store stay free of the configuration.
+//
+// The renderer runs inside the write transaction, so it must not do any external
+// IO: no IM, no file, no HTTP.
+type SettleCardRender func(stage ProjectStage, tasks []Task) (PlatformCard, error)
+
 // SettleInput is the write model for SettleStage. Now and Card are only used when
 // a new card has to be created: a re-dispatch of a still-running settlement
 // reuses that card instead (§6.7).
@@ -374,6 +452,12 @@ type SettleInput struct {
 	Actor   string
 	Now     string
 	Card    PlatformCard
+	// Source is recorded on the settle note (issue #250 §3.4). Empty means
+	// manual, which is what every dispatch before the field existed was.
+	Source string
+	// Render builds Card inside the transaction instead of taking it from the
+	// caller. Nil keeps Card as rendered by the caller.
+	Render SettleCardRender
 }
 
 // SettleResult answers a settlement dispatch. Reused says the answer is the
@@ -383,8 +467,47 @@ type SettleResult struct {
 	Reused bool
 }
 
-// SettleStage dispatches (or re-dispatches) the settlement card of a stage
-// (§7.4 steps 1-6).
+// settleOutcome is the answer of the one dispatch path before either caller
+// renders it: a card (new or reused), or the single condition that said "not
+// now". The manual button turns a skip into the documented conflict; the
+// automatic trigger turns it into a log line (§3.1 / §10 of the issue #250 plan).
+type settleOutcome struct {
+	result SettleResult
+	// skip is "" when a card was dispatched or reused, and otherwise names the
+	// PRD §4.1 condition that failed.
+	skip string
+	// openCards carries the cards behind skipOpenCards: the manual answer names
+	// them (§7.8), which is the operator only lead.
+	openCards []string
+}
+
+// settleSourceOf normalises the source of one dispatch, one branch per accepted
+// value. The two ways of saying "a human did it" are the empty value (every
+// dispatch written before the field existed was a human click, §3.4) and the
+// explicit manual value.
+//
+// Anything else is a caller bug and lands on manual, deliberately: only the
+// automatic trigger passes a source (it always passes auto) and the button passes
+// none, so an unknown value can never mean "the platform dispatched this". Turning
+// it into auto would inflate the automatic trigger rate with events the platform
+// did not cause; manual keeps the metric honest and the timeline readable. The
+// caller-facing behaviour is identical either way — the source only labels the
+// note, it never takes part in the six conditions.
+func settleSourceOf(source string) string {
+	switch strings.TrimSpace(source) {
+	case SettleSourceAuto:
+		return SettleSourceAuto
+	case "", SettleSourceManual:
+		return SettleSourceManual
+	default:
+		return SettleSourceManual
+	}
+}
+
+// SettleStage dispatches (or re-dispatches) the settlement card of a stage in a
+// transaction of its own (§7.4 steps 1-6). It is the manual button path: every
+// condition it fails is a documented error, because a human asked for something
+// the stage cannot give yet.
 func SettleStage(ctx context.Context, s *storedb.Store, in SettleInput) (SettleResult, error) {
 	var out SettleResult
 	err := s.Tx(ctx, func(tx *sql.Tx) error {
@@ -392,44 +515,224 @@ func SettleStage(ctx context.Context, s *storedb.Store, in SettleInput) (SettleR
 		if err != nil {
 			return err
 		}
-		if stage.projectStatus != enum.ProjectOpen {
-			return fmt.Errorf("%w: %s", ErrProjectClosed, stage.projectCode)
-		}
-		if stage.status != enum.StageOpen {
-			return fmt.Errorf("%w: stage %s is %s", ErrStageNotOpen, stage.stageID, stage.status)
-		}
-
-		// A settlement that is still running is the answer to a second click:
-		// dispatching another one would put two settlements on one stage (§6.7).
-		running, err := lastSettleCardTx(ctx, tx, stage.pk, activeStatuses...)
+		outcome, err := settleStageTx(ctx, tx, stage, in)
 		if err != nil {
 			return err
 		}
-		if running != "" {
-			out = SettleResult{TaskID: running, Reused: true}
-			return nil
-		}
-
-		unfinished, err := openBusinessCardsTx(ctx, tx, stage.pk)
-		if err != nil {
+		if err := manualSettleRefusal(stage, outcome); err != nil {
 			return err
 		}
-		if len(unfinished) > 0 {
-			return &OpenCardsError{StageKey: stage.key, StageLabel: stage.label, TaskIDs: unfinished}
-		}
-
-		if err := insertPlatformCardTx(ctx, tx, stage.projectPK, stage.pk, settleKind, in.Card, in.Now); err != nil {
-			return err
-		}
-		if err := appendStageNoteTx(ctx, tx, stage.pk, stageNote{
-			At: in.Now, Action: "settle", By: in.Actor, Settle: in.Card.TaskID,
-		}); err != nil {
-			return err
-		}
-		out = SettleResult{TaskID: in.Card.TaskID}
+		out = outcome.result
 		return nil
 	})
 	return out, err
+}
+
+// settleStageTx is the one dispatch path of a stage settlement: the manual button
+// and the automatic trigger both run it, so the judgement lives in one place and
+// the two sources can never drift apart (issue #250 §3.1).
+//
+// The conditions of PRD §4.1 split in two groups on purpose:
+//
+//   - project open / stage open / no running settlement / no unfinished business
+//     card hold for both sources. They are the four judgements the button has
+//     always made, unchanged.
+//   - "never settled" and "the stage held at least one business card" hold for
+//     the automatic trigger only. A human may re-settle a settled stage, and a
+//     stage holding nothing but its orchestration card is theirs to settle — the
+//     two rules the PRD adds (§2.1 decisions 2 and 4) must not take the button
+//     behaviour away.
+func settleStageTx(ctx context.Context, tx *sql.Tx, stage gateStage, in SettleInput) (settleOutcome, error) {
+	source := settleSourceOf(in.Source)
+
+	// Condition 6 (project open) and condition 1 (this is the current stage).
+	if stage.projectStatus != enum.ProjectOpen {
+		return settleOutcome{skip: skipProjectClosed}, nil
+	}
+	if stage.status != enum.StageOpen {
+		return settleOutcome{skip: skipStageNotOpen}, nil
+	}
+
+	if source == SettleSourceAuto {
+		// Condition 4: the stage has no settlement result yet. A human wanting a
+		// second round clicks 重派结算; the automatic trigger stays out of it.
+		if stage.settledAt != nil && strings.TrimSpace(*stage.settledAt) != "" {
+			return settleOutcome{skip: skipSettled}, nil
+		}
+		// Condition 2: the stage held at least one business card (PRD §2.1 #2).
+		held, err := stageHasBusinessCardTx(ctx, tx, stage.pk)
+		if err != nil {
+			return settleOutcome{}, err
+		}
+		if !held {
+			return settleOutcome{skip: skipNoBusinessCard}, nil
+		}
+	}
+
+	// Condition 5: a settlement that is still running is the answer to a second
+	// trigger: dispatching another one would put two settlements on one stage
+	// (§6.7).
+	running, err := lastSettleCardTx(ctx, tx, stage.pk, activeStatuses...)
+	if err != nil {
+		return settleOutcome{}, err
+	}
+	if running != "" {
+		return settleOutcome{result: SettleResult{TaskID: running, Reused: true}}, nil
+	}
+
+	// Condition 3: no business card may still be unfinished (§7.8).
+	unfinished, err := openBusinessCardsTx(ctx, tx, stage.pk)
+	if err != nil {
+		return settleOutcome{}, err
+	}
+	if len(unfinished) > 0 {
+		return settleOutcome{skip: skipOpenCards, openCards: unfinished}, nil
+	}
+
+	card := in.Card
+	if in.Render != nil {
+		rendered, err := renderSettleCardTx(ctx, tx, stage, in.Render)
+		if err != nil {
+			return settleOutcome{}, err
+		}
+		card = rendered
+	}
+
+	if err := insertPlatformCardTx(ctx, tx, stage.projectPK, stage.pk, settleKind, card, in.Now); err != nil {
+		return settleOutcome{}, err
+	}
+	if err := appendStageNoteTx(ctx, tx, stage.pk, stageNote{
+		At: in.Now, Action: "settle", By: in.Actor, Settle: card.TaskID, Source: source,
+	}); err != nil {
+		return settleOutcome{}, err
+	}
+	return settleOutcome{result: SettleResult{TaskID: card.TaskID}}, nil
+}
+
+// renderSettleCardTx hands the stage row and its cards to the caller renderer.
+// Both reads happen on the dispatch transaction, so the card lists the stage as
+// it is after the terminal write that triggered it.
+func renderSettleCardTx(ctx context.Context, tx *sql.Tx, stage gateStage,
+	render SettleCardRender) (PlatformCard, error) {
+	row, err := GetProjectStage(ctx, tx, stage.stageID)
+	if err != nil {
+		return PlatformCard{}, err
+	}
+	cards, err := ListTasks(ctx, tx, TaskFilter{StageID: stage.stageID, Limit: settleCardTaskLimit})
+	if err != nil {
+		return PlatformCard{}, err
+	}
+	card, err := render(row, cards)
+	if err != nil {
+		return PlatformCard{}, err
+	}
+	return card, nil
+}
+
+// manualSettleRefusal renders a skipped dispatch as the answer the button has
+// always given. The two conditions that belong to the automatic trigger only can
+// never reach here; if one does, it is a programming error rather than a stage
+// condition, so it is reported as such instead of being dressed up as a 409.
+func manualSettleRefusal(stage gateStage, outcome settleOutcome) error {
+	switch outcome.skip {
+	case "":
+		return nil
+	case skipProjectClosed:
+		return fmt.Errorf("%w: %s", ErrProjectClosed, stage.projectCode)
+	case skipStageNotOpen:
+		return fmt.Errorf("%w: stage %s is %s", ErrStageNotOpen, stage.stageID, stage.status)
+	case skipOpenCards:
+		return &OpenCardsError{StageKey: stage.key, StageLabel: stage.label, TaskIDs: outcome.openCards}
+	default:
+		return fmt.Errorf("v3: settle stage %s: unexpected skip %q", stage.stageID, outcome.skip)
+	}
+}
+
+// AutoSettleInput is the write model of the automatic settlement dispatch
+// (issue #250 §3.1): it runs inside the transaction that moves a business card
+// into a terminal state, so "the card is done" and "its stage got a settlement"
+// are one fact — or neither.
+type AutoSettleInput struct {
+	// TaskID is the card that just reached a terminal state. It names the stage
+	// to settle; a card without one settles nothing.
+	TaskID string
+	// Actor is the platform identity recorded on the timeline. The source is a
+	// field of its own (§3.4), so the actor stays a plain system name.
+	Actor string
+	Now   string
+	// Render builds the card once every condition holds (see SettleCardRender).
+	Render SettleCardRender
+}
+
+// AutoSettleOutcome reports what the automatic dispatch did. The application
+// layer logs it (§10): a dispatch, a reuse, or the one condition that said no.
+type AutoSettleOutcome struct {
+	StageID     string
+	ProjectCode string
+	// TaskID is the settlement card the question was answered with: the new one
+	// on a dispatch, the still-running one on a reuse.
+	TaskID     string
+	Dispatched bool
+	Reused     bool
+	// SkipReason is "" when nothing was judged and otherwise names the condition
+	// of PRD §4.1 that failed.
+	SkipReason string
+}
+
+// AutoSettleStageTx dispatches the settlement of the stage a card just left,
+// inside the caller transaction (issue #250 §3.1). It never begins, commits or
+// rolls back: the caller owns the transaction, and an error here is what makes
+// the terminal write fail as a whole (the "+rollback" choice of §3.1).
+func AutoSettleStageTx(ctx context.Context, tx *sql.Tx, in AutoSettleInput) (AutoSettleOutcome, error) {
+	out := AutoSettleOutcome{}
+	var (
+		kind    enum.TaskKind
+		stagePK *int64
+	)
+	if err := tx.QueryRowContext(ctx,
+		`SELECT kind, project_stage_id FROM tasks WHERE task_id = ?`, in.TaskID).
+		Scan(&kind, &stagePK); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return out, fmt.Errorf("%w: %s", ErrTaskNotFound, in.TaskID)
+		}
+		return out, fmt.Errorf("v3: auto settle after %s: %w", in.TaskID, err)
+	}
+	// A platform card is not a business card: finishing the orchestration card of
+	// a stage must not settle it, and a settlement never settles itself (§4.3).
+	if enum.IsPlatformKind(kind) {
+		out.SkipReason = skipPlatformCard
+		return out, nil
+	}
+	if stagePK == nil {
+		out.SkipReason = skipNoStage
+		return out, nil
+	}
+
+	stage, err := gateStageByPKTx(ctx, tx, *stagePK)
+	if err != nil {
+		return out, err
+	}
+	out.StageID = stage.stageID
+	out.ProjectCode = stage.projectCode
+
+	outcome, err := settleStageTx(ctx, tx, stage, SettleInput{
+		StageID: stage.stageID,
+		Actor:   in.Actor,
+		Now:     in.Now,
+		Source:  SettleSourceAuto,
+		Render:  in.Render,
+	})
+	if err != nil {
+		return out, err
+	}
+	if outcome.skip != "" {
+		out.SkipReason = outcome.skip
+		return out, nil
+	}
+	out.TaskID = outcome.result.TaskID
+	out.Reused = outcome.result.Reused
+	out.Dispatched = !outcome.result.Reused
+	return out, nil
 }
 
 // SettleReportInput is the write model for CompleteSettle: the delivery of one

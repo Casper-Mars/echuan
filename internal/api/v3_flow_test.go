@@ -4,8 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 
@@ -33,17 +31,11 @@ const flowConfigYAML = `flow:
 
 // newAPIServerWithFlow builds the router from a flow parsed by the real startup
 // path, and returns the config path so a test can compare GET /v1/flow's source
-// with it.
+// with it. The writing and loading recipe lives in flowConfig (v3_api_test.go);
+// this wrapper only adds the router.
 func newAPIServerWithFlow(t *testing.T, body string) (*apiServer, string) {
 	t.Helper()
-	path := filepath.Join(t.TempDir(), "echuan.yaml")
-	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
-		t.Fatalf("write config: %v", err)
-	}
-	cfg, err := platform.Load(path)
-	if err != nil {
-		t.Fatalf("platform.Load: %v", err)
-	}
+	cfg, path := flowConfig(t, body)
 	return newAPIServerWithConfig(t, cfg), path
 }
 

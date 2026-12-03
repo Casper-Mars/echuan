@@ -307,6 +307,8 @@ docker buildx rm echuan-cold                    # 只清掉这个 builder 的缓
 | `poll_timeout` | `25s` | claim 长轮询超时 |
 | `review_stale_hours` | `72` | 评审 stale 阈值 |
 | `material_max_bytes` | `20971520` | 单素材上限（20 MiB） |
+| `stage_auto_settle` | `true` | 阶段自动派结算总开关（issue #250；见 §11） |
+| `web_base_url` | 空 | 对外 Web 基地址；空则相关链接降级为文字指引 |
 | `log_level` | `info` | `debug/info/warn/error` |
 
 常用环境变量覆盖（写入 `.env` 后 `docker compose up -d` 生效）：
@@ -339,6 +341,8 @@ docker inspect echuan-v2 --format '{{json .HostConfig.LogConfig}}'
 ```
 
 启动 banner 会打印 `version / commit / listen / data_dir / log_level`，可用来确认配置是否生效。
+启动 banner 另有一行 `settlement switch loaded`：`stage_auto_settle` 的实际值与 `web_base_url_configured`（只报有没有配置，不打印地址）。
+自动派结算的另一类结构化日志（`msg=stage_settle`）见 §11.2。
 
 ---
 
@@ -712,3 +716,246 @@ docker image inspect echuan-v2:local --format '{{.Size}} bytes'
 ```bash
 docker run --rm echuan-v2:local sh -c 'command -v go; command -v node; command -v pnpm'   # 应为空
 ```
+
+---
+
+## 11. 阶段自动结算（issue #250）
+
+一个阶段的业务任务全部收尾之后，平台在**同一笔写事务**里自动派出该阶段的结算卡，并在阶段时间线上记一条带 `source=auto` 的 `settle` 条目。口径见 PRD v0.2（issue #250）与技术方案 v0.1 §3.1 / §3.4；本节只写值班要看的东西：开关与止损、日志字段、自动触发率查询、已知局限。
+
+### 11.1 开关与止损
+
+| 键 | 环境变量 | 默认 | 说明 |
+|---|---|---|---|
+| `stage_auto_settle` | `ECHUAN_STAGE_AUTO_SETTLE` | `true` | 自动派结算总开关；关掉后不自动派结算，人工按钮与其余行为一律不变 |
+
+- 关闭方式：YAML 写 `stage_auto_settle: false`，或设环境变量 `ECHUAN_STAGE_AUTO_SETTLE=false`，然后**重启进程**（配置只在启动时读取一次）。
+- 关掉之后消失的只有一件事：任务进入终态（验收通过 / 免审交付）时不再自动派结算。人工「派结算 / 重派结算」按钮、推进 / 回退 / 末段完成、审核卡、结算交付与阶段行写入全部照旧。
+- **这是派生出错时的唯一止血动作**。派生路径跑在验收 / 免审交付的写事务内，它报错时整笔写入回滚（任务停在 `in_review`，阶段没有结算卡）。此时关开关并重启，同一个请求立刻恢复正常。
+- 自动派失败在 HTTP 上是独立错误码 `auto_settle_failed`（500），与普通验收失败可分：看到它说明该关开关，而不是让客户端重试。
+- 开关只管「以后不再自动」：不回收已派出的结算卡，也不撤销阶段行上已有的结算结果。
+
+### 11.2 日志字段清单
+
+自动派结算的日志统一 `msg=stage_settle`，一行对应一次决策（stdout 的结构化 JSON）：
+
+| 字段 | 出现时机 | 含义 |
+|---|---|---|
+| `event` | 必有 | `auto-dispatch`（新派出）／`auto-skip`（按判据跳过或复用）／`dispatch-failed`（派生自身报错） |
+| `stage_id` | 判定进入某阶段之后 | 阶段业务编号（`ps_...`） |
+| `project` | 同上 | 项目业务编号（`p_...`） |
+| `settle_task` | dispatch 与 skip 里的复用 | 结算卡业务编号（新卡或复用的那张） |
+| `source` | 三种事件都有 | 恒为 `auto`（人工派出的日志不看这个字段） |
+| `reason` | 仅 `auto-skip` | 未派出的那一条判据，取值见下表 |
+| `task` | 仅 `dispatch-failed` | 触发这次派生的业务卡编号 |
+| `error` | 仅 `dispatch-failed` | 派生返回的错误原文 |
+
+`auto-skip` 的 `reason` 取值（PRD §4.1 六条里能说「不」的那几条）：
+
+| reason | 含义 | 值班该做什么 |
+|---|---|---|
+| `project is closed` | 项目已关闭 | 正常 |
+| `stage is not open` | 该阶段不是当前阶段 | 正常 |
+| `stage already settled` | 阶段已有结算结果 | 想再算一次就在 Web 上点「重派结算」 |
+| `stage never had a business card` | 阶段只有编排卡，没有业务任务 | 正常（PRD §2.1 第 2 条） |
+| `stage still has unfinished business cards` | 还有未完成的业务卡（等待 / 可领取 / 处理中 / 待审核） | 正常：等最后一张收尾 |
+| `settlement already running` | 已有未结束的结算卡，复用不新建 | 正常 |
+
+> 还有两条判据发生在拿到阶段之前，**不写日志行**：收尾的是平台卡（编排 / 结算），或卡属于阶段层之前的历史数据（`tasks.project_stage_id` 为空）。没有阶段可指的行只会稀释有判据信息的行，这两类情况看卡片类型就能判断。
+
+排查「为什么没自动派」的顺序：先看这一行日志（有 `reason` 就是判据不满足，不是缺陷）→ 没有日志再看开关（启动 banner 的 `settlement switch loaded`）→ 都不是再查 `dispatch-failed`。
+
+### 11.3 自动触发率（可直接执行）
+
+分子：观察窗口内**被自动派出过结算**的阶段数；分母：观察窗口内**实际派出过结算**的阶段数（人工 + 自动）。两者都按阶段去重——同一阶段多次触发只计一次。
+
+```bash
+# 数据文件默认在 <data_dir>/state.db（容器内 /data/state.db）
+sqlite3 /data/state.db <<'SQL'
+-- 窗口起点：按需替换成 UTC ISO8601（下面两处都要改）
+-- since = '2026-12-01T00:00:00.000Z'
+
+-- 分子：窗口内被自动派出过结算的阶段数
+SELECT COUNT(DISTINCT ps.id) AS auto_stages
+  FROM project_stages ps, json_each(ps.notes_json) n
+ WHERE json_extract(n.value, '$.action') = 'settle'
+   AND json_extract(n.value, '$.source') = 'auto'
+   AND json_extract(n.value, '$.at') >= '2026-12-01T00:00:00.000Z';
+
+-- 分母：窗口内实际派出过结算的阶段数（人工 + 自动，按阶段去重）
+SELECT COUNT(DISTINCT ps.id) AS all_stages
+  FROM project_stages ps, json_each(ps.notes_json) n
+ WHERE json_extract(n.value, '$.action') = 'settle'
+   AND json_extract(n.value, '$.at') >= '2026-12-01T00:00:00.000Z';
+SQL
+```
+
+自动触发率 = 分子 ÷ 分母。两条 SQL 依赖 SQLite 的 JSON 函数（`json_each` / `json_extract`）：仓库里 `internal/api/v3_auto_settle_api_test.go` 的 `TestAutoSettleMetricsSQL` 跑的就是这两条，构建不支持 JSON 函数时该测试先红。
+
+**口径局限（别把它当精确值）**：
+
+- 分母覆盖的是「**实际派出过结算**的阶段」，不是严格意义的「满足六条的阶段」。条件满足但没派出（开关关闭、派生缺陷）的阶段不进分母 → 自动率可能**虚高**；关开关的时间窗要和数字对账。
+- 条件满足后由人补派的阶段进分母、计为人工 → 自动率偏低，这是设计意图（与「人手补」对照），不是缺陷。
+- 功能上线前的旧 `settle` 条目没有 `source`，读侧视为人工：只进分母、不进分子，偏差方向是**低估**自动率，安全。
+- 没有数据迁移、没有回填：旧记录不补 `source`，也不会被改写。
+
+### 11.4 已知边界
+
+- **不回溯**：打开开关不会给历史阶段补派结算，进程启动也没有扫描逻辑（关开开关 + 重启不产生新卡）。
+- 同一阶段同时只有一张未结束的结算卡：批量验收（多张同批进入终态）只产生一张——同批里除最后一张外都是「还有未完成业务卡」被跳过，建卡之后再出现的终态事件才走复用。
+- 不自动推进 / 不自动收尾末段 / 不自动关项目；末段结算完仍要人点「完成」。
+- 失败与取消的任务不阻塞结算（沿用平台今天的行为，本期不新增判定）。
+- 结算卡没人领取、结算交付反复失败都没有新告警：这类阶段停在「结算中」，看板可见，靠人兜。
+
+---
+
+## 12. 结算完成 IM 通知（issue #250 §3.3）
+
+结算交付事务**提交之后**，平台把一条**七行纯文本**消息发到 `im.allowed_chat_ids[0]`（与审核卡同一个会话）。它不是卡片：没有按钮、没有卡片 JSON，首行固定是「驿传｜阶段结算完成」，与审核卡（交互卡片、有通过 / 打回按钮）在形态与文字上都不同。口径见技术方案 v0.1 §3.3 / §3.5 / §9 / §10。
+
+### 12.1 触发、投递与止损
+
+| 项 | 值 |
+|---|---|
+| 触发点 | 结算交付（`POST /v1/tasks/report` 交付结算卡）**事务提交成功后**；不在事务里，也不在派生路径里 |
+| 投递形态 | 进程内有界队列（容量 64）+ 单消费者 goroutine + 单条 5 s 超时 |
+| 失败 | 只记日志：**不重试、不回填、不影响结算落库与任务状态** |
+| 队列满 / 进程关闭 | 丢弃该条并记 warn（`reason=queue full` / `shutdown`） |
+| 发到哪个会话 | `im.allowed_chat_ids[0]`（多群配置只发第一个，不新增分发与配置项） |
+| 受哪个开关影响 | `im.enabled=false` 时不发（debug 日志 `notify-skip`）；`stage_auto_settle=false` 时也不发（§3.2：关掉开关时「自动派结算」与「结算完成通知」一起消失） |
+| **不受什么影响** | **不读 `quiet_hours`**：通知路径上没有任何时钟判断，23:30 交付与 09:00 交付走同一条路径（AC9）。**不要在通知路径上加免打扰判断**——加了这条验收就红 |
+
+七行取值与兜底（§3.3 字段表）：
+
+| 行 | 内容 | 取不到时 |
+|---|---|---|
+| 1 | `驿传｜阶段结算完成` | 常量 |
+| 2 | `项目：<项目名称>` | 名称空则写项目业务编号（如 `APP-1`） |
+| 3 | `阶段：第 N 段（共 M 段）· <阶段显示名>` | 分母缺失只写「第 N 段」；显示名缺失只写段位 |
+| 4 | `结算：已交付 · <平台本地时间> · 来源：自动派出 / 人工派出` | 时间取阶段行 `settled_at`（交付时间就是落库时间）；来源取该阶段时间线最后一条 `settle` 条目的 `source`，旧记录无该字段即人工 |
+| 5 | `任务：完成 X 张，取消 Y 张`（只数业务卡，0 也写） | — |
+| 6 | `遗留问题：K 条`（结算 `issues` 数组长度，0 写「0 条」） | — |
+| 7 | 配了 `web_base_url`：`下一步：去 Web 打开这个项目，决定推进还是回退（最后一段是完成）：<base>/#/projects/<项目编号>`（可点链接）；没配：同一句话但落点是纯文字「去 Web 打开项目 <编号>」 | 见 §12.7 U1 |
+
+### 12.2 日志字段清单
+
+通知相关日志同样是 `msg=stage_settle` 的结构化行：
+
+| event | 级别 | 何时 | 关键字段 |
+|---|---|---|---|
+| `notify-sent` | INFO | 发送成功 | `stage_id`、`project`、`message_id` |
+| `notify-failed` | WARN | 发送失败 / 超时（**不重试**） | `stage_id`、`project`、`error` |
+| `notify-dropped` | WARN | 队列满、关闭时未及消费、组装失败 | `stage_id`、`project`、`reason`（`queue full` / `shutdown` / `assemble failed`），组装失败另带 `error` |
+| `notify-skip` | DEBUG | 没有通知通道（IM 关）或开关关 | `stage_id`、`project`、`reason`（`im disabled` / `stage_auto_settle is off`） |
+
+排查「结算交付了但群里没消息」的顺序：`notify-failed`（发不出去：凭据 / 网络）→ `notify-dropped`（队列满或进程正在关）→ `notify-skip`（IM 关 / 开关关）→ 都没有则看 `im.enabled` 与 `allowed_chat_ids` 是否为空。
+
+> `notify-skip` 是 **DEBUG** 级：默认 `log_level: info` 下**看不到这一行**。要么把 `log_level` 临时调到 `debug` 再重启，要么用等价的可观察事实判断——「该阶段行 `settled_at` 已写入、任务已 done（结算照常落库）」且**没有任何 `notify-sent` / `notify-failed` / `notify-dropped` 行**，就是「通知被跳过」而不是「发了但失败」。
+
+### 12.3 两条指标 SQL（可直接执行）
+
+**指标一·自动触发率** = 分子 ÷ 分母（窗口内按阶段去重）：
+
+```bash
+sqlite3 -readonly /data/state.db <<'SQL'
+-- 窗口起点：按需替换成 UTC ISO8601（下面两处都要改）
+-- since = '2026-12-01T00:00:00.000Z'
+
+-- 分子：窗口内被自动派出过结算的阶段数
+SELECT COUNT(DISTINCT ps.id) AS auto_stages
+  FROM project_stages ps, json_each(ps.notes_json) n
+ WHERE json_extract(n.value, '$.action') = 'settle'
+   AND json_extract(n.value, '$.source') = 'auto'
+   AND json_extract(n.value, '$.at') >= '2026-12-01T00:00:00.000Z';
+
+-- 分母：窗口内实际派出过结算的阶段数（人工 + 自动，按阶段去重）
+SELECT COUNT(DISTINCT ps.id) AS all_stages
+  FROM project_stages ps, json_each(ps.notes_json) n
+ WHERE json_extract(n.value, '$.action') = 'settle'
+   AND json_extract(n.value, '$.at') >= '2026-12-01T00:00:00.000Z';
+SQL
+```
+
+**指标二·通知覆盖率** = 发送成功条数 ÷ 结算交付条数。分母可查库，分子只在日志里（本期不引入指标系统）：
+
+```bash
+# 分母：窗口内已交付的结算（阶段行上的结算结果）
+sqlite3 -readonly /data/state.db <<'SQL'
+SELECT COUNT(*) AS settled_stages
+  FROM project_stages
+ WHERE settled_at IS NOT NULL AND settled_at <> ''
+   AND settled_at >= '2026-12-01T00:00:00.000Z';
+SQL
+
+# 分子：发送成功条数（按 stage_id 去重；日志是 stdout 的结构化 JSON）
+grep '"event":"notify-sent"' <进程日志> | \
+  sed -n 's/.*"stage_id":"\([^"]*\)".*/\1/p' | sort -u | wc -l
+```
+
+**为什么通知覆盖率是下界**：分母是「窗口内交付过结算的阶段数」，它没有排除两类**本来就不该发**的结算——① 交付时 `im.enabled=false`（没有通知通道）② 交付时 `stage_auto_settle=false`（开关关掉时通知一起消失）。这两类进了分母却不可能出现在分子里，所以比值只会偏低，是真实应发覆盖率的**下界**；要变成等值，得先按日志里的 `notify-skip` 原因把它们从分母里剔掉（本期不做，随 U2 一起复核）。另有一类方向不同的偏差：发送失败（`notify-failed`）会压低分子，那属于真丢消息，不该被排除。
+
+### 12.4 部署、灰度与回退
+
+- 无新依赖、无 DDL、无迁移：纯文本消息走已有的飞书 SDK。
+- 灰度：先在测试环境打开 `stage_auto_settle` 跑通 AC1–AC13（§12.6 记录），再上生产；生产首次开启前必须完成 §12.5 的止血演练。
+- 回退：`stage_auto_settle: false`（或 `ECHUAN_STAGE_AUTO_SETTLE=false`）→ 重启。消失的是「自动派结算」与「结算完成通知」两件事，人工按钮、审核卡、推进 / 回退 / 结算交付全部照旧。
+
+### 12.5 止血演练记录（2026-12-03，本阶段门禁）
+
+环境：临时库 `/workspace/.verify/t_01M8X1T1GBBNGZQEDX2AJJQ2FW/data/state.db`，二进制由本分支 `go build ./cmd/echuan` 产出，监听 `127.0.0.1:18801`，配置 `im.enabled=true` + 假凭据（环境无可用测试群），未触碰 live 实例 `echuan:8720`。
+
+| 步骤 | 命令 / 动作 | 实际观察 |
+|---|---|---|
+| 1 注入故障 | `sqlite3 state.db` 把当前 open 阶段的 `notes_json` 改成 `{not json`（模拟派生路径自身报错，做法同 t_01M8X1T1GB2M20AVHS9SX5GGRY 第 9 条） | 更新成功，该阶段时间线不可解析 |
+| 2 复现连坐 | `POST /v1/tasks/decide`（approve 该阶段最后一张业务卡） | **500 `auto_settle_failed`**，message 是 `v3: automatic settlement dispatch failed: v3: decode notes of stage 2: invalid character 'n' looking for beginning of object key string`；日志一行 `{"event":"dispatch-failed","task":"t_01M8X6FENZVXSB8EFKT461HMQZ","source":"auto"}`；任务仍 `in_review`、阶段仍 `open`（整笔回滚） |
+| 3 止血 | 改 `stage_auto_settle: false` → 重启（`kill -TERM` + 起进程） | 启动行 `{"msg":"settlement switch loaded","stage_auto_settle":false,"web_base_url_configured":false}` |
+| 4 验证恢复 | 同一个 `POST /v1/tasks/decide` | **200**，卡变 `done`，该阶段结算卡数 = 0，日志无 `dispatch-failed` |
+| 5 还原 | 把演练改坏的时间线恢复成原值 `[{"action":"opened",...}]`，开关改回 `true` 重启 | 启动行 `stage_auto_settle:true`；随后该阶段正常自动派出 1 张结算卡 |
+
+耗时：注入故障（05:37:05.63 观察到 500）→ 关开关重启 → 同一请求恢复 200（05:37:12.76），**操作链路约 7.1 s**；其中进程停机到新进程就绪约 0.02 s，其余是执行脚本的周转。结论：关开关是秒级可用的断路器，验收立刻恢复。
+
+### 12.6 本阶段上线门禁：AC1–13 逐条记录（2026-12-03）
+
+证据形态两种，逐条注明：**进程级**＝真实二进制 + 真实 HTTP 接口 + 临时库（`/workspace/.verify/t_01M8X1T1GBBNGZQEDX2AJJQ2FW/`，日志 `run-*.log`）；**用例级**＝仓库既有 `go test` 入口（真实 sqlite + 真实路由；通知的「发送」用注入 sender，文本即群消息正文）。真实飞书群实发需测试应用凭据，本环境没有 → 见 §12.7。
+
+| AC | 判定动作 | 实际观察 |
+|---|---|---|
+| 1 最后一张之外不派 | 进程级：两张业务卡，先验收通过一张 | 该阶段未结束结算卡 = 0，`settle` 时间线条目 = 0 |
+| 2 最后一张自动派、只一张 | 进程级：再验收通过第二张 | 未结束结算卡 = 1，`settle` 条目 1 条且 `source=auto`；日志 `{"event":"auto-dispatch","settle_task":"t_01M8X6D10C21…"}` |
+| 3 人工点派结算复用 | 用例级 `TestAutoSettleDispatchesOnTheLastCard`（真实路由） | 点「派结算」返回同一张卡的 `task_id`，卡数仍为 1（PASS） |
+| 4 开关关闭时人工可派 | 进程级（§12.5 第 3–4 步）+ 用例级 `TestAutoSettleSwitchOffOverHTTP` | 开关关后同一验收请求 200、不派结算卡；人工按钮仍能派出（PASS） |
+| 5 0 业务任务不派 | 用例级 `TestAutoSettleSkipsAStageWithOnlyPlatformCards` | 只有编排卡的阶段验收后无结算卡（PASS）；另见 §12.5 第 4 步「恢复后该阶段结算卡 0 张」 |
+| 6 已结算后不自动重派 | 进程级：结算已交付后，同阶段再建一张业务卡并验收通过 | 未结束结算卡 = 0（不重派）；想重算只能点「重派结算」 |
+| 7 通知七行、无按钮 | 用例级 `TestSettleNotificationOverHTTP`（日志原文见下） | 1 条消息、7 行、正文无 `{` 也无 `interactive`；未配基地址时第 7 行为纯文字指引 |
+| 8 遗留 0 条 | 用例级 `TestSettleNotificationEmptyIssuesOverHTTP` | 第 6 行 `遗留问题：0 条`（PASS） |
+| 9 23:30 也当场发 | 用例级 `TestSettleNoticeAt2330IsSent`（注入时钟 23:30）+ `TestRenderSettleNoticeIgnoresQuietHours` | 通知照发（1 次发送、`notify-sent`），第 4 行时间 = 23:30；23:30 与 09:30 的正文除时间戳外逐行相同。**环境不允许改系统时钟（U5），故用注入时钟**；实现上通知路径不读 `quiet_hours`，所以这是构造性满足 |
+| 10 IM 关、自动结算开 | 进程级（`im.enabled=false` 重启）：验收通过该阶段最后一张业务卡，再交付结算 | 结算卡**照常自动派出**（1 张，`auto-dispatch`）；日志 `{"event":"notify-skip","reason":"im disabled"}`，`notify-sent/failed/dropped` 各 0 |
+| 11 末段通知照发、不自动完成 | 用例级 `TestSettleNotificationOnTheLastStageOverHTTP`（closing 阶段） | 通知发出（PASS）；阶段仍 `open`、`done_at = null`、项目仍 `open`，仍需人点「完成」 |
+| 12 重启不补派 | 进程级：开关开 + 重启（同库） | 重启日志 `auto-dispatch` 0 次、`notify-*` 0 行；任务与阶段状态与重启前一致 |
+| 13 关再开不产生第二张 | 进程级：关开关重启（该阶段结算卡 0）→ 开开关重启 → 再发生一次终态事件 | 关→开之间没有补派；该阶段结算卡总数 1（新终态事件那一张），没有第二张 |
+
+AC7 用例级日志原文（`go test ./internal/api/ -run TestSettleNotificationOverHTTP -v` 的 `t.Logf`）：
+
+```text
+驿传｜阶段结算完成
+项目：通知项目
+阶段：第 1 段（共 3 段）· 立项
+结算：已交付 · 2026-12-03 05:34 · 来源：自动派出
+任务：完成 2 张，取消 0 张
+遗留问题：2 条
+下一步：去 Web 打开项目 APP-1，决定推进还是回退（最后一段是完成）
+```
+
+两条指标在本次门禁库上的实测值（窗口 `since=2026-12-01`）：
+
+| 指标 | 分子 | 分母 | 值 |
+|---|---|---|---|
+| 自动触发率 | `auto_stages = 2` | `all_stages = 2` | 100%（该库两次结算都是自动派出，无人工补派） |
+| 通知覆盖率 | `notify-sent = 0` | `settled_stages = 2` | 0%（本环境假凭据发不出去：1 次 `notify-failed`、1 次 `notify-skip im disabled`；换到注入 sender 的用例级，同一批 4 条交付对应 4 条 `notify-sent` = 100%）。这正是 §12.3 说的下界：分母没排除「IM 关」与「发送失败」两类 |
+
+### 12.7 未覆盖项与未决结论
+
+- **未覆盖**：真实飞书群实发。本环境 `im.enabled=false`、`app_id/app_secret` 空、`allowed_chat_ids` 空，没有可用测试群。因此「群里看到的样子」只能等凭据到位后人工复核一次（AC1 / AC5 的隔离性已用假凭据与注入 sender 覆盖）。
+- **U1（PM / OWNER 定）**：未配 `web_base_url` 的环境里，AC7「通知须含 Web 入口」按**纯文字指引**判定（第 7 行仍给出「去 Web 打开项目 <编号>」），配置后按可点链接判定。本阶段按前者验收，不自行改 AC。
+- **U5（OWNER / 运维定）**：验收环境是否允许改系统时钟。本阶段不依赖它：AC9 用注入时钟的单测覆盖，实现上也没有任何时钟判断。
+- **JSON 函数实测**：本仓库 SQLite 构建支持 `json_each` / `json_extract`（§12.3 两条 SQL 在真实库上跑出上述数字；仓库内 `TestAutoSettleMetricsSQL` 与本次门禁都通过）。上一张卡的结论「可用、未退化」本次未被打翻。

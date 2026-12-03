@@ -801,3 +801,25 @@ func TestClaimRequiresDeclaredKind(t *testing.T) {
 		t.Errorf("claimed %s (%s), want t_orch_intake in_progress", claimed.TaskID, claimed.Status)
 	}
 }
+
+// TestSettleSourceNormalisation pins the mapping of one dispatch source (issue
+// #250 §3.4). Two spellings mean "a human did it" — the empty value of every note
+// written before the field existed, and the explicit manual one — one means the
+// platform, and anything else is a caller bug that lands on manual on purpose: an
+// unknown value must never inflate the automatic trigger rate with an event the
+// platform did not cause.
+func TestSettleSourceNormalisation(t *testing.T) {
+	cases := []struct{ in, want string }{
+		{"", SettleSourceManual},
+		{SettleSourceManual, SettleSourceManual},
+		{SettleSourceAuto, SettleSourceAuto},
+		{"automatic", SettleSourceManual},
+		{" automatic ", SettleSourceManual},
+		{"AUTO", SettleSourceManual},
+	}
+	for _, tc := range cases {
+		if got := settleSourceOf(tc.in); got != tc.want {
+			t.Errorf("settleSourceOf(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}

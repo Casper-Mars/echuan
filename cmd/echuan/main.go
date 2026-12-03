@@ -57,6 +57,7 @@ func run() error {
 	logger := platform.NewLogger(cfg.LogLevel, os.Stdout)
 	banner := platform.NewBannerLogger(os.Stdout)
 	logFlow(banner, cfg.Flow)
+	logSettleSwitch(banner, cfg)
 
 	if err := os.MkdirAll(cfg.DataDir, 0o755); err != nil {
 		return fmt.Errorf("create directory %s: %w", cfg.DataDir, err)
@@ -141,6 +142,23 @@ func run() error {
 				logger.Error("close im runtime", "error", err)
 			}
 		}()
+	}
+
+	// Settlement notifications (issue #250 §3.3): a bounded queue with one consumer.
+	// It only exists when the integration is on *and* a chat is configured — the
+	// §3.2 matrix reads "IM off ⇒ no settlement notification, the automatic
+	// dispatch itself unaffected", and an enabled integration without a chat has
+	// nowhere to send.
+	//
+	// The queue is installed on the task service after the router services exist
+	// because it needs the running IM runtime; the service is a pointer, so the
+	// settlement path sees it from the first delivery on.
+	if notifier != nil && len(cfg.IM.AllowedChatIDs) > 0 {
+		settleNotify := appv3.NewSettleNotifyQueue(im.RenderSettleNotice, notifier, logger)
+		taskService.WithSettleNotifier(settleNotify)
+		// Registered after the IM runtime's own deferred close, so it runs first:
+		// the queue stops while the connection it sends over is still open.
+		defer settleNotify.Close()
 	}
 
 	reclaimCtx, stopReclaim := context.WithCancel(context.Background())
@@ -229,7 +247,16 @@ func newTaskService(st *store.Store, cfg platform.Config) *appv3.Service {
 	return appv3.New(st).
 		WithFlow(cfg.Flow).
 		WithMaxAttempts(cfg.MaxAttempts).
-		WithLeaseTTL(cfg.LeaseTTL)
+		WithLeaseTTL(cfg.LeaseTTL).
+		// The automatic settlement switch (issue #250 §3.2). Without it the
+		// service keeps its default "on" and would ignore a configuration that
+		// turned it off — the documented circuit breaker would not break
+		// anything, which is the one thing it must never do.
+		WithStageAutoSettle(cfg.StageAutoSettle).
+		// The web base address feeds line 7 of the settlement notification (§3.5).
+		// Without it every notice degrades to plain-text guidance, which is why it
+		// is wired here rather than read where the text is rendered.
+		WithWebBaseURL(cfg.WebBaseURL)
 }
 
 // newWorkerService builds the worker registry service. It publishes the same
@@ -383,6 +410,22 @@ func logFlow(banner *slog.Logger, flow platform.FlowConfig) {
 			"detail", "stages and task kinds are separate namespaces; startup continues (R16)",
 		)
 	}
+}
+
+// logSettleSwitch records the automatic settlement switch at startup (§10 of the
+// issue #250 plan): one info line naming stage_auto_settle and whether
+// web_base_url is configured.
+//
+// The base address itself is never printed. The switch line only has to tell an
+// operator whether the notification link is available or whether the documented
+// degradation (a text hint instead of a link) is in effect, and a deployment
+// address in the log is noise that outlives its purpose. Both keys are top-level
+// configuration, so a missing line means the binary is older than the switch.
+func logSettleSwitch(banner *slog.Logger, cfg platform.Config) {
+	banner.Info("settlement switch loaded",
+		"stage_auto_settle", cfg.StageAutoSettle,
+		"web_base_url_configured", cfg.WebBaseURL != "",
+	)
 }
 
 // logStartup writes the startup banner. It must be called with the banner

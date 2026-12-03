@@ -52,6 +52,17 @@ type Config struct {
 	WorkerRetention time.Duration
 	// LogLevel is one of debug, info, warn, error.
 	LogLevel string
+	// StageAutoSettle is the master switch for the automatic settlement
+	// dispatch and the settlement notification (issue #250 §3.2): with it off
+	// the manual "派结算" button keeps working and nothing else changes. It is a
+	// top-level key, not an im_ one: the switch governs settlement, and IM being
+	// disabled does not turn it off.
+	StageAutoSettle bool
+	// WebBaseURL is the base address notifications use to build a project page
+	// link (issue #250 §3.5). Empty means "not configured", and the link line
+	// degrades to a plain text hint. A configured value always starts with
+	// http:// or https:// and carries no trailing slash.
+	WebBaseURL string
 	// IM is the optional Feishu bot integration. When IM.Enabled is false the
 	// platform behaves exactly as it did before the integration existed.
 	IM IMConfig
@@ -85,8 +96,12 @@ func DefaultConfig() Config {
 		WorkerMetadataMaxBytes: 8192,
 		WorkerRetention:        1 * time.Hour,
 		LogLevel:               "info",
-		IM:                     DefaultIMConfig(),
-		Flow:                   DefaultFlowProfile(),
+		// Automatic settlement is on by default so an upgrade keeps the
+		// documented behaviour; turning it off is the documented rollback.
+		StageAutoSettle: true,
+		WebBaseURL:      "",
+		IM:              DefaultIMConfig(),
+		Flow:            DefaultFlowProfile(),
 	}
 }
 
@@ -166,6 +181,8 @@ var envKeys = map[string]string{
 	"worker_metadata_max_bytes": "ECHUAN_WORKER_METADATA_MAX_BYTES",
 	"worker_retention":          "ECHUAN_WORKER_RETENTION",
 	"log_level":                 "ECHUAN_LOG_LEVEL",
+	"stage_auto_settle":         "ECHUAN_STAGE_AUTO_SETTLE",
+	"web_base_url":              "ECHUAN_WEB_BASE_URL",
 	"im_enabled":                "ECHUAN_IM_ENABLED",
 	"im_app_id":                 "ECHUAN_IM_APP_ID",
 	"im_app_secret":             "ECHUAN_IM_APP_SECRET",
@@ -383,6 +400,17 @@ func (c *Config) set(key, raw string) error {
 		c.WorkerRetention = d
 	case "log_level":
 		c.LogLevel = raw
+	case "stage_auto_settle":
+		v, err := strconv.ParseBool(raw)
+		if err != nil {
+			return fmt.Errorf("stage_auto_settle: invalid boolean %q", raw)
+		}
+		c.StageAutoSettle = v
+	case "web_base_url":
+		// The prefix check and the trailing-slash trim live in normalize so
+		// they also cover a value the environment settled: normalize is the
+		// last step of Load and its errors get the "<path>:<line>" annotation.
+		c.WebBaseURL = raw
 	default:
 		if strings.HasPrefix(key, "im_") {
 			return c.setIM(key, raw)
@@ -443,9 +471,37 @@ func (c *Config) normalize() error {
 	default:
 		return fmt.Errorf("log_level: must be one of debug, info, warn, error, got %q", c.LogLevel)
 	}
+	if err := c.normalizeWebBaseURL(); err != nil {
+		return err
+	}
 	if err := c.IM.normalize(); err != nil {
 		return err
 	}
+	return nil
+}
+
+// normalizeWebBaseURL validates the optional web_base_url and stores it without
+// a trailing slash (issue #250 §3.5). An empty value means "not configured" and
+// stays empty; anything else must be an absolute http(s) address, otherwise the
+// process refuses to start and the error names the key.
+//
+// The slash is trimmed here rather than at use time so every consumer can join a
+// page path by concatenation without producing "//".
+func (c *Config) normalizeWebBaseURL() error {
+	raw := strings.TrimSpace(c.WebBaseURL)
+	if raw == "" {
+		c.WebBaseURL = ""
+		return nil
+	}
+	scheme, rest, ok := strings.Cut(raw, "://")
+	if !ok || (scheme != "http" && scheme != "https") {
+		return fmt.Errorf("web_base_url: must start with http:// or https://, got %q", c.WebBaseURL)
+	}
+	rest = strings.TrimRight(rest, "/")
+	if rest == "" {
+		return fmt.Errorf("web_base_url: must name a host after the scheme, got %q", c.WebBaseURL)
+	}
+	c.WebBaseURL = scheme + "://" + rest
 	return nil
 }
 
