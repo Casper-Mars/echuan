@@ -11,11 +11,12 @@
  * 1. `EXPECTED_TOOLS` 与 `TOOL_NAMES` 逐项、逐序一致（21 个 = 11 写 + 10 读）；
  * 2. 不一致时报告能指出**首个**不一致项（否则「漏了一项」只会看到一句无信息量的 not equal）；
  * 3. 探针文件保持独立声明，不出现对 `tool-names` 的 import；
- * 4. `EXPECTED_SKILLS` 与 `src/skill.ts` 的 `ECHUAN_SKILL_NAME` 一致。
+ * 4. `EXPECTED_SKILLS` 与 `src/skill.ts` 的 `ECHUAN_SKILL_NAMES` 逐项、逐序一致
+ *    （2 个技能 = `echuan-task-execution` + `echuan-project-setup`）。
  */
 import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
-import { ECHUAN_SKILL_NAME } from '../src/skill.js'
+import { ECHUAN_SKILL_NAMES } from '../src/skill.js'
 import { TOOL_NAMES } from '../src/tool-names.js'
 
 /** `scripts/compat-probe.mjs` 暴露给测试的两个清单（.mjs 无类型声明，这里手写契约）。 */
@@ -95,11 +96,20 @@ describe('兼容探针清单与源码真源一致', () => {
     expect(describeMismatch(['alpha', 'beta', 'gamma', 'delta'], source)).toContain('探针多出=delta')
   })
 
-  it('EXPECTED_SKILLS 非空且与 skill.ts 注册的技能名一致', async () => {
+  it('EXPECTED_SKILLS 非空且与 skill.ts 的两份技能名单逐项一致（顺序一致）', async () => {
     const { EXPECTED_SKILLS } = await loadProbe()
+    const sourceNames = [...ECHUAN_SKILL_NAMES]
+    const mismatch = describeMismatch(EXPECTED_SKILLS, sourceNames)
 
+    // 「两份」这个事实也钉住：源码只剩一份时，逐项比对会因为长度不同而变红，
+    // 但先断长度能让失败信息直接指出「技能数量变了」，不用去读差异报告。
+    expect(sourceNames).toHaveLength(2)
     expect(EXPECTED_SKILLS.length).toBeGreaterThan(0)
     for (const name of EXPECTED_SKILLS) expect(name.trim()).not.toBe('')
-    expect([...EXPECTED_SKILLS]).toEqual([ECHUAN_SKILL_NAME])
+    expect(
+      mismatch,
+      `scripts/compat-probe.mjs 的 EXPECTED_SKILLS 与 src/skill.ts 的 ECHUAN_SKILL_NAMES 不一致：${mismatch}。`
+        + '新增 / 改名 / 调序技能后，必须同步探针清单（两处都要改）。',
+    ).toBe('')
   })
 })
