@@ -850,6 +850,8 @@ SQL
 
 排查「结算交付了但群里没消息」的顺序：`notify-failed`（发不出去：凭据 / 网络）→ `notify-dropped`（队列满或进程正在关）→ `notify-skip`（IM 关 / 开关关）→ 都没有则看 `im.enabled` 与 `allowed_chat_ids` 是否为空。
 
+> `notify-skip` 是 **DEBUG** 级：默认 `log_level: info` 下**看不到这一行**。要么把 `log_level` 临时调到 `debug` 再重启，要么用等价的可观察事实判断——「该阶段行 `settled_at` 已写入、任务已 done（结算照常落库）」且**没有任何 `notify-sent` / `notify-failed` / `notify-dropped` 行**，就是「通知被跳过」而不是「发了但失败」。
+
 ### 12.3 两条指标 SQL（可直接执行）
 
 **指标一·自动触发率** = 分子 ÷ 分母（窗口内按阶段去重）：
