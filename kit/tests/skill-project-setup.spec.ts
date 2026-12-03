@@ -59,7 +59,7 @@ const SECTIONS: ReadonlyArray<{
   {
     heading: '## 判断三：从哪一段起建',
     derivedPhrase: '只能从这次查出来的阶段序列里挑',
-    judgeKeywords: ['只有一句话', '产出方案正文的那一段', '素材类别', 'start_stage'],
+    judgeKeywords: ['只有一句话', '产出方案正文的那一段', '素材类型', 'start_stage'],
     consequence: ['没有需求正文可依'],
   },
   {
@@ -207,6 +207,20 @@ describe('判据由查询结果派生（不只给名词）', () => {
         expect(at, `${heading} 的判据「${word}」排在查询动作之前`).toBeGreaterThan(queryAt)
       }
     }
+  })
+
+  it('判断三的派生句给出回显字段名与取值口径（素材类型= / 白名单： / 素材 key）', () => {
+    const judge = subsection(section('## 判断三：从哪一段起建'), '怎么判断')
+    for (const word of ['素材类型=', '白名单：', '素材 key']) {
+      expect(judge, `判断三的定位步骤缺「${word}」`).toContain(word)
+    }
+  })
+
+  it('判断六只用这次查询能证明的事定停点，不写「停点位置随部署变」这类强断言', () => {
+    const judge = subsection(section('## 判断六：哪一步是人拍板'), '怎么判断')
+    expect(judge).toContain('最后阶段')
+    expect(judge).toContain('后面还有没有段')
+    expect(judge, '停点位置不能断言成随部署变化').not.toContain('不一定相同')
   })
 
   it('六段的「判错会怎样」给的是具体后果，不是术语', () => {
