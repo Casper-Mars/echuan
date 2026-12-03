@@ -1,13 +1,17 @@
 /**
  * 技能正文 `echuan-project-setup` 单测（回归保护：L2）。
  *
- * 这份正文是后续卡片与兼容探针依赖的唯一产物，内容回归需要长期可检索保护，
- * 因此断言按「结构 → 判据 → 禁止项」三层落到六个判断段上：
+ * 这份正文是后续卡片与兼容探针依赖的唯一产物，内容回归需要长期可检索保护。
+ * 断言按「结构 → 判据派生 → 禁止项 → 发布」四层落，覆盖范围如实写在下面：
  *
- * 1. 结构：边界声明段、六个判断段、一页速查段齐全；每段含「怎么判断 / 判断完做什么 / 判错会怎样」三小节且顺序正确；
- * 2. 判据：每段先查一次流程配置（echuan_stage_list）再据此判断，判据句与判错后果可检索；
- * 3. 禁止项：不写死阶段名 / 类型名、不按序号指代流程位置、不陈述阶段或类型总数、不出现跨文指针；
- * 4. 发布：`pnpm build` 后 `lib/assets/echuan-project-setup.md` 与源码逐字节一致。
+ * - **判据派生**：每段的判据关键词都限定在该段「怎么判断」小节内断言，且必须排在查询动作
+ *   （`echuan_stage_list`）之后、并带上该段的派生信号。判据被搬出小节、或被挪到查询动作
+ *   之前（即「只给名词、不查配置」），对应用例变红——这是上一轮漏检的根因所在。
+ * - **禁止项只覆盖英文阶段名 / 类型名 key**（十个 key 见 `BANNED_KEYS`）：正文里中文的
+ *   「需求 / 方案 / 设计 / 结算」是泛称，按裁定允许出现，本文件不对中文泛称做断言。
+ * - **跨文指针只覆盖模式**（详见 / 参见 / 另见 / 见……技能|正文|文档），不禁汉字「见」：
+ *   「意见」「可见」属正常措辞，禁字会把正文逼去绕口表述。
+ * - 构建后逐字节一致那条断言依赖 `pnpm build` 已跑过，未构建时跳过而不是伪造通过。
  */
 import { existsSync, readFileSync } from 'node:fs'
 import path from 'node:path'
@@ -21,40 +25,59 @@ const builtAsset = path.join(kitRoot, 'lib/assets/echuan-project-setup.md')
 
 const content = readFileSync(srcAsset, 'utf8')
 
-/** 六个判断段：标题与必须命中的判据关键词（能唯一定位到该段的判据句）。 */
+/** 查询动作：每段「怎么判断」都必须从它起手。 */
+const QUERY_TOOL = 'echuan_stage_list'
+
+/** 查询动作的中文引导句：六段都以它开头，保证「先查再判断」的顺序。 */
+const QUERY_LEAD = '动手前先查一次流程配置'
+
+/**
+ * 六个判断段。
+ *
+ * - `derivedPhrase`：该段从查询结果派生出判据的那句话，缺了它说明判据只是常识；
+ * - `judgeKeywords`：判据关键词，只在「怎么判断」小节内断言，且必须排在查询动作之后；
+ * - `consequence`：「判错会怎样」里必须出现的具体后果。
+ */
 const SECTIONS: ReadonlyArray<{
   heading: string
+  derivedPhrase: string
   judgeKeywords: readonly string[]
   consequence: readonly string[]
 }> = [
   {
     heading: '## 判断一：这件事要不要上平台',
+    derivedPhrase: '没有任何一类能承载',
     judgeKeywords: ['要交付出去', '需要人验收', '不上平台'],
     consequence: ['看板被噪音占满'],
   },
   {
     heading: '## 判断二：建在哪儿',
-    judgeKeywords: ['有没有产品可挂', '一个项目只办一件事', 'echuan_project_create'],
+    derivedPhrase: '先得知道这个部署有哪几段',
+    judgeKeywords: ['有没有产品可挂', '一个项目只办一件事', 'echuan_product_list'],
     consequence: ['阶段边界失效'],
   },
   {
     heading: '## 判断三：从哪一段起建',
-    judgeKeywords: ['只有一句话', '产出方案正文的那一段', 'start_stage'],
+    derivedPhrase: '只能从这次查出来的阶段序列里挑',
+    judgeKeywords: ['只有一句话', '产出方案正文的那一段', '素材类别', 'start_stage'],
     consequence: ['没有需求正文可依'],
   },
   {
     heading: '## 判断四：这一段要建哪几张卡',
-    judgeKeywords: ['本段白名单', '逐类问', 'echuan_task_create'],
+    derivedPhrase: '就是这一段允许建的任务类型',
+    judgeKeywords: ['本段白名单', '逐类问', '允许建'],
     consequence: ['该段的活无声消失'],
   },
   {
     heading: '## 判断五：卡谁跑、要不要预置',
-    judgeKeywords: ['预置了卡', '兜底', 'tasks'],
+    derivedPhrase: '确实落在你起步那一段的白名单里',
+    judgeKeywords: ['预置了卡', '兜底', 'worker'],
     consequence: ['预置了半段', '兜底不再派', '没人接'],
   },
   {
     heading: '## 判断六：哪一步是人拍板',
-    judgeKeywords: ['只由人产生', '验收', '人决定'],
+    derivedPhrase: '这段查询只用来定位',
+    judgeKeywords: ['停点', '不来自配置', '只由人产生', '人决定'],
     consequence: ['平台记录失真'],
   },
 ]
@@ -78,10 +101,10 @@ function subsection(body: string, title: string): string {
 }
 
 /**
- * 被禁的英文阶段名 / 类型名。
+ * 被禁的**英文**阶段名 / 类型名 key（中文泛称不在其中，见文件头覆盖范围）。
  *
  * 字面量用 `@` 拆开再拼：让本文件自身不出现完整关键词，避免「检索正文是否写死」的
- * 那条命令误命中测试文件（`grep -Fi` 只看正文，但测试文件跟着变红没有意义）。
+ * 那条命令误命中测试文件。
  */
 const BANNED_KEYS: readonly string[] = [
   'in@take',
@@ -96,6 +119,9 @@ const BANNED_KEYS: readonly string[] = [
   'sett@le',
 ].map(token => token.replace('@', ''))
 
+/** 跨文指针模式（不含汉字「见」的普通用法）。 */
+const CROSS_REF = /详见|参见|另见|见另一份|见[^。\n]{0,10}(?:技能|正文|文档)/
+
 describe('正文结构（边界声明 / 六个判断段 / 一页速查）', () => {
   it('三段结构齐全，标题层级与顺序正确', () => {
     expect(content.startsWith('# 项目立项判断')).toBe(true)
@@ -103,12 +129,7 @@ describe('正文结构（边界声明 / 六个判断段 / 一页速查）', () =
     expect(headings).toEqual([
       '## 边界声明',
       '## 通用动作：查流程配置',
-      '## 判断一：这件事要不要上平台',
-      '## 判断二：建在哪儿',
-      '## 判断三：从哪一段起建',
-      '## 判断四：这一段要建哪几张卡',
-      '## 判断五：卡谁跑、要不要预置',
-      '## 判断六：哪一步是人拍板',
+      ...SECTIONS.map(item => item.heading),
       '## 一页速查',
     ])
   })
@@ -133,7 +154,6 @@ describe('正文结构（边界声明 / 六个判断段 / 一页速查）', () =
       expect(judge, `${heading} 缺「怎么判断」`).toBeGreaterThan(-1)
       expect(act, `${heading} 缺「判断完做什么」`).toBeGreaterThan(judge)
       expect(miss, `${heading} 缺「判错会怎样」`).toBeGreaterThan(act)
-      // 三小节都得有正文，不能只留标题。
       expect(subsection(body, '怎么判断').length).toBeGreaterThan(80)
       expect(subsection(body, '判断完做什么').length).toBeGreaterThan(40)
       expect(subsection(body, '判错会怎样').length).toBeGreaterThan(40)
@@ -145,7 +165,9 @@ describe('正文结构（边界声明 / 六个判断段 / 一页速查）', () =
     for (const word of ['| 判断 |', '先做的动作', '判据', '判错的样子']) {
       expect(body, `速查表缺「${word}」`).toContain(word)
     }
-    const rows = body.split('\n').filter(line => line.startsWith('| ') && !line.startsWith('| ---') && !line.startsWith('| 判断 |'))
+    const rows = body
+      .split('\n')
+      .filter(line => line.startsWith('| ') && !line.startsWith('| ---') && !line.startsWith('| 判断 |'))
     expect(rows.length).toBe(SECTIONS.length)
   })
 
@@ -155,32 +177,41 @@ describe('正文结构（边界声明 / 六个判断段 / 一页速查）', () =
   })
 })
 
-describe('判据是运行时动作，不是名词（每段先查流程配置）', () => {
+describe('判据由查询结果派生（不只给名词）', () => {
   it('通用动作段写清一次查询同时给出类型清单、阶段序列与每段白名单', () => {
     const body = section('## 通用动作：查流程配置')
-    for (const word of ['echuan_stage_list', '任务类型清单', '阶段序列', '白名单', '按阶段的']) {
+    for (const word of [QUERY_TOOL, '任务类型清单', '阶段序列', '白名单', '按阶段的']) {
       expect(body, `通用动作段缺「${word}」`).toContain(word)
     }
   })
 
-  it('六个判断段都在「怎么判断」里先查一次流程配置，再据此判断', () => {
-    for (const { heading } of SECTIONS) {
-      const judge = subsection(section(heading), '怎么判断')
-      expect(judge, `${heading} 没先查流程配置`).toContain('先查一次流程配置')
-      expect(judge, `${heading} 没给出查询动作`).toContain('echuan_stage_list')
-      // 动作在前、判据在后：先查再判断，而不是只给名词。
-      expect(judge.indexOf('echuan_stage_list'), `${heading} 查询动作不在前半段`)
-        .toBeLessThan(judge.length / 2)
+  it('六段的「怎么判断」都以查流程配置起手，判据关键词在同一小节内且排在查询动作之后', () => {
+    for (const { heading, derivedPhrase, judgeKeywords } of SECTIONS) {
+      const raw = subsection(section(heading), '怎么判断')
+      // 去掉小节标题行，只看「怎么判断」的正文。
+      const judge = raw.slice(raw.indexOf('\n') + 1).trimStart()
+
+      // ① 先查再判断：查询动作必须是这一小节正文的第一句。
+      expect(judge.startsWith(QUERY_LEAD), `${heading} 没以查询动作起手`).toBe(true)
+      const queryAt = judge.indexOf(QUERY_TOOL)
+      expect(queryAt, `${heading} 没给出查询工具名`).toBeGreaterThan(-1)
+
+      // ② 判据由查询结果派生：该段的派生句必须出现（缺了说明判据只是常识）。
+      expect(judge, `${heading} 缺「从查询结果派生」的句子：${derivedPhrase}`).toContain(derivedPhrase)
+
+      // ③ 判据关键词必须留在「怎么判断」内，且在查询动作之后——判据被搬出小节或挪到
+      //    查询之前（即「只给名词、不查配置」），这一条就会红。
+      for (const word of judgeKeywords) {
+        const at = judge.indexOf(word)
+        expect(at, `${heading} 的判据「${word}」不在「怎么判断」小节内`).toBeGreaterThan(-1)
+        expect(at, `${heading} 的判据「${word}」排在查询动作之前`).toBeGreaterThan(queryAt)
+      }
     }
   })
 
-  it('六个判断段的判据句与判错后果逐段可检索', () => {
-    for (const { heading, judgeKeywords, consequence } of SECTIONS) {
-      const body = section(heading)
-      for (const word of judgeKeywords) {
-        expect(body, `${heading} 判据缺「${word}」`).toContain(word)
-      }
-      const miss = subsection(body, '判错会怎样')
+  it('六段的「判错会怎样」给的是具体后果，不是术语', () => {
+    for (const { heading, consequence } of SECTIONS) {
+      const miss = subsection(section(heading), '判错会怎样')
       for (const word of consequence) {
         expect(miss, `${heading} 的「判错会怎样」缺「${word}」`).toContain(word)
       }
@@ -188,10 +219,11 @@ describe('判据是运行时动作，不是名词（每段先查流程配置）'
   })
 })
 
-describe('不写死本部署的流程配置', () => {
-  it('不出现任何具体阶段名 / 任务类型名', () => {
+describe('不写死本部署的英文流程配置', () => {
+  it('正文不出现任何英文阶段名 / 类型名 key（中文泛称不在此列）', () => {
+    const lowered = content.toLowerCase()
     for (const key of BANNED_KEYS) {
-      expect(content.toLowerCase(), `正文不该出现「${key}」`).not.toContain(key)
+      expect(lowered, `正文不该出现英文 key「${key}」`).not.toContain(key)
     }
   })
 
@@ -203,13 +235,9 @@ describe('不写死本部署的流程配置', () => {
 })
 
 describe('自足：不出现跨文指针', () => {
-  it('不提另一份正文或技能名', () => {
+  it('不提另一份正文或技能名，也不指向别的文档', () => {
     expect(content).not.toContain(['echuan', 'task', 'execution'].join('-'))
-    for (const word of ['详见', '参见', '见另一份']) {
-      expect(content, `正文不该出现「${word}」`).not.toContain(word)
-    }
-    // 中文「见」只作为跨文指针使用，正文一律不出现（本文内部也不靠「见某段」导航）。
-    expect(content).not.toContain('见')
+    expect(content).not.toMatch(CROSS_REF)
   })
 })
 
