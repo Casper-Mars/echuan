@@ -143,6 +143,15 @@ design_ref 指 `design/` 物料入库的仓库 commit：`design/screens/*.md`、
 - 实现侧同步（同 PR 的 web 改动）：`lib/labels.ts` 收敛为单一状态表（删「kind × status」二维表、`kindLabel`、写死 `KINDS`）；`api/types.ts` 的 `TaskKind` 放宽为 `string`，任务 DTO 声明 `kind_id` / `kind_label` / `material_kind`，新增 `Flow` 类型；`ui/KindBadge` 显示名改由调用方传 `kind_label`（缺省回退 name）；看板类型筛选与「新建任务」下拉改为读 `GET /v1/flow`（`value` = 环节 `name`，显示 = `label`）；`/v1/flow` 不可达时下拉禁用 + 提示「无法获取类型清单」，已有卡片照常显示（卡片显示名来自任务 DTO，不依赖该接口）。状态文案实测 4 环节 × 7 状态均为单一状态表（关键对照：方案 + ready = 待处理、开发 + in_review = 待审核）。
 - 随本次登记的已知状态：①`design/mock/` 不新增「新增环节 / 长 label」形态 —— mock 是默认流程（4 环节）的静态原型，新形态由运行时配置决定，出多套图没有对照价值；②长 label 的 8em 上限是为「卡片高度不跳动」实测取的值（看板 280 列宽下 12 字 label 单行省略、卡片高度与 2 字徽标一致），后续若设计要求更宽的徽标，需连同卡片元信息行一起重出 refs。
 
+### issue #249 执行节点列表新增元数据列（2026-12-03）
+
+- 契约增量 commit：本条记录所在 commit（消息 `docs(design): 执行节点列表新增元数据列，重出 workers 30 张 refs`）——`screens/workers.md` 的元数据列契约、`mock/{mock.js,styles.css}`、`mock/shots/workers/{mock.js,styles.css}`、`refs/workers__*__{default,stale,error}.png` 18 张都在该 commit 下可逐字节检出。上游需求卡 `t_echuan2_s2_uiux`（项目 echuan-2），issue #249。
+- 范围：`screens/workers.md`（新增「元数据列」8 小节 + 状态矩阵 / 交互 / 数据来源 / 不做 改写）、`mock/mock.js`（`WORKERS` 增 `meta`；新增 `metaCell` 与排序 / 截断常量；`workersPage` 六列 + `colgroup`）、`mock/styles.css`（`.table-wk` 六列百分比与顶端对齐、`.meta-*`、窄屏 `.cell-meta`）、`mock/shots/{board,inbox,products,projects,queue,task-detail,workers}/{mock.js,styles.css}`（8 份同源副本同步：`mock.js` md5 `7f6c3dc3c5f0c4c589803cc3f1622842`、`styles.css` md5 `69835c78a5459daa53d604ecb108c9f0`，`shots/attachment-preview/` 是独立变体、不动）。`tokens.json`、`components.md`、`flows.md` 零变动；`MANIFEST.sha256` 沿用「保留旧值，不重算」。
+- refs 口径：总量仍是 8 屏 × 状态 × 三视口 × 双主题 = **240 张**；本次**只重出 `workers` 的 30 张**（5 态 × 3 视口 × 双主题），其余 7 屏 210 张逐字节未动。30 张里 **18 张有变化**（`default` / `stale` / `error` × 3 视口 × 2 主题，都含表格行），**12 张与改前逐字节相同**（`empty` / `loading` × 3 视口 × 2 主题，无表格行）。
+- 截图可复现：唯一源是 `design/mock/shots/workers/`。本环境浏览器在独立容器里，跨容器 HTTP 取本容器的静态目录会被代理打成 `net::ERR_HTTP_RESPONSE_CODE_FAILURE`（实测），因此改由同一条 CDP 链路取图：把 `index.html` + `tokens.css` + `styles.css` + `mock.js` 内联成单文件 data URL，用 `Emulation.setDeviceMetricsOverride`（1440×900 / 1024×768 / 390×844，deviceScaleFactor 1，tablet / mobile 带 mobile 标志）+ `prefers-reduced-motion: reduce` + `Page.captureScreenshot{fromSurface:true}` 逐张取。同源判定：改动前用这条链路重出 `workers__desktop__dark__default.png`，与仓库既有文件**逐字节相同**（sha256 `196e18c3afd9512b108c925db92e59620cc68526cf95b999e7b7a5086240b7de`）；改动后连跑两遍 30 张，`diff -r` 无差异。
+- `design_ref`：既有 `032c2ca…` 仍是**物料入库 commit**；issue #249 的 dev 卡**取图按本条 commit 的 `workers` 30 张、取口径按 `screens/workers.md` 的元数据列契约**。
+- 随本次登记的已知状态：①**列表响应目前不返回 metadata**（只有 `GET /v1/workers?id=` 返回），本卡只定义「拿到 metadata 之后怎么显示」，列表怎么带出该字段属实施范围；②本列不给「查看全部」入口（本期不做节点详情，`+N` 是静态文本、不进 tab 序）；③不展示 `kinds`；④**error 态的渲染偏差**：refs 与 mock 是「错误条 + 保留上一次数据的表格」，而 `WorkersPage.tsx` 在 `error !== ''` 时用 `Alert` 整块替换表格（`useAutoRefresh` 明确「失败保留上一次的数据」）——按 refs 为准，实现侧偏差挂账，不在本卡修。
+
 ## 视觉方向（已定：B 暗色仪表盘）
 
 默认主题 = **暗色**（决策人 2026-11-19 选定「B 好看点」）。亮色同套保留为对照，切换成本一行 `data-theme`。

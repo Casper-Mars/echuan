@@ -58,11 +58,43 @@ const PROJECTS = [
   { id: 'echuan-3', name: '自动刷新与观测量', seq: 3, status: 'closed', updated: '11-19 11:44' },
 ]
 
+/* meta = 最近一次心跳上报的 metadata（GET /v1/workers?id= 的 metadata 字段）。
+   四行刻意覆盖四种取值：4 键 / 5 键 / 空对象（脏值退化为 {}，与无上报同款）/ 8 键（超过 6 行上限 → +2）。 */
 const WORKERS = [
-  { id: 'w_d6f2a1', state: 'busy', task: 't_01M7TKBXJ4KAMEWN07J6YQ18X4', beat: '3s 前', warn: false },
-  { id: 'w_a91c33', state: 'busy', task: 't_01M7TKBXJ4KAMEWN07J6YQ18X5', beat: '8s 前', warn: false },
-  { id: 'w_77b0e4', state: 'idle', task: '—', beat: '21s 前', warn: false },
-  { id: 'w_2fe8c0', state: 'busy', task: 't_01M7TKBXJ4KAMEWN07J6YQ18X6', beat: '4m 12s 前', warn: true },
+  {
+    id: 'w_d6f2a1',
+    state: 'busy',
+    task: 't_01M7TKBXJ4KAMEWN07J6YQ18X4',
+    beat: '3s 前',
+    warn: false,
+    meta: { host: 'build-01', os: 'linux 6.1', agent_version: '0.6.0', region: 'cn-hangzhou' },
+  },
+  {
+    id: 'w_a91c33',
+    state: 'busy',
+    task: 't_01M7TKBXJ4KAMEWN07J6YQ18X5',
+    beat: '8s 前',
+    warn: false,
+    meta: { host: 'build-02', os: 'darwin 14.5', agent_version: '0.6.0', model: 'qwen-max', cores: 8 },
+  },
+  { id: 'w_77b0e4', state: 'idle', task: '—', beat: '21s 前', warn: false, meta: {} },
+  {
+    id: 'w_2fe8c0',
+    state: 'busy',
+    task: 't_01M7TKBXJ4KAMEWN07J6YQ18X6',
+    beat: '4m 12s 前',
+    warn: true,
+    meta: {
+      host: 'race-box',
+      os: 'linux 6.1',
+      agent_version: '0.5.3',
+      region: 'cn-beijing',
+      zone: 'b',
+      gpu: true,
+      cores: 16,
+      pid: 9182,
+    },
+  },
 ]
 
 /* ---------------- atoms ---------------- */
@@ -75,6 +107,61 @@ const pill = (status) => {
 }
 
 const kindBadge = (kind) => `<span class="kind">${KIND[kind] || kind}</span>`
+
+/* ---------- metadata 单元格（design/screens/workers.md §元数据列） ----------
+ * 排序：host → os → agent_version 优先，其余按字典序（键小写比较，同键回落到原串）。
+ * 排布：每行一个「key: value」，整格最多 6 行；超过 6 个键时末行尾接「+N」（N = 未显示的键数）。
+ * 截断：键 ≤16 码点、值 ≤24 码点，超出保留前 N−1 个码点并以「…」结尾。
+ * 空值：无 metadata / {} / 非对象 / 键全为空 → 与「当前任务」同款的 mono「—」；空串键的条目直接丢弃。 */
+const META_PRIORITY = ['host', 'os', 'agent_version']
+const META_MAX_LINES = 6
+const META_KEY_MAX = 16
+const META_VALUE_MAX = 24
+
+const clipText = (text, max) => {
+  const chars = Array.from(text)
+  return chars.length <= max ? text : chars.slice(0, max - 1).join('') + '…'
+}
+
+const metaValueText = (value) => {
+  if (typeof value === 'string') return value.replace(/\s+/g, ' ').trim()
+  if (value === null) return 'null'
+  if (typeof value === 'number' || typeof value === 'boolean') return String(value)
+  return JSON.stringify(value)
+}
+
+const metaRank = (key) => {
+  const index = META_PRIORITY.indexOf(key.toLowerCase())
+  return index === -1 ? META_PRIORITY.length : index
+}
+
+const metaEntries = (meta) => {
+  if (!meta || typeof meta !== 'object' || Array.isArray(meta)) return []
+  return Object.keys(meta)
+    .filter((key) => key.trim() !== '')
+    .map((key) => ({ key, lower: key.toLowerCase() }))
+    .sort((a, b) => {
+      const byRank = metaRank(a.key) - metaRank(b.key)
+      if (byRank !== 0) return byRank
+      if (a.lower !== b.lower) return a.lower < b.lower ? -1 : 1
+      return a.key === b.key ? 0 : a.key < b.key ? -1 : 1
+    })
+    .map(({ key }) => [key, metaValueText(meta[key])])
+}
+
+const metaCell = (meta) => {
+  const entries = metaEntries(meta)
+  if (!entries.length) return '<span class="mono">—</span>'
+  const shown = entries.slice(0, META_MAX_LINES)
+  const rest = entries.length - shown.length
+  const lines = shown.map(([key, value], index) => {
+    const more = rest > 0 && index === shown.length - 1 ? `<span class="meta-more">+${rest}</span>` : ''
+    return `<span class="meta-line"><span class="meta-pair"><span class="meta-key">${esc(clipText(key, META_KEY_MAX))}</span><span class="meta-sep">: </span><span class="meta-val">${esc(
+      clipText(value, META_VALUE_MAX),
+    )}</span></span>${more}</span>`
+  })
+  return `<div class="meta-cell">${lines.join('')}</div>`
+}
 
 const taskCard = (t) => `
   <button class="task-card" type="button" data-status="${t.status}" ${t.focus ? 'data-focus="true"' : ''}>
@@ -413,6 +500,7 @@ function workersPage() {
         : '<span class="pill" data-tone="success"><i class="pill-dot"></i>空闲</span>'}</td>
       <td data-label="当前任务"><span class="mono">${w.task}</span></td>
       <td data-label="心跳">${warn ? `<span class="pill" data-tone="danger"><i class="pill-dot"></i>${w.beat}</span>` : w.beat}</td>
+      <td data-label="元数据" class="cell-meta">${metaCell(w.meta)}</td>
       <td data-label="操作"><button class="btn" type="button">查看任务</button></td>
     </tr>`
   }).join('')
@@ -425,8 +513,9 @@ function workersPage() {
     ${error ? banner('执行节点加载失败：连接超时（GET /v1/workers）') : ''}
     ${loading ? `<div class="card">${skeletonCards(3)}</div>`
       : empty ? emptyBlock('还没有执行节点', 'worker 上线并心跳后会出现在这里。检查 worker 进程与 relay 连接。', '查看部署说明')
-        : `<div class="card"><table class="table">
-            <thead><tr><th>节点</th><th>状态</th><th>当前任务</th><th>心跳</th><th>操作</th></tr></thead>
+        : `<div class="card"><table class="table table-wk">
+            <colgroup><col class="col-node" /><col class="col-state" /><col class="col-task" /><col class="col-beat" /><col class="col-meta" /><col class="col-ops" /></colgroup>
+            <thead><tr><th>节点</th><th>状态</th><th>当前任务</th><th>心跳</th><th>元数据</th><th>操作</th></tr></thead>
             <tbody>${rows}</tbody></table></div>`}
   </section>`
 }

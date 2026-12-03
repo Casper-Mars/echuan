@@ -588,6 +588,91 @@ h3 {
   background: var(--color-surface-overlay);
 }
 
+/* ---------- workers：六列布局（design/screens/workers.md §元数据列） ----------
+ * 列宽按表格宽度的百分比给（无裸 px），三视口同一套比例：节点 13 / 状态 8 / 当前任务 34 / 心跳 10 / 元数据 25 / 操作 10。
+ * table-layout: fixed 让元数据列拿到确定的槽位，极端文档也撑不开整张表；
+ * 行内顶端对齐：元数据多行时，各字段首行同一基线，扫读不跳。 */
+.table-wk {
+  table-layout: fixed;
+}
+
+.table-wk .col-node {
+  width: 12%;
+}
+
+.table-wk .col-state {
+  width: 8%;
+}
+
+.table-wk .col-task {
+  width: 33%;
+}
+
+.table-wk .col-beat {
+  width: 10%;
+}
+
+.table-wk .col-meta {
+  width: 25%;
+}
+
+.table-wk .col-ops {
+  width: 12%;
+}
+
+.table-wk td {
+  vertical-align: top;
+}
+
+/* 动作列只放一个按钮：不让「查看任务」在 8–12% 的窄槽里折行 */
+.table-wk .btn {
+  white-space: nowrap;
+}
+
+/* ---------- workers：元数据列（design/screens/workers.md §元数据列） ----------
+ * 一格内每行一个「key: value」，整格上限 6 行 + 末行「+N」；键 muted、值 primary，同一等宽字号。
+ * 列宽只设上限（20em），吃剩余空间的是「当前任务」列；行内 nowrap + ellipsis 兜底，
+ * 避免 8192 字节的极端文档把整张表撑开。 */
+.meta-cell {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
+.meta-line {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-2);
+  min-inline-size: 0;
+  white-space: nowrap;
+}
+
+.meta-pair {
+  display: inline-block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-inline-size: 0;
+  font-family: var(--font-mono);
+  font-size: var(--text-caption-size);
+  line-height: var(--text-caption-line-height);
+}
+
+.meta-key,
+.meta-sep {
+  color: var(--color-text-muted);
+}
+
+.meta-val {
+  color: var(--color-text-primary);
+}
+
+.meta-more {
+  flex: 0 0 auto;
+  color: var(--color-text-muted);
+  font-family: var(--font-mono);
+  font-size: var(--text-caption-size);
+}
+
 .row-title {
   font-weight: 500;
 }
@@ -1172,6 +1257,22 @@ h3 {
     color: var(--color-text-muted);
     font-size: var(--text-caption-size);
     min-width: 72px;
+  }
+
+  /* 元数据在窄屏独占一块：字段名单独一行，键值块在下一行占满卡片内容宽度（≈330），
+   * 不再被 72 的字段名列挤到只剩 ≈250；多键值仍是一行一个，不做并排。 */
+  .table td.cell-meta {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: var(--space-1);
+  }
+
+  .table td.cell-meta::before {
+    min-width: 0;
+  }
+
+  .cell-meta .meta-cell {
+    inline-size: 100%;
   }
 }
 
