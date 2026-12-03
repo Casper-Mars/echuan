@@ -10,8 +10,10 @@
  * 3. 某个 disposer 抛错不阻断其余；第二份注册失败时回滚第一份，且保留**原始注册错误**；
  * 4. 插件启动/卸载只用一个 `echuan.skill()` effect：日志两行「已注册技能」、两行「已注销技能」，
  *    两个技能名各出现一次；注册抛错时只 warn 不抛、不留半份注册（既有行为保留）；
- * 5. `pnpm build` 后 `lib/assets/` 下两份正文都在，且从编译产物加载的正文非空
- *    （未构建时该条跳过，而不是伪造通过）。
+ * 5. `pnpm build` 后 `lib/assets/` 下两份正文都在、与 `src/assets/` 逐字节一致，且从编译产物加载的
+ *    正文非空（未构建时该条跳过，而不是伪造通过）；
+ * 6. 描述的可发现性下限：三类场景词（动作 / 判断 / 触发）各有落点、首句是场景式开场且与旧技能
+ *    描述的首句结构不撞车、不以派单为前提、长度在限内。判据是词类与结构，不是某一句文案。
  *
  * 为什么值得长期回归：注册与注销是装包后的可见契约——少注册一份，模型侧就少一条路由；
  * 注销漏一份，HMR 重载 / profile 停用后注册表里会留下幽灵技能。两者都不会在别处报错。
@@ -27,6 +29,8 @@ import {
   ECHUAN_PROJECT_SETUP_SKILL_DESCRIPTION,
   ECHUAN_PROJECT_SETUP_SKILL_NAME,
   ECHUAN_PROJECT_SETUP_SKILL_WHEN_TO_USE,
+  ECHUAN_SKILL_DESCRIPTION,
+  ECHUAN_SKILL_NAME,
   ECHUAN_SKILL_NAMES,
   createEchuanProjectSetupSkillRegistration,
   createEchuanSkillRegistration,
@@ -40,6 +44,53 @@ const builtModule = path.join(kitRoot, 'lib/skill.js')
 const builtSetupAsset = path.join(kitRoot, 'lib/assets/echuan-project-setup.md')
 const builtTaskAsset = path.join(kitRoot, 'lib/assets/echuan-task-execution.md')
 
+/**
+ * 描述可发现性的三类场景词（判词类，不钉句子）。
+ *
+ * 卡片判据：模型在「用户直接丢来一件事、还没建项目也没铺卡」时也要能判断该不该加载。
+ * 每类给几个同义说法，改文案时换词不换类不会红；把某一类整体删掉（例如只留判断词）
+ * 对应用例必红——这正是本组用例存在的理由。
+ */
+const SCENE_WORDS = {
+  /** 动作类：真要平台上动手做的事。 */
+  action: ['建项目', '开项目', '立项', '铺卡', '铺任务', '建卡', '拆阶段'],
+  /** 判断类：动手前要回答的问题。 */
+  judge: ['要不要上平台', '该不该上平台', '从哪一段起', '哪几张卡'],
+  /** 触发类：「派单之前」那半个场景——用户直接给来的一件事。 */
+  trigger: ['用户直接', '一个 issue', '一句需求', '交给平台', '丢来一件事', '手上只有'],
+} as const
+
+/** 文本命中了哪些候选词（断言消息要能直接看出「差的是哪一类」）。 */
+function hits(text: string, words: readonly string[]): string[] {
+  return words.filter(word => text.includes(word))
+}
+
+/** 首句：取第一个句末标点之前的部分。 */
+function firstSentence(text: string): string {
+  const end = text.search(/[。！？]/)
+  return (end >= 0 ? text.slice(0, end) : text).trim()
+}
+
+/** 场景式开场：首句带场景主语或引导词（用户 / 有人 / 当 / 手上 …）。 */
+const SCENE_LEAD = /用户|有人|当|如果|若|遇到|面对|手上|手里|接到|丢来|抛来/
+
+/**
+ * 定义式开场：「短标签 + 全角冒号」，即旧技能描述「驿传（echuan）工作项协议：…」的形状。
+ *
+ * 只判形状不判内容：冒号前的标签不超过 24 个字符且不含顿号逗号分号，即算定义式。
+ */
+const LABEL_LEAD = /^[^，、；。！？：]{1,24}：/
+
+function isLabelLead(sentence: string): boolean {
+  return LABEL_LEAD.test(sentence)
+}
+
+/**
+ * 「以上游动作作为加载前提」的说法（禁的是前提，不是「派单」这个平台事实本身）。
+ *
+ * 覆盖的是「等到派单之后再说」这类措辞：把它写进描述，等于又回到「派单之前没人管」的老问题。
+ */
+const UPSTREAM_PRECONDITION = /收到派单|接到派单|拿到派单|等到派单|有了派单|派单之后|派单后/
 /** 固定顺序：旧技能在前、新技能在后（与探针清单、README 口径一致）。 */
 const EXPECTED_ORDER = ['echuan-task-execution', 'echuan-project-setup']
 
@@ -184,6 +235,50 @@ describe('第二份技能元信息', () => {
   })
 })
 
+describe('描述可发现性（三类场景词 / 首句结构 / 长度）', () => {
+  const description = ECHUAN_PROJECT_SETUP_SKILL_DESCRIPTION
+  const whenToUse = ECHUAN_PROJECT_SETUP_SKILL_WHEN_TO_USE
+
+  it('描述命中三类场景词：动作类 / 判断类 / 触发类各至少一个', () => {
+    for (const [kind, words] of Object.entries(SCENE_WORDS)) {
+      expect(hits(description, words), '描述缺「' + kind + '」类词面，候选词：' + words.join(' / '))
+        .not.toEqual([])
+    }
+  })
+
+  it('路由提示也给出触发场景（说清「什么时候」），不只是列一串判断问题', () => {
+    expect(hits(whenToUse, SCENE_WORDS.trigger), '路由提示缺触发类词面：' + SCENE_WORDS.trigger.join(' / '))
+      .not.toEqual([])
+  })
+
+  it('描述与路由提示都不以上游派单为前提，也不点名另一份技能', () => {
+    for (const [label, text] of [['描述', description], ['路由提示', whenToUse]] as const) {
+      expect(text, label + '把上游派单写成加载前提').not.toMatch(UPSTREAM_PRECONDITION)
+      expect(text, label + '点到了另一份技能名').not.toContain(ECHUAN_SKILL_NAME)
+    }
+  })
+
+  it('首句是场景式开场，与旧技能描述的首句结构不撞车', () => {
+    const oldFirst = firstSentence(ECHUAN_SKILL_DESCRIPTION)
+    const newFirst = firstSentence(description)
+
+    // ① 场景式开场：首句带场景主语 / 引导词，模型才可能在「还没建项目」时想到这份技能。
+    expect(SCENE_LEAD.test(newFirst), '首句没有场景主语：「' + newFirst + '」').toBe(true)
+    // ② 不是定义式开场：品牌名 + 短标签 + 冒号 那种形状留给旧描述，别撞车。
+    expect(isLabelLead(newFirst), '首句是定义式开场，与旧描述同构：「' + newFirst + '」').toBe(false)
+    // ③ 结构必须与旧描述不同：两边都用（或都不用）定义式即视为撞车。
+    expect(isLabelLead(newFirst), '新旧两份描述的首句结构撞车').not.toBe(isLabelLead(oldFirst))
+  })
+
+  it('描述与路由提示各自 ≤500 字符，正文长度落在 1500–12000 字符', () => {
+    expect(description.length, '描述 ' + description.length + ' 字符').toBeLessThanOrEqual(500)
+    expect(whenToUse.length, '路由提示 ' + whenToUse.length + ' 字符').toBeLessThanOrEqual(500)
+    const content = loadEchuanProjectSetupGuide()
+    expect(content.length, '正文 ' + content.length + ' 字符').toBeGreaterThanOrEqual(1500)
+    expect(content.length, '正文 ' + content.length + ' 字符').toBeLessThanOrEqual(12000)
+  })
+})
+
 describe('聚合注册 / 注销生命周期', () => {
   it('按固定顺序注册两份，只返回一个注销器；注销后清单为空', async () => {
     const { ctx, names } = createSkillContext()
@@ -316,6 +411,14 @@ describe('随构建产物发布', () => {
       expect(built.loadEchuanSkillGuide().length).toBeGreaterThan(0)
       expect(built.createEchuanProjectSetupSkillRegistration().content)
         .toBe(readFileSync(builtSetupAsset, 'utf8'))
+      // 构建产物与源码逐字节一致：搬 .md 那一步漏一份、或改了源码没重建，这里就红。
+      for (const [srcRel, builtAsset] of [
+        ['src/assets/echuan-task-execution.md', builtTaskAsset],
+        ['src/assets/echuan-project-setup.md', builtSetupAsset],
+      ] as const) {
+        expect(readFileSync(builtAsset, 'utf8'), '构建产物与源码不一致：' + srcRel)
+          .toBe(readFileSync(path.join(kitRoot, srcRel), 'utf8'))
+      }
     },
   )
 })
