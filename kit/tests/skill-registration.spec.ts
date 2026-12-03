@@ -4,9 +4,10 @@
  * 覆盖验收项：
  * 1. 第二份技能 `echuan-project-setup` 的元信息与注册对象与旧那份同形
  *    （`source: 'runtime'`、模型侧与用户侧都开放调用、正文非空）；
- * 2. 聚合注册函数按固定顺序（旧技能在前、新技能在后）注册两份、只返回一个注销器，
- *    注销后注册表清空，重复注销无副作用；
- * 3. 第二份注册失败时回滚第一份，不留残影；
+ * 2. 聚合注册函数按固定顺序（旧技能在前、新技能在后）注册两份、只返回一个注销器；
+ *    注销**逆序**执行、每份恰好一次、第二次调用不再调 disposer 也不抛错（幂等靠 disposer
+ *    调用序列观测，不看注册表——假 ctx 的 dispose 自己就幂等，观测不出来）；
+ * 3. 某个 disposer 抛错不阻断其余；第二份注册失败时回滚第一份，且保留**原始注册错误**；
  * 4. 插件启动/卸载只用一个 `echuan.skill()` effect：日志两行「已注册技能」、两行「已注销技能」，
  *    两个技能名各出现一次；注册抛错时只 warn 不抛、不留半份注册（既有行为保留）；
  * 5. `pnpm build` 后 `lib/assets/` 下两份正文都在，且从编译产物加载的正文非空
@@ -45,17 +46,28 @@ const EXPECTED_ORDER = ['echuan-task-execution', 'echuan-project-setup']
 /**
  * 构造只提供 `skills` 的假上下文；`register` 语义与真实注册表一致（返回注销器）。
  *
- * @param failOn 第几次 `register` 调用抛错（用于验证回滚），缺省不抛。
+ * `disposed` 记录**每次 disposer 被真正调用**的技能名与顺序：注销顺序、注销次数与幂等性
+ * 都靠它观测。只看 `names`（注册表内容）是观测不到幂等的——假 ctx 自己的 dispose 恰好
+ * 也幂等，实现里删掉重入守卫会照样绿。
+ *
+ * @param options.failOn 第几次 `register` 调用抛错（验证回滚），缺省不抛。
+ * @param options.throwOnDisposeOf 指定技能的 disposer 抛错（验证逐个 try 不互相阻断）。
  */
-function createSkillContext(failOn?: number): { ctx: Context; names: string[] } {
+function createSkillContext(options: {
+  failOn?: number
+  throwOnDisposeOf?: string
+} = {}): { ctx: Context; names: string[]; disposed: string[] } {
   const names: string[] = []
+  const disposed: string[] = []
   let calls = 0
   const skills = {
     register(skill: SkillRegistration): () => void {
       calls += 1
-      if (failOn !== undefined && calls === failOn) throw new Error('register 拒绝')
+      if (options.failOn !== undefined && calls === options.failOn) throw new Error('register 拒绝')
       names.push(skill.name)
       return () => {
+        disposed.push(skill.name)
+        if (options.throwOnDisposeOf === skill.name) throw new Error('dispose 拒绝')
         const index = names.indexOf(skill.name)
         if (index >= 0) names.splice(index, 1)
       }
@@ -70,7 +82,7 @@ function createSkillContext(failOn?: number): { ctx: Context; names: string[] } 
       }))
     },
   }
-  return { ctx: { skills } as unknown as Context, names }
+  return { ctx: { skills } as unknown as Context, names, disposed }
 }
 
 /**
@@ -144,16 +156,17 @@ describe('第二份技能元信息', () => {
     expect([...ECHUAN_SKILL_NAMES]).toEqual(EXPECTED_ORDER)
   })
 
-  it('description / whenToUse 非空，description ≤500 字符且不以「收到派单」为前提', () => {
+  it('description / whenToUse 非空，description ≤500 字符且含加载动作词', () => {
     const reg = createEchuanProjectSetupSkillRegistration()
     expect(reg.description.trim().length).toBeGreaterThan(0)
     expect(reg.whenToUse?.trim().length ?? 0).toBeGreaterThan(0)
     expect(reg.description.length).toBeLessThanOrEqual(500)
     expect(ECHUAN_PROJECT_SETUP_SKILL_DESCRIPTION.length).toBeLessThanOrEqual(500)
     expect(ECHUAN_PROJECT_SETUP_SKILL_WHEN_TO_USE.trim().length).toBeGreaterThan(0)
-    // 描述写「何时加载」，不依赖上游派单动作（措辞精修属后续卡，这里只钉这条前提）。
-    expect(reg.description).not.toContain('收到派单')
     expect(reg.description).toContain('echuan')
+    // 描述要给出「何时加载」这个动作，而不是只报技能名。具体措辞（含措辞判据）归 dev-4，
+    // 本卡只断动作词存在，避免把后续卡的文案自由度提前钉死在这里。
+    expect(reg.description).toContain('加载')
   })
 
   it('注册对象与旧那份同形：runtime 来源、模型与用户均可调用、正文非空', () => {
@@ -166,6 +179,7 @@ describe('第二份技能元信息', () => {
     expect(reg.content.length).toBeGreaterThan(0)
     expect(loadEchuanProjectSetupGuide().length).toBeGreaterThan(0)
     expect(reg.content).toBe(loadEchuanProjectSetupGuide())
+    // 12000 不是自造阈值：出处是方案 §4.2 的正文长度区间 1500–12000（与旧技能同口径）。
     expect(reg.content.length).toBeLessThanOrEqual(12000)
   })
 })
@@ -188,20 +202,50 @@ describe('聚合注册 / 注销生命周期', () => {
     expect(await ctx.skills.list()).toEqual([])
   })
 
-  it('注销器重复调用无副作用', () => {
-    const { ctx, names } = createSkillContext()
+  it('注销逆序、每份只调一次；第二次调用不再调 disposer，也不抛错', () => {
+    const { ctx, names, disposed } = createSkillContext()
     const dispose = registerEchuanSkills(ctx)
 
+    expect(disposed).toEqual([])
+
     dispose()
-    expect(() => dispose()).not.toThrow()
+    // ① 逆序：新技能先注销、旧技能后注销（与注册顺序相反）。
+    expect(disposed).toEqual([...EXPECTED_ORDER].reverse())
+    // ② 一轮注销后 disposer 调用次数 == 技能数（每份恰好一次）。
+    expect(disposed).toHaveLength(EXPECTED_ORDER.length)
     expect(names).toEqual([])
+
+    // ③ 幂等：第二次调用不增加任何 disposer 调用，也不抛错。
+    expect(() => dispose()).not.toThrow()
+    expect(disposed).toHaveLength(EXPECTED_ORDER.length)
+  })
+
+  it('某个 disposer 抛错不阻断其余 disposer，注销错误仍可见', () => {
+    const { ctx, disposed } = createSkillContext({ throwOnDisposeOf: 'echuan-task-execution' })
+    const dispose = registerEchuanSkills(ctx)
+
+    // 旧技能的 disposer 抛错，新技能的仍被调用到（逐个 try，不互相阻断）。
+    expect(() => dispose()).toThrow('dispose 拒绝')
+    expect(disposed).toEqual([...EXPECTED_ORDER].reverse())
   })
 
   it('第二份注册失败时回滚第一份，不留残影', () => {
-    const { ctx, names } = createSkillContext(2)
+    const { ctx, names, disposed } = createSkillContext({ failOn: 2 })
 
     expect(() => registerEchuanSkills(ctx)).toThrow('register 拒绝')
     expect(names).toEqual([])
+    expect(disposed).toEqual(['echuan-task-execution'])
+  })
+
+  it('回滚时某个 disposer 抛错，不覆盖原始注册错误', () => {
+    const { ctx, disposed } = createSkillContext({
+      failOn: 2,
+      throwOnDisposeOf: 'echuan-task-execution',
+    })
+
+    // 抛出来的必须是原始注册错误，而不是回滚阶段 disposer 的错误。
+    expect(() => registerEchuanSkills(ctx)).toThrow('register 拒绝')
+    expect(disposed).toEqual(['echuan-task-execution'])
   })
 })
 

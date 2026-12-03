@@ -149,32 +149,83 @@ export function createEchuanProjectSetupSkillRegistration(): SkillRegistration {
   }
 }
 
+/** 一份技能的「名字 → 注册工厂」登记项。 */
+interface EchuanSkillEntry {
+  readonly name: string
+  readonly create: () => SkillRegistration
+}
+
 /**
- * 两份技能的注册顺序（旧技能在前、新技能在后）。
+ * 每份技能「名字 → 注册工厂」的唯一登记处（旧技能在前、新技能在后）。
  *
- * 顺序在这一处定死：聚合注册、插件启动日志、后续探针清单与 README 口径都以它为准。
+ * 顺序与工厂只在这一个数组里出现：聚合注册遍历它，{@link ECHUAN_SKILL_NAMES} 由它派生，
+ * 插件启动 / 卸载日志打印的也是派生出来的名单。加第三份技能时只加一行，
+ * 不会出现「日志先报喜、实际没注册」。
  */
-export const ECHUAN_SKILL_NAMES: readonly string[] = [
-  ECHUAN_SKILL_NAME,
-  ECHUAN_PROJECT_SETUP_SKILL_NAME,
+const ECHUAN_SKILL_ENTRIES: readonly EchuanSkillEntry[] = [
+  { name: ECHUAN_SKILL_NAME, create: createEchuanSkillRegistration },
+  { name: ECHUAN_PROJECT_SETUP_SKILL_NAME, create: createEchuanProjectSetupSkillRegistration },
 ]
 
 /**
- * 把两份技能按 {@link ECHUAN_SKILL_NAMES} 的顺序一起注册到当前上下文。
+ * 所有技能的注册顺序（旧技能在前、新技能在后）。
  *
- * 任一步失败会把已注册的那几份回滚后再抛出，避免「第二份报错、第一份留在注册表里」
- * 的泄漏；调用方（`index.ts`）沿用既有行为：捕获后只 warn，不抛出。
+ * 由 {@link ECHUAN_SKILL_ENTRIES} **派生**，不另写一份名单：聚合注册、插件启动/卸载日志、
+ * 后续探针清单与 README 口径都以它为准——顺序与工厂同源，改登记处一处即全局一致。
+ */
+export const ECHUAN_SKILL_NAMES: readonly string[] = ECHUAN_SKILL_ENTRIES.map(entry => entry.name)
+
+/**
+ * 逆序逐个注销；单个 disposer 抛错**不阻断**其余 disposer，全部跑完后再抛第一个错误
+ * （保持「注销错误可见」的旧行为，同时避免半注销残留）。
+ */
+function disposeEach(disposers: readonly (() => void)[]): void {
+  let firstError: unknown
+  let failed = false
+  for (const dispose of [...disposers].reverse()) {
+    try {
+      dispose()
+    } catch (err) {
+      if (!failed) {
+        failed = true
+        firstError = err
+      }
+    }
+  }
+  if (failed) throw firstError
+}
+
+/**
+ * 回滚专用：逆序逐个注销且**吞掉**注销错误，保证抛给调用方的仍是原始注册错误。
+ */
+function disposeEachQuietly(disposers: readonly (() => void)[]): void {
+  for (const dispose of [...disposers].reverse()) {
+    try {
+      dispose()
+    } catch {
+      // 回滚阶段不让注销错误盖住原始注册错误。
+    }
+  }
+}
+
+/**
+ * 把所有登记在 {@link ECHUAN_SKILL_ENTRIES} 里的技能按顺序一起注册到当前上下文。
+ *
+ * 任一步失败会把已注册的那几份回滚后再抛出（保留**原始注册错误**），避免
+ * 「第二份报错、第一份留在注册表里」的泄漏；调用方（`index.ts`）沿用既有行为：
+ * 捕获后只 warn，不抛出。
  *
  * @param ctx 插件上下文（需 `inject` 含 `'skills'`，`ctx.skills` 就绪）。
- * @returns 注销器（幂等）：一次调用注销两份，由调用方绑定到同一个 `ctx.effect`。
+ * @returns 注销器（幂等）：一次调用按逆序注销每一份，由调用方绑定到同一个 `ctx.effect`。
  */
 export function registerEchuanSkills(ctx: Context): () => void {
   const disposers: Array<() => void> = []
   try {
-    disposers.push(ctx.skills.register(createEchuanSkillRegistration()))
-    disposers.push(ctx.skills.register(createEchuanProjectSetupSkillRegistration()))
+    for (const entry of ECHUAN_SKILL_ENTRIES) {
+      disposers.push(ctx.skills.register(entry.create()))
+    }
   } catch (err) {
-    for (const dispose of [...disposers].reverse()) dispose()
+    disposeEachQuietly(disposers)
     throw err
   }
 
@@ -182,6 +233,6 @@ export function registerEchuanSkills(ctx: Context): () => void {
   return () => {
     if (disposed) return
     disposed = true
-    for (const dispose of [...disposers].reverse()) dispose()
+    disposeEach(disposers)
   }
 }

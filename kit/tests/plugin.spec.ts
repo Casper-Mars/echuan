@@ -188,7 +188,7 @@ describe('apply：host 加载与生命周期', () => {
     expect(lines.some(line => line.includes('host 服务就绪'))).toBe(true)
   })
 
-  it('同步注册技能 echuan-task-execution，dispose 后注销', async () => {
+  it('同步并列注册两份技能，dispose 后两份一起注销', async () => {
     const spy = vi.spyOn(console, 'log').mockImplementation(() => {})
     const fake = createFakeContext()
     apply(fake.ctx, undefined)
