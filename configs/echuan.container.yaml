@@ -43,6 +43,14 @@ worker_retention: "1h"
 # 日志级别：debug / info / warn / error
 log_level: "info"
 
+# ---------- 阶段结算（issue #250） ----------
+# 自动派结算 + 结算通知的总开关；顶层键（默认 true = 开）。关掉它是回退动作。
+stage_auto_settle: true
+
+# 通知里项目页链接的基地址（默认空 = 未配置）。非空须以 http:// 或 https:// 开头，
+# 保存前去掉尾斜杠；非法值启动即失败。
+web_base_url: ""
+
 # ---------- 飞书机器人（可选，默认关闭） ----------
 im:
   enabled: false

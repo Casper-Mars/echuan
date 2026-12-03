@@ -57,6 +57,7 @@ func run() error {
 	logger := platform.NewLogger(cfg.LogLevel, os.Stdout)
 	banner := platform.NewBannerLogger(os.Stdout)
 	logFlow(banner, cfg.Flow)
+	logSettleSwitch(banner, cfg)
 
 	if err := os.MkdirAll(cfg.DataDir, 0o755); err != nil {
 		return fmt.Errorf("create directory %s: %w", cfg.DataDir, err)
@@ -383,6 +384,22 @@ func logFlow(banner *slog.Logger, flow platform.FlowConfig) {
 			"detail", "stages and task kinds are separate namespaces; startup continues (R16)",
 		)
 	}
+}
+
+// logSettleSwitch records the automatic settlement switch at startup (§10 of the
+// issue #250 plan): one info line naming stage_auto_settle and whether
+// web_base_url is configured.
+//
+// The base address itself is never printed. The switch line only has to tell an
+// operator whether the notification link is available or whether the documented
+// degradation (a text hint instead of a link) is in effect, and a deployment
+// address in the log is noise that outlives its purpose. Both keys are top-level
+// configuration, so a missing line means the binary is older than the switch.
+func logSettleSwitch(banner *slog.Logger, cfg platform.Config) {
+	banner.Info("settlement switch loaded",
+		"stage_auto_settle", cfg.StageAutoSettle,
+		"web_base_url_configured", cfg.WebBaseURL != "",
+	)
 }
 
 // logStartup writes the startup banner. It must be called with the banner
