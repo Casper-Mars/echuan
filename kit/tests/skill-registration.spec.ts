@@ -12,8 +12,10 @@
  *    两个技能名各出现一次；注册抛错时只 warn 不抛、不留半份注册（既有行为保留）；
  * 5. `pnpm build` 后 `lib/assets/` 下两份正文都在、与 `src/assets/` 逐字节一致，且从编译产物加载的
  *    正文非空（未构建时该条跳过，而不是伪造通过）；
- * 6. 描述的可发现性下限：三类场景词（动作 / 判断 / 触发）各有落点、首句是场景式开场且与旧技能
- *    描述的首句结构不撞车、不以派单为前提、长度在限内。判据是词类与结构，不是某一句文案。
+ * 6. 描述的可发现性下限：三类场景词（动作 / 判断 / 触发）各有落点（动作类须在**肯定语境**里，
+ *    否定小句「还没建项目」不算）、首句是场景式开场且与旧技能描述的首句结构不撞车（定义式
+ *    只认「品牌名 + 短标签 + 冒号」，冒号前含场景主语的整句场景不算定义式）、不以派单为前提、
+ *    长度在限内。判据是词类与结构，不是某一句文案。
  *
  * 为什么值得长期回归：注册与注销是装包后的可见契约——少注册一份，模型侧就少一条路由；
  * 注销漏一份，HMR 重载 / profile 停用后注册表里会留下幽灵技能。两者都不会在别处报错。
@@ -44,6 +46,19 @@ const builtModule = path.join(kitRoot, 'lib/skill.js')
 const builtSetupAsset = path.join(kitRoot, 'lib/assets/echuan-project-setup.md')
 const builtTaskAsset = path.join(kitRoot, 'lib/assets/echuan-task-execution.md')
 
+/** 一类场景词：候选词 + 该类是否要求「肯定语境」。 */
+interface SceneWordClass {
+  /** 候选词：同类里换同义词不影响判据。 */
+  readonly words: readonly string[]
+  /**
+   * 要求命中出现在**肯定语境**：否定小句里的词不算落点。
+   *
+   * 动作类必须开这一项——「还没建项目也没铺卡」只说明这件事还没发生，不能顶替
+   * 「把一件事立项 / 铺卡」这类肯定动作；否则删掉给出动作的整句，用例仍会绿。
+   */
+  readonly requireAffirmative?: boolean
+}
+
 /**
  * 描述可发现性的三类场景词（判词类，不钉句子）。
  *
@@ -51,18 +66,43 @@ const builtTaskAsset = path.join(kitRoot, 'lib/assets/echuan-task-execution.md')
  * 每类给几个同义说法，改文案时换词不换类不会红；把某一类整体删掉（例如只留判断词）
  * 对应用例必红——这正是本组用例存在的理由。
  */
-const SCENE_WORDS = {
-  /** 动作类：真要平台上动手做的事。 */
-  action: ['建项目', '开项目', '立项', '铺卡', '铺任务', '建卡', '拆阶段'],
+const SCENE_WORDS: Readonly<Record<'action' | 'judge' | 'trigger', SceneWordClass>> = {
+  /** 动作类：真要平台上动手做的事（要求肯定语境）。 */
+  action: {
+    words: ['建项目', '开项目', '立项', '铺卡', '铺任务', '建卡', '拆阶段'],
+    requireAffirmative: true,
+  },
   /** 判断类：动手前要回答的问题。 */
-  judge: ['要不要上平台', '该不该上平台', '从哪一段起', '哪几张卡'],
+  judge: { words: ['要不要上平台', '该不该上平台', '从哪一段起', '哪几张卡'] },
   /** 触发类：「派单之前」那半个场景——用户直接给来的一件事。 */
-  trigger: ['用户直接', '一个 issue', '一句需求', '交给平台', '丢来一件事', '手上只有'],
-} as const
+  trigger: { words: ['用户直接', '一个 issue', '一句需求', '交给平台', '丢来一件事', '手上只有'] },
+}
 
 /** 文本命中了哪些候选词（断言消息要能直接看出「差的是哪一类」）。 */
 function hits(text: string, words: readonly string[]): string[] {
   return words.filter(word => text.includes(word))
+}
+
+/** 分句切分：判断否定只看词所在的那一小句（括号、顿号、破折号都算分句边界）。 */
+const CLAUSE_SPLIT = /[，。；！？：:、（）()—–\-\s]/
+
+/** 否定词：出现在候选词之前，就把这一句的命中判成否定语境。 */
+const NEGATION_BEFORE = /还没|没有|不必|不用|不是|不能|不|没|未|别/
+
+/**
+ * 只算**肯定语境**的命中：词前没有否定词的分句才计一次。
+ *
+ * 「还没建项目也没铺卡」里的「建项目」不算落点——它说的是没做。删掉给出肯定动作的
+ * 那句话之后，动作类就应当没有命中（这是上一轮被评审复现的假绿）。
+ */
+function affirmativeHits(text: string, words: readonly string[]): string[] {
+  const clauses = text.split(CLAUSE_SPLIT).filter(clause => clause.length > 0)
+  return words.filter(word =>
+    clauses.some(clause => {
+      const at = clause.indexOf(word)
+      return at >= 0 && !NEGATION_BEFORE.test(clause.slice(0, at))
+    }),
+  )
 }
 
 /** 首句：取第一个句末标点之前的部分。 */
@@ -75,14 +115,22 @@ function firstSentence(text: string): string {
 const SCENE_LEAD = /用户|有人|当|如果|若|遇到|面对|手上|手里|接到|丢来|抛来/
 
 /**
- * 定义式开场：「短标签 + 全角冒号」，即旧技能描述「驿传（echuan）工作项协议：…」的形状。
+ * 定义式开场：「品牌名 + 短标签 + 全角冒号」，即旧技能描述「驿传（echuan）工作项协议：…」的形状。
  *
- * 只判形状不判内容：冒号前的标签不超过 24 个字符且不含顿号逗号分号，即算定义式。
+ * 两条同时满足才算定义式：
+ *   ① 首句冒号前的部分 ≤24 个字符、且不含顿号逗号分号——即一个「短标签」；
+ *   ② 这个标签里没有场景主语 / 引导词（用户 / 有人 / 当 / 遇到 …）。
+ *
+ * ② 是必需的：`用户直接丢来一件事：先判断要不要上平台…` 冒号前是一个**完整场景**，不是
+ * 名词标签，只按长度判会把它误判成定义式（上一轮评审复现的假红）。反过来，旧描述与
+ * 「驿传（echuan）项目立项判断：…」冒号前都是纯标签，两条都满足，仍判定义式。
  */
-const LABEL_LEAD = /^[^，、；。！？：]{1,24}：/
+const LABEL_LEAD = /^([^，、；。！？：]{1,24})：/
 
 function isLabelLead(sentence: string): boolean {
-  return LABEL_LEAD.test(sentence)
+  const tag = LABEL_LEAD.exec(sentence)?.[1]
+  if (!tag) return false
+  return !SCENE_LEAD.test(tag)
 }
 
 /**
@@ -239,15 +287,19 @@ describe('描述可发现性（三类场景词 / 首句结构 / 长度）', () =
   const description = ECHUAN_PROJECT_SETUP_SKILL_DESCRIPTION
   const whenToUse = ECHUAN_PROJECT_SETUP_SKILL_WHEN_TO_USE
 
-  it('描述命中三类场景词：动作类 / 判断类 / 触发类各至少一个', () => {
-    for (const [kind, words] of Object.entries(SCENE_WORDS)) {
-      expect(hits(description, words), '描述缺「' + kind + '」类词面，候选词：' + words.join(' / '))
+  it('描述命中三类场景词：动作类 / 判断类 / 触发类各至少一个（动作类要肯定语境）', () => {
+    for (const [kind, spec] of Object.entries(SCENE_WORDS)) {
+      const matched = spec.requireAffirmative
+        ? affirmativeHits(description, spec.words)
+        : hits(description, spec.words)
+      expect(matched, '描述缺「' + kind + '」类词面，候选词：' + spec.words.join(' / '))
         .not.toEqual([])
     }
   })
 
   it('路由提示也给出触发场景（说清「什么时候」），不只是列一串判断问题', () => {
-    expect(hits(whenToUse, SCENE_WORDS.trigger), '路由提示缺触发类词面：' + SCENE_WORDS.trigger.join(' / '))
+    const triggerWords = SCENE_WORDS.trigger.words
+    expect(hits(whenToUse, triggerWords), '路由提示缺触发类词面：' + triggerWords.join(' / '))
       .not.toEqual([])
   })
 
