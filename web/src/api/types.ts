@@ -212,6 +212,15 @@ export interface Worker {
    * 而不是把缺字段误判成过期。
    */
   presence?: string
+  /**
+   * 最近一次心跳上报的 metadata 原文（列表与详情同源，见 `design/screens/workers.md` §8）。
+   *
+   * 服务端整体替换存的是原始 JSON、按原样透传：可能是对象，也可能是合法但非对象的 JSON
+   * （数组 / 字符串 / 数字）或 null；心跳没报过、以及脏行都退化为 `{}`。所以这里只能标
+   * `unknown`——「有没有可读的键值」由显示层判定（`features/workers/metadata.ts`），
+   * 类型层不假装它一定是对象。缺字段也不崩：按「没有元数据」处理。
+   */
+  metadata?: unknown
 }
 
 export interface ListResponse<T> {
