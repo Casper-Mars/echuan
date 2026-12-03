@@ -61,9 +61,21 @@ const harnessFlowYAML = `flow:
 // they inherit the harness stages instead of the narrow built-in whitelists.
 func harnessConfig(t *testing.T) platform.Config {
 	t.Helper()
+	cfg, _ := flowConfig(t, harnessFlowYAML)
+	return cfg
+}
+
+// flowConfig writes one flow body to a temporary file, loads it through the real
+// startup path and returns the configuration plus the path it came from. It is the
+// one place the suite repeats that recipe: a test that needs the flow of its own
+// file — and possibly a configuration value the defaults do not have, such as
+// issue #250's stage_auto_settle — starts here, and so does the router builder in
+// v3_flow_test.go, which returns the path to compare GET /v1/flow's source with.
+func flowConfig(t *testing.T, body string) (platform.Config, string) {
+	t.Helper()
 	cfg := platform.DefaultConfig()
 	path := filepath.Join(t.TempDir(), "echuan.yaml")
-	if err := os.WriteFile(path, []byte(harnessFlowYAML), 0o600); err != nil {
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
 		t.Fatalf("write harness config: %v", err)
 	}
 	loaded, err := platform.Load(path)
@@ -71,7 +83,7 @@ func harnessConfig(t *testing.T) platform.Config {
 		t.Fatalf("platform.Load: %v", err)
 	}
 	cfg.Flow = loaded.Flow
-	return cfg
+	return cfg, path
 }
 
 func newAPIServer(t *testing.T) *apiServer {
@@ -101,6 +113,14 @@ func newAPIServerWithConfig(t *testing.T, cfg platform.Config) *apiServer {
 	}
 	t.Cleanup(func() { _ = st.Close() })
 
+	return newAPIServerOnStore(t, st, cfg)
+}
+
+// newAPIServerOnStore builds one router over an existing store. It is how a test
+// replays a process restart (issue #250 AC8 / AC9): the service is rebuilt from a
+// configuration while the database stays exactly what it was.
+func newAPIServerOnStore(t *testing.T, st *storedb.Store, cfg platform.Config) *apiServer {
+	t.Helper()
 	projects := appv3.NewProjectService(st).WithFlow(cfg.Flow).WithMaxAttempts(cfg.MaxAttempts)
 	writer, err := material.NewWriter(t.TempDir(), 1<<20)
 	if err != nil {
@@ -115,6 +135,7 @@ func newAPIServerWithConfig(t *testing.T, cfg platform.Config) *apiServer {
 		WithFlow(cfg.Flow).
 		WithMaxAttempts(cfg.MaxAttempts).
 		WithLeaseTTL(cfg.LeaseTTL).
+		WithStageAutoSettle(cfg.StageAutoSettle).
 		WithMaterialBody(MaterialBodyReader(materials))
 	workers := appv3.NewWorkerService(st).
 		WithRhythm(cfg.WorkerTTL, cfg.HeartbeatInterval, cfg.LeaseTTL)

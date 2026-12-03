@@ -133,6 +133,13 @@ type ReportInput struct {
 	LeaseID    string
 	MaterialID int64
 	Now        string
+	// AfterDone runs inside the transaction of a delivery that closes the card
+	// without a review (ReportTaskWithoutReview), after the card is done. The
+	// automatic settlement dispatch of issue #250 §3.1 is its one user: the card
+	// reaching a terminal state and the settlement of its stage are one fact.
+	// The two reviewed reports ignore it — their card is not finished when they
+	// return, so there is no terminal state to react to.
+	AfterDone func(context.Context, *sql.Tx, Task) error
 }
 
 // ReportTaskWithOutput writes the output attachment and moves the task to
@@ -234,8 +241,18 @@ func ReportTaskWithoutReview(ctx context.Context, s *storedb.Store, in ReportInp
 				return fmt.Errorf("v3: release worker %s: %w", *workerID, err)
 			}
 		}
-		return appendEvent(ctx, tx, pk, enum.EventReported, "",
-			fmt.Sprintf(`{"material_id":%d,"skip_review":true}`, in.MaterialID), in.Now)
+		if err := appendEvent(ctx, tx, pk, enum.EventReported, "",
+			fmt.Sprintf(`{"material_id":%d,"skip_review":true}`, in.MaterialID), in.Now); err != nil {
+			return err
+		}
+		if in.AfterDone == nil {
+			return nil
+		}
+		task, err := loadTaskTx(ctx, tx, pk)
+		if err != nil {
+			return err
+		}
+		return in.AfterDone(ctx, tx, task)
 	})
 }
 
