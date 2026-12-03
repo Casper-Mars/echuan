@@ -8,7 +8,9 @@
  *   `tools/leader`（21 个：11 写 + 10 读）、`tools/requester`（17 个）与
  *   `tools/readonly`（10 个只读）按名单注册，`exclude` 仍可裁剪；
  *   工具只调平台契约、不提供审批/驳回/取消动作；
- * - 静态注册 1 个技能 `echuan-task-execution`（派单开工 / 读上下文 / 汇报 / 续租 / 门禁禁区），
+ * - 静态并列注册 2 个技能——`echuan-task-execution`（派单开工 / 读上下文 / 汇报 / 续租 /
+ *   门禁禁区）与 `echuan-project-setup`（项目立项判断：要不要上平台 / 建在哪儿 / 建哪几张卡 /
+ *   哪一步由人拍板），固定旧技能在前、新技能在后，注册与注销都挤在同一个 effect 内，
  *   随插件 fiber 一并注销；
  * - `worker.poll.enable=false`（默认）时**零请求、零定时器**，心跳循环完全不创建；
  * - `worker.kinds` 为空时（平台心跳要求非空）只 warn 一条并**不启动心跳循环**；
@@ -42,7 +44,7 @@ import type { PullWorkerLoop } from './pull-worker.js'
 import type { Logger } from './runtime.js'
 import { validateExclude } from './tool-names.js'
 import { ECHUAN_SERVICE, type EchuanService } from './service.js'
-import { ECHUAN_SKILL_NAME, registerEchuanSkill } from './skill.js'
+import { ECHUAN_SKILL_NAMES, registerEchuanSkills } from './skill.js'
 import type { WorkerInfoDeps } from './tools/worker-info.js'
 
 export {
@@ -62,12 +64,19 @@ export type { EchuanRuntime, EchuanRuntimeOptions, Logger, TimerApi } from './ru
 export { DEFAULT_PRESET_BY_KIND } from './config.js'
 export type { PresetByKind } from './config.js'
 export {
+  ECHUAN_PROJECT_SETUP_SKILL_DESCRIPTION,
+  ECHUAN_PROJECT_SETUP_SKILL_NAME,
+  ECHUAN_PROJECT_SETUP_SKILL_WHEN_TO_USE,
   ECHUAN_SKILL_DESCRIPTION,
   ECHUAN_SKILL_NAME,
+  ECHUAN_SKILL_NAMES,
   ECHUAN_SKILL_WHEN_TO_USE,
+  createEchuanProjectSetupSkillRegistration,
   createEchuanSkillRegistration,
+  loadEchuanProjectSetupGuide,
   loadEchuanSkillGuide,
   registerEchuanSkill,
+  registerEchuanSkills,
 } from './skill.js'
 
 /** Cordis 函数式插件标识（同时是 patch 行里的 `id`）。 */
@@ -215,24 +224,31 @@ export function apply(ctx: Context, config?: ConfigInput): void {
   }, 'echuan.service()')
 
   // 技能注册：正文是随构建产物发布的同步小文件（`lib/assets/*.md`），
-  // 不需要惰性 import，也不会拖慢 `--help` 快路径。注册与注销都在同一个 effect 内，
-  // fiber 卸载（含 HMR 重载、profile 停用）时随插件一并注销。
+  // 不需要惰性 import，也不会拖慢 `--help` 快路径。
+  //
+  // 两份技能（`echuan-task-execution` 与 `echuan-project-setup`）在**这一个** effect 内
+  // 按 `ECHUAN_SKILL_NAMES` 的固定顺序并列注册，共用同一个注销器；不为第二份另开 effect，
+  // 保证启动/卸载日志成对、且 fiber 卸载（含 HMR 重载、profile 停用）时两份一起注销。
   ctx.effect(() => {
-    let disposeSkill: (() => void) | undefined
+    let disposeSkills: (() => void) | undefined
     try {
-      disposeSkill = registerEchuanSkill(ctx)
-      log(`${TAG} 已注册技能 ${ECHUAN_SKILL_NAME}（source=runtime）`)
+      disposeSkills = registerEchuanSkills(ctx)
+      for (const skillName of ECHUAN_SKILL_NAMES) {
+        log(`${TAG} 已注册技能 ${skillName}（source=runtime）`)
+      }
     } catch (err) {
       warn(`${TAG} 技能注册失败：${messageOf(err)}`)
       return () => {}
     }
 
     return () => {
-      const off = disposeSkill
-      disposeSkill = undefined
+      const off = disposeSkills
+      disposeSkills = undefined
       if (!off) return
       off()
-      log(`${TAG} 已注销技能 ${ECHUAN_SKILL_NAME}`)
+      for (const skillName of ECHUAN_SKILL_NAMES) {
+        log(`${TAG} 已注销技能 ${skillName}`)
+      }
     }
   }, 'echuan.skill()')
 
