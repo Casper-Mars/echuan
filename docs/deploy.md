@@ -128,7 +128,7 @@ docker exec echuan-v2 id                      # uid=10001 gid=10001
 
 `docker compose ps` 的 `STATUS` 应显示 `Up (healthy)`。
 
-> **代理环境说明**：Docker Desktop 会把 `~/.docker/config.json` 里的 `proxies` 注入**每个容器**
+> **代理环境说明**：Docker Desktop 会把 ```/.docker/config.json` 里的 `proxies` 注入**每个容器**
 > （`HTTP_PROXY/HTTPS_PROXY/ALL_PROXY` 及小写变体，本机还会自动附带一份含 `127.0.0.1` 的 `NO_PROXY`）。
 > busybox 的 `wget` 会读 `http_proxy` 并把 `127.0.0.1` 的请求也发给代理，且**完全不认 `NO_PROXY`**，
 > 结果代理返回 `502 Bad Gateway`，探针连败直到 `FailingStreak` 超限，容器长期显示 `unhealthy`——
@@ -307,6 +307,8 @@ docker buildx rm echuan-cold                    # 只清掉这个 builder 的缓
 | `poll_timeout` | `25s` | claim 长轮询超时 |
 | `review_stale_hours` | `72` | 评审 stale 阈值 |
 | `material_max_bytes` | `20971520` | 单素材上限（20 MiB） |
+| `stage_auto_settle` | `true` | 阶段自动派结算总开关（issue #250；见 §11） |
+| `web_base_url` | 空 | 对外 Web 基地址；空则相关链接降级为文字指引 |
 | `log_level` | `info` | `debug/info/warn/error` |
 
 常用环境变量覆盖（写入 `.env` 后 `docker compose up -d` 生效）：
@@ -339,6 +341,8 @@ docker inspect echuan-v2 --format '{{json .HostConfig.LogConfig}}'
 ```
 
 启动 banner 会打印 `version / commit / listen / data_dir / log_level`，可用来确认配置是否生效。
+启动 banner 另有一行 `settlement switch loaded`：`stage_auto_settle` 的实际值与 `web_base_url_configured`（只报有没有配置，不打印地址）。
+自动派结算的另一类结构化日志（`msg=stage_settle`）见 §11.2。
 
 ---
 
@@ -712,3 +716,93 @@ docker image inspect echuan-v2:local --format '{{.Size}} bytes'
 ```bash
 docker run --rm echuan-v2:local sh -c 'command -v go; command -v node; command -v pnpm'   # 应为空
 ```
+
+---
+
+## 11. 阶段自动结算（issue #250）
+
+一个阶段的业务任务全部收尾之后，平台在**同一笔写事务**里自动派出该阶段的结算卡，并在阶段时间线上记一条带 `source=auto` 的 `settle` 条目。口径见 PRD v0.2（issue #250）与技术方案 v0.1 §3.1 / §3.4；本节只写值班要看的东西：开关与止损、日志字段、自动触发率查询、已知局限。
+
+### 11.1 开关与止损
+
+| 键 | 环境变量 | 默认 | 说明 |
+|---|---|---|---|
+| `stage_auto_settle` | `ECHUAN_STAGE_AUTO_SETTLE` | `true` | 自动派结算总开关；关掉后不自动派结算，人工按钮与其余行为一律不变 |
+
+- 关闭方式：YAML 写 `stage_auto_settle: false`，或设环境变量 `ECHUAN_STAGE_AUTO_SETTLE=false`，然后**重启进程**（配置只在启动时读取一次）。
+- 关掉之后消失的只有一件事：任务进入终态（验收通过 / 免审交付）时不再自动派结算。人工「派结算 / 重派结算」按钮、推进 / 回退 / 末段完成、审核卡、结算交付与阶段行写入全部照旧。
+- **这是派生出错时的唯一止血动作**。派生路径跑在验收 / 免审交付的写事务内，它报错时整笔写入回滚（任务停在 `in_review`，阶段没有结算卡）。此时关开关并重启，同一个请求立刻恢复正常。
+- 自动派失败在 HTTP 上是独立错误码 `auto_settle_failed`（500），与普通验收失败可分：看到它说明该关开关，而不是让客户端重试。
+- 开关只管「以后不再自动」：不回收已派出的结算卡，也不撤销阶段行上已有的结算结果。
+
+### 11.2 日志字段清单
+
+自动派结算的日志统一 `msg=stage_settle`，一行对应一次决策（stdout 的结构化 JSON）：
+
+| 字段 | 出现时机 | 含义 |
+|---|---|---|
+| `event` | 必有 | `auto-dispatch`（新派出）／`auto-skip`（按判据跳过或复用）／`dispatch-failed`（派生自身报错） |
+| `stage_id` | 判定进入某阶段之后 | 阶段业务编号（`ps_...`） |
+| `project` | 同上 | 项目业务编号（`p_...`） |
+| `settle_task` | dispatch 与 skip 里的复用 | 结算卡业务编号（新卡或复用的那张） |
+| `source` | 三种事件都有 | 恒为 `auto`（人工派出的日志不看这个字段） |
+| `reason` | 仅 `auto-skip` | 未派出的那一条判据，取值见下表 |
+| `task` | 仅 `dispatch-failed` | 触发这次派生的业务卡编号 |
+| `error` | 仅 `dispatch-failed` | 派生返回的错误原文 |
+
+`auto-skip` 的 `reason` 取值（PRD §4.1 六条里能说「不」的那几条）：
+
+| reason | 含义 | 值班该做什么 |
+|---|---|---|
+| `not a business card` | 收尾的是平台卡（编排 / 结算），不是业务任务 | 正常：阶段没收尾 |
+| `card belongs to no stage` | 卡不属于任何阶段（阶段层之前的历史卡） | 正常，人工兜底 |
+| `project is closed` | 项目已关闭 | 正常 |
+| `stage is not open` | 该阶段不是当前阶段 | 正常 |
+| `stage already settled` | 阶段已有结算结果 | 想再算一次就在 Web 上点「重派结算」 |
+| `stage never had a business card` | 阶段只有编排卡，没有业务任务 | 正常（PRD §2.1 第 2 条） |
+| `stage still has unfinished business cards` | 还有未完成的业务卡（等待 / 可领取 / 处理中 / 待审核） | 正常：等最后一张收尾 |
+| `settlement already running` | 已有未结束的结算卡，复用不新建 | 正常 |
+
+排查「为什么没自动派」的顺序：先看这一行日志（有 `reason` 就是判据不满足，不是缺陷）→ 没有日志再看开关（启动 banner 的 `settlement switch loaded`）→ 都不是再查 `dispatch-failed`。
+
+### 11.3 自动触发率（可直接执行）
+
+分子：观察窗口内**被自动派出过结算**的阶段数；分母：观察窗口内**实际派出过结算**的阶段数（人工 + 自动）。两者都按阶段去重——同一阶段多次触发只计一次。
+
+```bash
+# 数据文件默认在 <data_dir>/state.db（容器内 /data/state.db）
+sqlite3 /data/state.db <<'SQL'
+-- 窗口起点：按需替换成 UTC ISO8601（下面两处都要改）
+-- since = '2026-12-01T00:00:00.000Z'
+
+-- 分子：窗口内被自动派出过结算的阶段数
+SELECT COUNT(DISTINCT ps.id) AS auto_stages
+  FROM project_stages ps, json_each(ps.notes_json) n
+ WHERE json_extract(n.value, '$.action') = 'settle'
+   AND json_extract(n.value, '$.source') = 'auto'
+   AND json_extract(n.value, '$.at') >= '2026-12-01T00:00:00.000Z';
+
+-- 分母：窗口内实际派出过结算的阶段数（人工 + 自动，按阶段去重）
+SELECT COUNT(DISTINCT ps.id) AS all_stages
+  FROM project_stages ps, json_each(ps.notes_json) n
+ WHERE json_extract(n.value, '$.action') = 'settle'
+   AND json_extract(n.value, '$.at') >= '2026-12-01T00:00:00.000Z';
+SQL
+```
+
+自动触发率 = 分子 ÷ 分母。两条 SQL 依赖 SQLite 的 JSON 函数（`json_each` / `json_extract`）：仓库里 `internal/api/v3_auto_settle_api_test.go` 的 `TestAutoSettleMetricsSQL` 跑的就是这两条，构建不支持 JSON 函数时该测试先红。
+
+**口径局限（别把它当精确值）**：
+
+- 分母覆盖的是「**实际派出过结算**的阶段」，不是严格意义的「满足六条的阶段」。条件满足但没派出（开关关闭、派生缺陷）的阶段不进分母 → 自动率可能**虚高**；关开关的时间窗要和数字对账。
+- 条件满足后由人补派的阶段进分母、计为人工 → 自动率偏低，这是设计意图（与「人手补」对照），不是缺陷。
+- 功能上线前的旧 `settle` 条目没有 `source`，读侧视为人工：只进分母、不进分子，偏差方向是**低估**自动率，安全。
+- 没有数据迁移、没有回填：旧记录不补 `source`，也不会被改写。
+
+### 11.4 已知边界
+
+- **不回溯**：打开开关不会给历史阶段补派结算，进程启动也没有扫描逻辑（关开开关 + 重启不产生新卡）。
+- 同一阶段同时只有一张未结束的结算卡：批量验收（多张同批进入终态）只产生一张，后到的复用。
+- 不自动推进 / 不自动收尾末段 / 不自动关项目；末段结算完仍要人点「完成」。
+- 失败与取消的任务不阻塞结算（沿用平台今天的行为，本期不新增判定）。
+- 结算卡没人领取、结算交付反复失败都没有新告警：这类阶段停在「结算中」，看板可见，靠人兜。
