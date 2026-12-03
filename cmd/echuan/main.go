@@ -230,7 +230,12 @@ func newTaskService(st *store.Store, cfg platform.Config) *appv3.Service {
 	return appv3.New(st).
 		WithFlow(cfg.Flow).
 		WithMaxAttempts(cfg.MaxAttempts).
-		WithLeaseTTL(cfg.LeaseTTL)
+		WithLeaseTTL(cfg.LeaseTTL).
+		// The automatic settlement switch (issue #250 §3.2). Without it the
+		// service keeps its default "on" and would ignore a configuration that
+		// turned it off — the documented circuit breaker would not break
+		// anything, which is the one thing it must never do.
+		WithStageAutoSettle(cfg.StageAutoSettle)
 }
 
 // newWorkerService builds the worker registry service. It publishes the same

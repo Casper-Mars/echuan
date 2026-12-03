@@ -27,10 +27,19 @@ const gateFlowYAML = `flow:
     - { id: 3, name: delivery, label: 实施, kinds: [dev], closing: true }
 `
 
+// newGateServer runs the gate suite with stage_auto_settle off.
+//
+// The suite pins the manual answers of the stage gate: 派结算 on a finished stage
+// creates a fresh card (201), a second click reuses it, settled_by is the person
+// who clicked. Issue #250 leaves every one of those unchanged but adds a
+// derivative that runs on the same terminal state, so running this suite with the
+// switch off keeps it measuring the manual path only. The automatic dispatch has
+// its own suite (v3_auto_settle_api_test.go), which runs on the default value.
 func newGateServer(t *testing.T) *apiServer {
 	t.Helper()
-	server, _ := newAPIServerWithFlow(t, gateFlowYAML)
-	return server
+	cfg := flowConfig(t, gateFlowYAML)
+	cfg.StageAutoSettle = false
+	return newAPIServerWithConfig(t, cfg)
 }
 
 // gateStages lists a project stages in ordinal order.

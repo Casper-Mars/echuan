@@ -116,6 +116,15 @@ func conflictCode(code, format string, args ...any) *Error {
 	return &Error{Status: 409, Code: code, Message: fmt.Sprintf(format, args...)}
 }
 
+// internalCode is the 500 with a documented code of its own. It is used only
+// where the failure has an operator action attached, so a bare internal is not
+// enough: auto_settle_failed means the automatic settlement dispatch broke and
+// the answer is to turn stage_auto_settle off (issue #250 §3.1 requirement 3),
+// not to retry the request.
+func internalCode(code, format string, args ...any) *Error {
+	return &Error{Status: 500, Code: code, Message: fmt.Sprintf(format, args...)}
+}
+
 // workerNotRegistered is the single message both claim checks answer with: the
 // pre-check (before taking a card) and the transaction own guard (a row that
 // vanished between the two). The worker_id is the recovery instruction — a
@@ -193,6 +202,12 @@ func Translate(err error) error {
 		return conflictCode("kind_not_in_stage", "%s", err.Error())
 	case errors.Is(err, storev3.ErrPlatformKind):
 		return invalidCode("platform_kind", "%s", err.Error())
+	// The automatic settlement dispatch broke inside the write that closed a
+	// card: the whole write rolled back, so the card is exactly where it was
+	// (issue #250 §3.1, choice 甲). The code is its own because the answer is an
+	// operator action — turn stage_auto_settle off — and not a retry.
+	case errors.Is(err, storev3.ErrAutoSettleDispatch):
+		return internalCode("auto_settle_failed", "%s", err.Error())
 	case errors.Is(err, storev3.ErrProjectClosed),
 		errors.Is(err, storev3.ErrProjectNotEmpty),
 		errors.Is(err, storev3.ErrInvalidTransition),

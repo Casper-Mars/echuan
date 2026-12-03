@@ -61,9 +61,18 @@ const harnessFlowYAML = `flow:
 // they inherit the harness stages instead of the narrow built-in whitelists.
 func harnessConfig(t *testing.T) platform.Config {
 	t.Helper()
+	return flowConfig(t, harnessFlowYAML)
+}
+
+// flowConfig loads one flow body into the default configuration: it is what the
+// suite starts from when a test needs the flow of its own file *and* a
+// configuration value the defaults do not have (issue #250's stage_auto_settle,
+// for instance).
+func flowConfig(t *testing.T, body string) platform.Config {
+	t.Helper()
 	cfg := platform.DefaultConfig()
 	path := filepath.Join(t.TempDir(), "echuan.yaml")
-	if err := os.WriteFile(path, []byte(harnessFlowYAML), 0o600); err != nil {
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
 		t.Fatalf("write harness config: %v", err)
 	}
 	loaded, err := platform.Load(path)
@@ -101,6 +110,14 @@ func newAPIServerWithConfig(t *testing.T, cfg platform.Config) *apiServer {
 	}
 	t.Cleanup(func() { _ = st.Close() })
 
+	return newAPIServerOnStore(t, st, cfg)
+}
+
+// newAPIServerOnStore builds one router over an existing store. It is how a test
+// replays a process restart (issue #250 AC8 / AC9): the service is rebuilt from a
+// configuration while the database stays exactly what it was.
+func newAPIServerOnStore(t *testing.T, st *storedb.Store, cfg platform.Config) *apiServer {
+	t.Helper()
 	projects := appv3.NewProjectService(st).WithFlow(cfg.Flow).WithMaxAttempts(cfg.MaxAttempts)
 	writer, err := material.NewWriter(t.TempDir(), 1<<20)
 	if err != nil {
@@ -115,6 +132,7 @@ func newAPIServerWithConfig(t *testing.T, cfg platform.Config) *apiServer {
 		WithFlow(cfg.Flow).
 		WithMaxAttempts(cfg.MaxAttempts).
 		WithLeaseTTL(cfg.LeaseTTL).
+		WithStageAutoSettle(cfg.StageAutoSettle).
 		WithMaterialBody(MaterialBodyReader(materials))
 	workers := appv3.NewWorkerService(st).
 		WithRhythm(cfg.WorkerTTL, cfg.HeartbeatInterval, cfg.LeaseTTL)

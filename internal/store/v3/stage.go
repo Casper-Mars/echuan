@@ -108,6 +108,10 @@ type stageNote struct {
 	Reason  string `json:"reason,omitempty"`
 	From    string `json:"from,omitempty"`
 	FromKey string `json:"from_key,omitempty"`
+	// Source says who dispatched this settlement (issue #250 §3.4): "auto" for
+	// the platform, "manual" for a human click. It is written on "settle" notes
+	// only; a note without it predates the field, which means a human clicked.
+	Source string `json:"source,omitempty"`
 	// Suspended lists the ordinals of the downstream stages a rollback pushed
 	// back to pending.
 	Suspended []int `json:"suspended,omitempty"`

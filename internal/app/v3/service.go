@@ -30,6 +30,11 @@ type Service struct {
 	flow        platform.FlowConfig
 	logger      *slog.Logger
 	maxAttempts int
+	// stageAutoSettle is the master switch of the automatic settlement dispatch
+	// (issue #250 §3.2). Off is the documented circuit breaker: the derivative
+	// hook is never installed, so an approval or a no-review delivery behaves
+	// exactly as it did before the feature existed.
+	stageAutoSettle bool
 	// materialBody reads a delivered material body. The settlement path parses
 	// that body as JSON (§7.4); the API layer wires the material service into it.
 	materialBody MaterialBodyFunc
@@ -50,6 +55,10 @@ func New(st *storedb.Store) *Service {
 		flow:        platform.DefaultFlowProfile(),
 		logger:      slog.New(slog.DiscardHandler),
 		maxAttempts: defaultMaxAttempts,
+		// The switch defaults to on, like stage_auto_settle (§3.2): a service
+		// built without configuration (tests, embedders) behaves like a platform
+		// whose configuration left the key out.
+		stageAutoSettle: true,
 	}
 }
 
@@ -81,6 +90,14 @@ func (s *Service) WithMaxAttempts(n int) *Service {
 	if n > 0 {
 		s.maxAttempts = n
 	}
+	return s
+}
+
+// WithStageAutoSettle installs the automatic settlement switch (issue #250
+// §3.2). It is not a "false means unset" option like the others: false is the
+// documented circuit breaker, so the value always applies.
+func (s *Service) WithStageAutoSettle(on bool) *Service {
+	s.stageAutoSettle = on
 	return s
 }
 
@@ -355,13 +372,23 @@ func (s *Service) Report(ctx context.Context, taskID, leaseID, materialID string
 	}
 	// The review switch decides which write model runs; both write the same output
 	// attachment, they differ only in where the card lands.
+	//
+	// issue #250 §3.1: a no-review delivery is one of the two doors into a
+	// terminal state, so the automatic settlement dispatch of the stage runs in
+	// the same transaction. The switch is the cheap short-circuit: off means the
+	// hook is never installed and the delivery behaves exactly as it did before.
 	report := storev3.ReportTaskWithOutput
+	var settle storev3.AutoSettleOutcome
 	if s.flow.SkipReview(int(task.Kind)) {
 		report = storev3.ReportTaskWithoutReview
+		if s.stageAutoSettle {
+			in.AfterDone = s.autoSettleHook(&settle)
+		}
 	}
 	if err := report(ctx, s.st, in); err != nil {
 		return storev3.Task{}, Translate(err)
 	}
+	s.logAutoSettle(settle)
 	return s.GetTask(ctx, taskID)
 }
 
@@ -418,20 +445,31 @@ func (s *Service) Decide(ctx context.Context, req DecideRequest) (storev3.Task, 
 		materialPK = &material.ID
 	}
 
-	// Config scheme 3 has no derivation: an approval records the verdict and
-	// nothing else. What happens next in the stage is the orchestration agent's
-	// job, dispatched when the stage opens (§3.3 / §7.3).
-	task, err := storev3.DecideTask(ctx, s.st, storev3.DecideInput{
+	// Config scheme 3 has no flow derivation: an approval records the verdict.
+	// What happens next in the stage is the orchestration agent's job, dispatched
+	// when the stage opens (§3.3 / §7.3).
+	//
+	// issue #250 §3.1 adds one thing and only one: the approval is a door into a
+	// terminal state, so the automatic settlement dispatch of the card's stage
+	// runs inside the same transaction. Its judgement and its write belong to the
+	// store, so the approval stays a single write or none at all.
+	var settle storev3.AutoSettleOutcome
+	decide := storev3.DecideInput{
 		TaskID:     req.TaskID,
 		Decision:   req.Decision,
 		MaterialID: materialPK,
 		DecidedBy:  req.DecidedBy,
 		Reason:     req.Reason,
 		Now:        s.nowString(),
-	})
+	}
+	if s.stageAutoSettle && req.Decision == enum.Approve {
+		decide.AfterApprove = s.autoSettleHook(&settle)
+	}
+	task, err := storev3.DecideTask(ctx, s.st, decide)
 	if err != nil {
 		return task, Translate(err)
 	}
+	s.logAutoSettle(settle)
 	return task, nil
 }
 
