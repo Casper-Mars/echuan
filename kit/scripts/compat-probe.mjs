@@ -2,7 +2,7 @@
  * 运行时兼容探针：在**真的装上 dsh-echuan** 的 dsh profile 上冷启动一次，断言工具与技能生效。
  *
  * `dsh --dump-config` 只证明 patch 能被组合出来，不证明插件 `apply()` 能跑通：
- * 21 个工具注册、1 个技能注册、`@deepseek-ai/dsh-tools` 的惰性 import 都是挂载期
+ * 21 个工具注册、2 个技能注册、`@deepseek-ai/dsh-tools` 的惰性 import 都是挂载期
  * 才发生的。本探针补上这一段，是 `scripts/dsh-compat.sh` 的第二道闸门。
  *
  * 用法（由 dsh-compat.sh 调用，必须从 dsh 安装目录运行，裸导入才能解析）：
@@ -48,8 +48,14 @@ export const EXPECTED_TOOLS = [
   'echuan_worker_info',
 ]
 
-/** 期望注册的技能（随插件静态注册）。 */
-export const EXPECTED_SKILLS = ['echuan-task-execution']
+/**
+ * 期望注册的 2 个技能（随插件静态并列注册），顺序即注册顺序。
+ *
+ * 与工具清单同理**独立声明，不从源码动态读取**：探针要用一份不依赖编译产物的名单去核对
+ * 运行时。顺序须与 `src/skill.ts` 的 `ECHUAN_SKILL_NAMES` 逐项一致，由
+ * `tests/compat-probe.spec.ts` 钉死。
+ */
+export const EXPECTED_SKILLS = ['echuan-task-execution', 'echuan-project-setup']
 
 /** 探针硬超时：冷启动挂死时不能拖住 CI。 */
 const DEFAULT_TIMEOUT_MS = 90_000
@@ -114,11 +120,15 @@ async function main() {
       if (missing.length === 0) pass(`${EXPECTED_SKILLS.length} 个技能全部可见`)
       else fail(`缺少技能：${missing.join('、')}`)
 
-      const definition = await skills.get(EXPECTED_SKILLS[0])
-      if (definition !== undefined && typeof definition.content === 'string' && definition.content.length > 0) {
-        pass(`skills.get("${EXPECTED_SKILLS[0]}") 返回正文`)
-      } else {
-        fail(`skills.get("${EXPECTED_SKILLS[0]}") 未返回正文`)
+      // 出现（list）与可读（get）是两件事：只校验清单第一份时，第二份正文坏掉（打包漏搬
+      // 资源、路径解析错）也能全绿。所以逐份取正文，缺任何一份都单独报。
+      for (const skillName of EXPECTED_SKILLS) {
+        const definition = await skills.get(skillName)
+        if (definition !== undefined && typeof definition.content === 'string' && definition.content.length > 0) {
+          pass(`skills.get("${skillName}") 返回正文`)
+        } else {
+          fail(`skills.get("${skillName}") 未返回正文`)
+        }
       }
     }
   } catch (error) {
