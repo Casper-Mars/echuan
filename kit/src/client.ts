@@ -35,6 +35,7 @@ import type {
   V3StageList,
   V3Task,
   V3Worker,
+  WorkerHeartbeatRequest,
 } from './v3-types.js'
 
 import {
@@ -759,31 +760,27 @@ export type WorkerState = 'idle' | 'busy'
  */
 export type WorkerPresence = 'active' | 'offline'
 
-/** `POST /v1/workers/heartbeat` 的请求体（`worker_id` 由客户端生成并持久化，必填）。 */
-export interface WorkerHeartbeatInput {
-  worker_id: string
-  state: WorkerState
-  /** 声明可执行的 work item 类别（必填；每次心跳整体覆盖）。 */
-  kinds: readonly WorkItemKind[]
-  /**
-   * 节点名称（ADR-0005 §1.1），与 `metadata` 平级的独立字段；省略按空串上报。
-   *
-   * 32 码点的长度校验只在配置解析（`config.ts` 的 `resolveConfig`）做一次，
-   * 发送路径**不重复校验、也不截断**——静默截断会让节点名字与实际不符。
-   */
-  worker_name?: string
-  metadata: Record<string, unknown>
-}
+/**
+ * `POST /v1/workers/heartbeat` 的请求体（`worker_id` 由客户端生成并持久化，必填）。
+ *
+ * 形状只有一份：{@link WorkerHeartbeatRequest}（`v3-types.ts`）。这里保留本名作为
+ * 对外入口的**类型别名**——`V3Client.heartbeatV3`、`createWorkerClient.heartbeat` 与
+ * `pull-worker` 的心跳循环共用同一份声明，新增字段不必改多处，
+ * `worker_name` 的可选性在各处也必然一致。
+ */
+export type WorkerHeartbeatInput = WorkerHeartbeatRequest
 
 /**
  * worker 注册表详情快照 = `GET /v1/workers?id=<worker_id>` 的响应体。
  *
- * 12 个字段与 `internal/api/v3_handlers.go` 的 `v3WorkerDetailResponse` **逐个对齐**
+ * 13 个字段与 `internal/api/v3_handlers.go` 的 `v3WorkerDetailResponse` **逐个对齐**
  * （多一个少一个都算契约漂移，见 tests/worker-snapshot.spec.ts）：详情 ⊇ 列表，
  * 内嵌指针字段不带 omitempty，所以空闲节点这里是显式 `null` 而不是缺键。
  */
 export interface WorkerSnapshot {
   worker_id: string
+  /** 节点最近一次心跳上报的名称（ADR-0005 §1.1）；未命名为空串，不是缺键。 */
+  worker_name: string
   kinds: readonly WorkItemKind[]
   state: WorkerState
   /** 任务行 id（历史字段，仍随详情下发）。 */

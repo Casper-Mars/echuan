@@ -13,7 +13,7 @@ import { randomUUID } from 'node:crypto'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import { createUserMessage } from '@deepseek-ai/dsh-llm/message'
 import type { ResolvedConfig } from './config.js'
-import type { V3Task, V3TaskKind } from './v3-types.js'
+import type { V3Task, V3TaskKind, WorkerHeartbeatRequest } from './v3-types.js'
 import { renderDispatchFacts } from './dispatch-format.js'
 import {
   DEFAULT_HEARTBEAT_INTERVAL_MS,
@@ -37,14 +37,8 @@ export interface PullWorkerInflight {
 }
 
 export interface PullWorkerClient {
-  heartbeatV3(input: {
-    worker_id: string
-    state: 'idle' | 'busy'
-    kinds: readonly V3TaskKind[]
-    /** 节点名称（ADR-0005 §1.1）；未命名时是空串，但键恒发。 */
-    worker_name: string
-    metadata: Record<string, unknown>
-  }): Promise<{ kind: string }>
+  // 形状复用 v3-types 的唯一声明（与 V3Client.heartbeatV3 同一份），只有返回值更窄。
+  heartbeatV3(input: WorkerHeartbeatRequest): Promise<{ kind: string }>
   claimV3Task(input: { worker_id: string; kind: V3TaskKind }): Promise<{ kind: string; data?: any }>
   renewV3Task(input: { task_id: string; lease_id: string }): Promise<{
     kind: string

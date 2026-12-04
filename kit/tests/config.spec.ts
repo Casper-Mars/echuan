@@ -245,11 +245,35 @@ describe('worker.name：节点名称（ADR-0005 §1.5，启动校验 32 码点�
     expect(() => resolveConfig({ worker: { name: 'a'.repeat(33) } })).toThrow(TypeError)
   })
 
-  it('40 个字符启动失败：报错点明 32 上限，且不截断（报错带原值）', () => {
+  it('40 个字符启动失败：报错点明 32 上限与收到的码点数，只回显前 32 码点', () => {
     const name40 = 'n'.repeat(40)
-    expect(() => resolveConfig({ worker: { name: name40 } })).toThrow(/32/)
-    expect(() => resolveConfig({ worker: { name: name40 } })).toThrow(name40)
-    expect(() => resolveConfig({ worker: { name: name40 } })).toThrow(/worker\.name/)
+    let message = ''
+    try {
+      resolveConfig({ worker: { name: name40 } })
+    } catch (err) {
+      message = (err as Error).message
+    }
+    expect(message).toContain('worker.name')
+    expect(message).toContain('32')
+    expect(message).toContain('收到 40 个码点')
+    expect(message).toContain('n'.repeat(32))
+    // 整条名字不进 message：超长名字不该把日志刷屏。
+    expect(message).not.toContain(name40)
+    // 依旧是 TypeError（启动失败），不是静默截断后继续。
+    expect(() => resolveConfig({ worker: { name: name40 } })).toThrow(TypeError)
+  })
+
+  it('上千码点的名字也只回显前 32 码点，报错长度有界', () => {
+    const huge = '驿'.repeat(1000)
+    let message = ''
+    try {
+      resolveConfig({ worker: { name: huge } })
+    } catch (err) {
+      message = (err as Error).message
+    }
+    expect(message).toContain('收到 1000 个码点')
+    expect(message).toContain('驿'.repeat(32))
+    expect(message.length).toBeLessThan(400)
   })
 
   it('按码点计数、不按 UTF-16 长度：32 个 emoji 通过，33 个失败', () => {

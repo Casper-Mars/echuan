@@ -987,7 +987,7 @@ describe('心跳体：worker_name 恒在（ADR-0005 §1.1）', () => {
     expect(Object.keys(bodyOf(calls[0]!.init) as Record<string, unknown>)).toContain('worker_name')
   })
 
-  it('配置了名称时请求体里的值就是那个名称', async () => {
+  it('显式入参原样透传（配置 → 心跳体的接线由 pull-worker.spec.ts 覆盖）', async () => {
     const { calls, fetchImpl } = createFetch(() => new Response(null, { status: 204 }))
     const config = resolveConfig({
       baseUrl: 'http://platform.test:8720',

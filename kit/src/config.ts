@@ -258,12 +258,16 @@ export function resolveConfig(input?: ConfigInput | null): ResolvedConfig {
  */
 function normalizeWorkerName(value?: string | null): string {
   const name = (value ?? '').trim()
-  const codePoints = Array.from(name).length
-  if (codePoints > WORKER_NAME_MAX_CODE_POINTS) {
+  const chars = Array.from(name)
+  if (chars.length > WORKER_NAME_MAX_CODE_POINTS) {
+    // 只回显前 N 个码点：超限名字可能上千码点，整条 JSON.stringify 进 message
+    // 会把日志刷屏（也容易把敏感内容带进日志）。计数单独给出，定位足够。
+    const prefix = chars.slice(0, WORKER_NAME_MAX_CODE_POINTS).join('')
     throw new TypeError(
-      `worker.name 超过 ${WORKER_NAME_MAX_CODE_POINTS} 个码点（收到 ${codePoints} 个）：`
-        + `${JSON.stringify(name)}。下一步：把名字缩短到 ${WORKER_NAME_MAX_CODE_POINTS} `
-        + '个字符以内（首尾空白不计）后重启；客户端不会截断你的名字。',
+      `worker.name 超过 ${WORKER_NAME_MAX_CODE_POINTS} 个码点（收到 ${chars.length} 个码点）：`
+        + `${JSON.stringify(prefix)}…（只回显前 ${WORKER_NAME_MAX_CODE_POINTS} 个码点）。`
+        + `下一步：把名字缩短到 ${WORKER_NAME_MAX_CODE_POINTS} 个字符以内（首尾空白不计）后重启；`
+        + '客户端不会截断你的名字。',
     )
   }
   return name
