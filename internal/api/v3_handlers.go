@@ -168,9 +168,19 @@ type v3TaskListResponse struct {
 }
 
 type v3WorkerResponse struct {
-	WorkerID string           `json:"worker_id"`
-	Kinds    []string         `json:"kinds"`
-	State    enum.WorkerState `json:"state"`
+	WorkerID string `json:"worker_id"`
+	// WorkerName 是节点最近一次心跳上报的名称，与 metadata 平级的独立字段
+	// （ADR-0005 §1.1，tech design §3.3）。不带 omitempty：未命名节点给 ""，
+	// 「缺键」与「空串」必须分得开，列表每一项、详情每一个对象都有这个键。
+	// 值原样搬运 workers.worker_name：接口层不截断、不折叠、不 trim——清洗只
+	// 发生在心跳写入的 service 层（§3.2），所以一个 40 码点的名字、带换行或
+	// 制表符的名字都按存储原值返回。
+	//
+	// 声明只此一处：详情继承 v3WorkerResponse，不在 v3WorkerDetailResponse 里
+	// 重复声明（重复会走 shadowing，两处容易悄悄漂移，与 metadata 同一条约定）。
+	WorkerName string           `json:"worker_name"`
+	Kinds      []string         `json:"kinds"`
+	State      enum.WorkerState `json:"state"`
 	// CurrentTaskID 是数据库自增行 id（历史字段，保留给潜在消费者）。
 	CurrentTaskID *int64 `json:"current_task_id,omitempty"`
 	// CurrentWorkItemID 是任务业务标识（`t_...`），与旧版 /v1/workers、
@@ -1032,6 +1042,11 @@ func workerDTO(worker storev3.Worker, kindNames []string, presence string) v3Wor
 		CurrentTaskID: worker.CurrentTaskID, CurrentWorkItemID: worker.CurrentTaskCode,
 		CurrentLeaseID: worker.CurrentLeaseID,
 		LastSeen:       worker.LastSeen, Presence: presence,
+		// The stored name, passed through as-is: the service already trimmed it
+		// on write (§3.2), so trimming again here would be a second rule for one
+		// value — and truncating a 33-code-point name would break §3.3's
+		// "接口层不加工" contract for both shapes at once.
+		WorkerName: worker.WorkerName,
 		// The one renderer for both shapes (list + detail): dirty rows degrade to
 		// {} here, so "list and detail agree" is structural, not a convention.
 		Metadata: workerMetadata(worker),
