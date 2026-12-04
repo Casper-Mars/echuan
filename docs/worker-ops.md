@@ -544,7 +544,7 @@ host 上的 agent 插件（`@casper-mars/dsh-echuan`，下称 kit）在心跳里
 - id: echuan
   config:
     # ── 顶层（config 直属）：这几个都是 kit schema 的顶层键 ──
-    baseUrl: http://127.0.0.1:8721   # 平台地址；裸机跑二进制时是 :8720
+    baseUrl: http://127.0.0.1:8721   # 平台地址；端口以你启动用的配置 listen 为准（样例 8721；不写 listen 才回落 8720）
     actor: agent:echuan
     requestTimeoutMs: 35000
     exclude: []                      # 不注册的工具名：顶层，不在 worker 下
@@ -580,6 +580,9 @@ host 上的 agent 插件（`@casper-mars/dsh-echuan`，下称 kit）在心跳里
 - **裸机直接跑二进制**：看 `-config` 那份 YAML。仓库样例 `configs/echuan.yaml` 写的是 `listen: "127.0.0.1:8721"`，
   README 正是用它启动的，所以多半也是 `:8721`；只有**不写** `listen` 时才回落到内置默认 `127.0.0.1:8720`
   （本手册 §1 表格「默认值」列）。拿不准就直接看配置：`grep -n '^listen:' <你的配置文件>`。
+
+> **环境变量会压过 YAML**（§1 的优先级：`ECHUAN_*` > YAML > 内置默认）：如果启动环境里设了 `ECHUAN_LISTEN`，
+> 上面 `grep` 看到的 `listen` 就不是生效值。先自查 `echo $ECHUAN_LISTEN`（空 = 没设），有值就以它为准。
 
 ```bash
 ECHUAN_URL=http://127.0.0.1:8721     # compose 宿主端口，也等于 configs/echuan.yaml 里的 listen
