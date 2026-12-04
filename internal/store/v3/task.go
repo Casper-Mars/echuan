@@ -15,15 +15,24 @@ import (
 // business id (`ps_...`) and the two snapshots are read through a LEFT JOIN so a
 // card without a stage (a row written before the stage layer, §4.5) still
 // renders — its three stage fields come back empty rather than dropping the row.
+//
+// It also carries the holding worker's name (ADR-0005 §1.1): the name is never
+// snapshotted into tasks, it is read live from the worker row, so a rename is
+// visible on the next read without touching the card.
 const taskColumns = `t.id, t.task_id, t.project_id, t.parent_task_id, t.kind, t.title,
 	t.description_md, t.context_md, t.priority, t.status, t.attempt, t.max_attempts,
 	t.not_before, t.lease_id, t.lease_until, t.worker_id, t.reason,
 	t.create_time, t.update_time, p.project_id AS project_code,
 	(SELECT parent.task_id FROM tasks parent WHERE parent.id = t.parent_task_id) AS parent_code,
-	ps.stage_id AS project_stage_id, ps.stage_key, ps.stage_label`
+	ps.stage_id AS project_stage_id, ps.stage_key, ps.stage_label, w.worker_name AS worker_name`
 
+// taskFrom LEFT JOINs the worker row: a card nobody holds has no worker row to
+// match, and a registry row that retention already pruned must not make its card
+// unreadable — both leave worker_name NULL, which is what "no name to show"
+// means (ADR-0005 §1.4).
 const taskFrom = ` FROM tasks t JOIN projects p ON p.id = t.project_id
-	LEFT JOIN project_stages ps ON ps.id = t.project_stage_id`
+	LEFT JOIN project_stages ps ON ps.id = t.project_stage_id
+	LEFT JOIN workers w ON w.worker_id = t.worker_id`
 
 // taskStateBatch bounds one IN list. SQLite caps the number of bound variables
 // per statement; the card poller never asks for more than one card window, so

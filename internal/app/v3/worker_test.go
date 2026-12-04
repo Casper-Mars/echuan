@@ -14,7 +14,7 @@ import (
 // the only way to place a node on either side of worker_ttl without waiting.
 func registerWorkerAt(t *testing.T, svc *WorkerService, workerID string, lastSeen time.Time) {
 	t.Helper()
-	if err := storev3.UpsertWorker(context.Background(), svc.st, workerID, "{}", formatTime(lastSeen)); err != nil {
+	if err := storev3.UpsertWorker(context.Background(), svc.st, workerID, "{}", "", formatTime(lastSeen)); err != nil {
 		t.Fatalf("UpsertWorker %s: %v", workerID, err)
 	}
 }
@@ -66,7 +66,7 @@ func TestPresenceDegradesDirtyLastSeen(t *testing.T) {
 	_, st := newTestService(t, &now)
 	workers := NewWorkerService(st).WithClock(func() time.Time { return now })
 
-	if err := storev3.UpsertWorker(context.Background(), st, "w_dirty", "{}", "not-a-timestamp"); err != nil {
+	if err := storev3.UpsertWorker(context.Background(), st, "w_dirty", "{}", "", "not-a-timestamp"); err != nil {
 		t.Fatalf("UpsertWorker: %v", err)
 	}
 	worker, err := workers.Get(context.Background(), "w_dirty")
@@ -126,7 +126,7 @@ func TestClaimRequiresRegisteredWorker(t *testing.T) {
 
 	// One heartbeat registers the id and the next claim gets the card.
 	workers := NewWorkerService(st)
-	if err := workers.Heartbeat(context.Background(), "w_ghost", "{}", []enum.TaskKind{enum.Dev}); err != nil {
+	if err := workers.Heartbeat(context.Background(), "w_ghost", "", "{}", []enum.TaskKind{enum.Dev}); err != nil {
 		t.Fatalf("Heartbeat: %v", err)
 	}
 	if _, err := svc.Claim(context.Background(), "w_ghost", enum.Dev); err != nil {

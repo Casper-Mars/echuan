@@ -10,24 +10,32 @@ import (
 	storedb "github.com/Casper-Mars/echuan/internal/store"
 )
 
-const workerColumns = `id, worker_id, metadata_json, state, current_task_id, current_lease_id,
-	first_seen, last_seen, create_time, update_time`
+const workerColumns = `id, worker_id, metadata_json, worker_name, state, current_task_id,
+	current_lease_id, first_seen, last_seen, create_time, update_time`
 
-// UpsertWorker registers a worker or refreshes its metadata and last_seen.
+// UpsertWorker registers a worker or refreshes its metadata, name and last_seen.
 // State, current task and lease are owned by the claim/report path and are not
 // touched here.
-func UpsertWorker(ctx context.Context, s *storedb.Store, workerID, metadataJSON, now string) error {
+//
+// workerName is replaced wholesale, exactly like metadataJSON: a heartbeat is a
+// full statement of the node's identity, so a report that omits the name clears
+// it instead of merging with the stored one (ADR-0005 §1.1/§1.4). The caller
+// (WorkerService.Heartbeat) is the one place that trims it; the store writes
+// what it is given, including names longer than the client's 32-character
+// budget — the platform never truncates or rejects.
+func UpsertWorker(ctx context.Context, s *storedb.Store, workerID, metadataJSON, workerName, now string) error {
 	if metadataJSON == "" {
 		metadataJSON = "{}"
 	}
 	_, err := s.Write().ExecContext(ctx, `
-		INSERT INTO workers (worker_id, metadata_json, state, first_seen, last_seen, create_time, update_time)
-		VALUES (?, ?, ?, ?, ?, ?, ?)
+		INSERT INTO workers (worker_id, metadata_json, worker_name, state, first_seen, last_seen, create_time, update_time)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(worker_id) DO UPDATE SET
 			metadata_json = excluded.metadata_json,
+			worker_name = excluded.worker_name,
 			last_seen = excluded.last_seen,
 			update_time = excluded.update_time`,
-		workerID, metadataJSON, enum.WorkerIdle, now, now, now, now)
+		workerID, metadataJSON, workerName, enum.WorkerIdle, now, now, now, now)
 	if err != nil {
 		return fmt.Errorf("v3: upsert worker %s: %w", workerID, err)
 	}
@@ -122,7 +130,7 @@ func ListWorkerKinds(ctx context.Context, q storedb.Querier, workerID string) ([
 
 // workerColumnsAliased is workerColumns qualified with the `w` alias, for the
 // queries that JOIN other tables (bare names would be ambiguous with tasks).
-const workerColumnsAliased = `w.id, w.worker_id, w.metadata_json, w.state, w.current_task_id,
+const workerColumnsAliased = `w.id, w.worker_id, w.metadata_json, w.worker_name, w.state, w.current_task_id,
 	w.current_lease_id, w.first_seen, w.last_seen, w.create_time, w.update_time`
 
 // ListWorkers lists workers ordered by last_seen descending.

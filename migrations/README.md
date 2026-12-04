@@ -20,6 +20,7 @@ recreated from scratch.
 | 2 | `0002_material_source.sql` | `materials.source_material_id` + `ux_materials_source` |
 | 3 | `0003_kind_from_config.sql` | stage ids (kind/gate) become `> 0`; `tasks.kind_parallel`; `ux_tasks_open_per_kind` replaces `ux_tasks_active_doc` |
 | 4 | `0004_stage_layer.sql` | `project_stages` + `ux_project_stages_open` + `ix_project_stages_project`; `tasks.project_stage_id` + `ix_tasks_stage`; **drops** `ux_tasks_open_per_kind` and `tasks.kind_parallel` |
+| 5 | `0005_worker_name.sql` | `workers.worker_name`（`TEXT NOT NULL DEFAULT ''`，空串＝未命名） |
 
 `0003` is a **structural** migration (ADR-0003 D6″): it rebuilds `tasks`,
 `gate_decisions` and `worker_kinds` to widen their CHECK from `IN (1,2,3,4)` to
@@ -36,6 +37,16 @@ written when a project is created), drops no table and has **no down SQL**: the
 dropped column cannot come back, so rolling back means restoring the pre-upgrade
 database snapshot together with the previous binary.
 
+`0005` gives a worker a name of its own (ADR-0005 §1.1/§1.4): one ADD
+COLUMN, `TEXT NOT NULL DEFAULT ''`, so "unnamed" is the empty string and never
+NULL. It is purely structural: existing rows take the default, nothing is
+backfilled (the `name` some nodes once reported inside `metadata_json` is not
+the name contract), no index is created (nothing filters or sorts by name) and
+no data is written. It has **no down SQL**: rolling back the binary leaves the
+column in place — the old `UpsertWorker` does not name it, so stored names
+freeze instead of disappearing; clearing names is a deliberate `UPDATE`, not a
+`DROP COLUMN` (which would rebuild the table).
+
 ## Tables
 
 | Table | Purpose |
@@ -49,7 +60,7 @@ database snapshot together with the previous binary.
 | `attachments` | 任务/项目的输入与交付物，必须且只能挂一个属主 |
 | `gate_decisions` | 任务级评审决策（只追加，精确指向 material 版本） |
 | `task_events` | 任务事件（只追加，时间线与审计） |
-| `workers` | worker 心跳与当前任务租约（`current_task_id`） |
+| `workers` | worker 心跳与当前任务租约（`current_task_id`）；名称 `worker_name`（空串＝未命名） |
 | `worker_kinds` | worker 声明的可处理 kind |
 | `im_card` | 飞书卡片投影 |
 | `im_action_log` | 卡片动作幂等 |

@@ -903,10 +903,14 @@ func (h *v3Handler) decisions(w http.ResponseWriter, r *http.Request) {
 }
 
 type v3HeartbeatRequest struct {
-	WorkerID string          `json:"worker_id"`
-	State    string          `json:"state"`
-	Metadata json.RawMessage `json:"metadata"`
-	Kinds    []string        `json:"kinds"`
+	WorkerID string `json:"worker_id"`
+	State    string `json:"state"`
+	// WorkerName 是节点的名称，与 metadata 平级的独立字段（ADR-0005 §1.1）。
+	// 用 string 而不是 *string：省略等价空串，心跳整体替换名称，指针只会多出
+	// 一条 NULL 分支而没有收益（tech design §3.1）。
+	WorkerName string          `json:"worker_name"`
+	Metadata   json.RawMessage `json:"metadata"`
+	Kinds      []string        `json:"kinds"`
 }
 
 func (h *v3Handler) heartbeat(w http.ResponseWriter, r *http.Request) {
@@ -927,7 +931,9 @@ func (h *v3Handler) heartbeat(w http.ResponseWriter, r *http.Request) {
 	if len(body.Metadata) > 0 {
 		metadata = string(body.Metadata)
 	}
-	if err := h.workers.Heartbeat(r.Context(), body.WorkerID, metadata, kinds); err != nil {
+	// The name is passed through untouched: trimming is the service's single
+	// responsibility, so the handler keeps its decode-and-map-errors role (§3.2).
+	if err := h.workers.Heartbeat(r.Context(), body.WorkerID, body.WorkerName, metadata, kinds); err != nil {
 		h.fail(w, r, err)
 		return
 	}

@@ -172,8 +172,8 @@ func TestV3SchemaTables(t *testing.T) {
 	if err != nil {
 		t.Fatalf("MigrationVersion: %v", err)
 	}
-	if version != 4 {
-		t.Errorf("user_version = %d, want 4", version)
+	if version != 5 {
+		t.Errorf("user_version = %d, want 5", version)
 	}
 }
 
@@ -406,8 +406,8 @@ func TestV3SchemaVersionGuard(t *testing.T) {
 	if !errors.As(err, &versionErr) {
 		t.Fatalf("Migrate error = %v, want *SchemaVersionError", err)
 	}
-	if versionErr.Database != 6 || versionErr.Binary != 4 {
-		t.Errorf("SchemaVersionError = %+v, want database 6 / binary 4", versionErr)
+	if versionErr.Database != 6 || versionErr.Binary != 5 {
+		t.Errorf("SchemaVersionError = %+v, want database 6 / binary 5", versionErr)
 	}
 }
 
