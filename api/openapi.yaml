@@ -720,8 +720,8 @@ paths:
           (`"  build-01\t "` is stored as `build-01`); inner blanks and newlines
           are stored as sent — nothing is folded, nothing is truncated;
         - no length check and no rejection: a long name is accepted with the same
-          204 (stored as sent, never truncated), and so is an empty or omitted
-          one — that is a **clear**, answered 204, never a 400. The
+          204 (stored after that trim, never truncated), and so is an empty or
+          omitted one — that is a **clear**, answered 204, never a 400. The
           32-code-point ceiling is a **client configuration rule** (the agent
           kit's `worker.name`), not a server check;
         - the field is a follower, not a snapshot: the stored value is what
