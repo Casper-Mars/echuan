@@ -371,10 +371,12 @@ paths:
         - leased and the node is unnamed: `worker_id` is present and
           `worker_name` is present as `""` — an empty name is a value, not a
           missing key, so "unnamed node" stays distinguishable from "no node";
-        - leased but the node's registry row has already been retired by
-          `worker_retention`: `worker_name` is absent (the join yields NULL) while
-          `worker_id` remains, and the card still answers 200 — pruning a node
-          must never break a lease.
+        - leased but the node's registry row is gone: `worker_name` is absent (the
+          join yields NULL) while `worker_id` remains, and the card still answers
+          200 — a missing node row must never break a lease. This state cannot come
+          from `worker_retention`: the reclaimer only deletes rows with
+          `current_task_id IS NULL`, so a leased row is never pruned, and only an
+          out-of-band delete (a manual `DELETE`, a restore) produces it.
 
         Because the value is joined live, a node that renames itself and
         heartbeats again shows the new name on the next read of the very same

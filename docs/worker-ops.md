@@ -232,7 +232,9 @@ SELECT ordinal, status, COUNT(*) FROM project_stages WHERE project_id = ? GROUP 
   也不做「metadata 里没名称就回退读 name」这种兜底。历史客户端在 `metadata` 里写过的 `{"name": …}` 升级后原样留在文档里，
   但它**不会**变成名称，别指望平台去捞。
 - **不是可空列**。「未命名」只有一种表示：**空串**。消费方分支一次就够，不用处理 NULL。任务卡上「空串」与「键不出现」
-  是两件事：空串 = 持卡节点没命名；键不出现 = 这张卡当前没有持卡者（或节点行已被保留期清掉）。
+  是两件事：空串 = 持卡节点没命名；键不出现 = 这张卡当前没有持卡者，或者持卡节点的注册行被**带外删除**了
+  （手工 `DELETE` / 数据恢复）。`worker_retention` **不会**造成这个状态：清理条件是
+  `current_task_id IS NULL`，持卡行永远不会被保留期删掉。
 
 **服务端做什么、不做什么**（`internal/app/v3/worker.go` 的 `Heartbeat` 与 `internal/api/v3_handlers.go`）：
 
@@ -571,13 +573,17 @@ host 上的 agent 插件（`@casper-mars/dsh-echuan`，下称 kit）在心跳里
 
 ### 7.3 每台 host 写完怎么验（三条都过才算成）
 
-本节与 §7.4 的命令按**标准 compose 部署**写：宿主 `127.0.0.1:8721` → 容器内 `127.0.0.1:8720`
-（`docker-compose.yml` 的 `127.0.0.1:${ECHUAN_PORT:-8721}:8720`，见 `docs/deploy.md` §1，与本手册其它例子同口径）。
-**裸机直接跑二进制**时是本手册 §1 的默认 `listen: 127.0.0.1:8720`。两种部署只差下面这一行，后面所有命令都读这个变量：
+下面所有命令都从 `$ECHUAN_URL` 取地址，**端口以你启动时用的配置文件里的 `listen` 为准**：
+
+- **标准 compose 部署**：宿主 `127.0.0.1:8721` → 容器内 `127.0.0.1:8720`
+  （`docker-compose.yml` 的 `127.0.0.1:${ECHUAN_PORT:-8721}:8720`，见 `docs/deploy.md` §1），从宿主看就是 `:8721`；
+- **裸机直接跑二进制**：看 `-config` 那份 YAML。仓库样例 `configs/echuan.yaml` 写的是 `listen: "127.0.0.1:8721"`，
+  README 正是用它启动的，所以多半也是 `:8721`；只有**不写** `listen` 时才回落到内置默认 `127.0.0.1:8720`
+  （本手册 §1 表格「默认值」列）。拿不准就直接看配置：`grep -n '^listen:' <你的配置文件>`。
 
 ```bash
-ECHUAN_URL=http://127.0.0.1:8721     # 标准 compose 部署（宿主 8721 → 容器 8720）
-# ECHUAN_URL=http://127.0.0.1:8720   # 裸机直接跑二进制时改成这一行（注释掉上面那行）
+ECHUAN_URL=http://127.0.0.1:8721     # compose 宿主端口，也等于 configs/echuan.yaml 里的 listen
+# ECHUAN_URL=http://127.0.0.1:8720   # 仅当你的配置文件没写 listen（回落到内置默认 8720）时才用它
 ```
 
 1. **patch 真的被读到了**：进程启动 stderr 里没有「patch 指定的条目不存在」之类的警告。id 拼错**不会**让启动失败，
@@ -595,7 +601,7 @@ ECHUAN_URL=http://127.0.0.1:8721     # 标准 compose 部署（宿主 8721 → �
 ### 7.4 覆盖率怎么读（已命名 host 数 / 总数）
 
 「覆盖率」= 当前注册表里**有名字的行数 / 总行数**。命令里的 `$ECHUAN_URL` 就是 §7.3 定的那个变量
-（compose 部署 `127.0.0.1:8721`／裸机二进制 `127.0.0.1:8720`）。两个口径，挑一个：
+（compose 宿主端口与 `configs/echuan.yaml` 的 `listen` 都是 `:8721`）。两个口径，挑一个：
 
 **A. 走接口**（推荐；不碰数据目录，离线行也照数）
 
@@ -621,7 +627,12 @@ curl -sS "$ECHUAN_URL/v1/workers?limit=200" \
 
 **B. 读库**（巡检脚本 / 平台没起时用；`sqlite3` 已在运维镜像里）
 
+先把数据目录指到你**实际用的那个**：compose 部署是 `docs/deploy.md` 的 `$HOME/echuan-v2-data`
+（**不是**内置默认 `$HOME/.echuan`），裸机是你配置里 `data_dir` 的值。不先 export 就会让 `sqlite3` 在错的位置
+新建一个空库，然后报 `no such table: workers`——看着像表丢了，其实读错目录了。
+
 ```bash
+# export ECHUAN_DATA_DIR=$HOME/echuan-v2-data    # ← 先改成你实际的数据目录（裸机看配置里的 data_dir）
 sqlite3 "${ECHUAN_DATA_DIR:-$HOME/.echuan}/state.db" \
   "SELECT COALESCE(SUM(worker_name <> ''),0) || ' / ' || COUNT(*) FROM workers;"
 ```
@@ -631,7 +642,9 @@ sqlite3 "${ECHUAN_DATA_DIR:-$HOME/.echuan}/state.db" \
 - **分母是当前注册表的行数**，不是历史 host 数：离线且不持卡的节点过了 `worker_retention` 会被删（§4.2），
   一台长期不心跳的 host 会让分母变小、覆盖率虚高——所以有「只看在线行」那条；
 - **列表一页缺省 100 行**（`limit` 缺省 100）：host 多于 100 台时 A 的三个读数只数一页，调大 `limit` 或用 B；
-- **分母含重名行**：两台同名各算一行，平台不做唯一约束。
+- **分母含重名行**：两台同名各算一行，平台不做唯一约束；
+- **B 只适合停机态**：平台在运行时，外部 `sqlite3` 读同一个 WAL 库可能拿到旧快照（实测出现过接口一百多行、库里只有
+  几行的偏差），要实时口径就用 A；B 的数字与 A 差得多时，先确认是不是这个原因，别急着判定数据丢了。
 
 ### 7.5 已知缺口
 
