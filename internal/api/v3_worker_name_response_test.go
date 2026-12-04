@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"strings"
@@ -17,8 +18,10 @@ import (
 //     node;
 //   - the value is not processed at this layer: a 40-code-point name, an inner
 //     newline and an inner tab come back exactly as stored. The trim lives in
-//     the heartbeat write path (§3.2); folding and truncation are the front
-//     end's single job (AC8);
+//     the heartbeat write path (§3.2), which is also why the "no second trim"
+//     half needs a row dirtied behind the API's back — see
+//     TestWorkerNameIsNotTrimmedAtTheInterface; folding and truncation are the
+//     front end's single job (AC8);
 //   - list and detail carry the same bytes for the same row, because the field
 //     is declared once on v3WorkerResponse and rendered once in workerDTO.
 //
@@ -62,6 +65,19 @@ func (a *apiServer) detailWorkerField(t *testing.T, workerID, field string) json
 		t.Fatalf("detail %s has no %q key: %s", workerID, field, payload)
 	}
 	return raw
+}
+
+// setWorkerName rewrites workers.worker_name behind the API's back. The heartbeat
+// path trims the name on write (§3.2), so a value with surrounding blanks can only
+// reach the column this way — and that dirty row is the only fixture that can tell
+// "the interface layer passes the column through" from "it trims a second time".
+// Same precedent as setWorkerMetadata (v3_worker_metadata_test.go:33).
+func (a *apiServer) setWorkerName(t *testing.T, workerID, name string) {
+	t.Helper()
+	if _, err := a.store.Write().ExecContext(context.Background(),
+		`UPDATE workers SET worker_name = ? WHERE worker_id = ?`, name, workerID); err != nil {
+		t.Fatalf("update worker_name %s: %v", workerID, err)
+	}
 }
 
 // servedNames returns the raw worker_name of one row from both public shapes, so
@@ -133,11 +149,14 @@ func TestWorkerDetailCarriesWorkerNameKey(t *testing.T) {
 	}
 }
 
-// TestWorkerListAndDetailWorkerNameAgree is card acceptance 2, equality half, and
-// the structural lock: one row read through the list and through ?id= must carry
-// byte-identical worker_name. It is a regression lock on "one declaration, one
-// renderer" — re-declaring the field on v3WorkerDetailResponse would compile and
-// then drift here.
+// TestWorkerListAndDetailWorkerNameAgree is card acceptance 2, equality half: one
+// row read through the list and through ?id= must carry byte-identical
+// worker_name. It is a regression lock on "the two shapes render the same value":
+// if either renderer starts diverging — a detail-side field resolved elsewhere, a
+// second read, a formatted copy — this case goes red. It cannot prove the field
+// is declared only once; that is v3WorkerResponse's single declaration in
+// v3_handlers.go, and a faithful duplicate on v3WorkerDetailResponse would still
+// agree here.
 func TestWorkerListAndDetailWorkerNameAgree(t *testing.T) {
 	a := newAPIServer(t)
 	// 40 code points and inner control characters are the shapes the two shapes
@@ -172,7 +191,9 @@ func TestWorkerNameIsServedUntouched(t *testing.T) {
 	a := newAPIServer(t)
 
 	// 40 runes, 120 bytes: past the client's 32-code-point budget, so a byte- or
-	// rune-based truncation anywhere on the path shows up in the count.
+	// rune-based truncation anywhere on the read path shows up in the comparison
+	// below. This is the fixture's own check — it guards the fixture, not the
+	// endpoint.
 	long := strings.Repeat("界", 40)
 	if got := utf8.RuneCountInString(long); got != 40 {
 		t.Fatalf("fixture is %d code points, want 40", got)
@@ -188,19 +209,39 @@ func TestWorkerNameIsServedUntouched(t *testing.T) {
 
 	for _, tc := range cases {
 		list, detail := servedNames(t, a, tc.workerID)
+		// Raw bytes against the encoding of what the client reported: a truncation
+		// (32 of the 40 code points), a folded newline or an appended ellipsis all
+		// change these bytes. The fixture's own code-point count is checked above,
+		// so the "40 in, 40 out" claim rides on this one comparison instead of a
+		// second assertion that could only ever fail together with it.
 		for _, got := range []struct{ shape, value string }{{"list", list}, {"detail", detail}} {
-			var value string
-			if err := json.Unmarshal([]byte(got.value), &value); err != nil {
-				t.Fatalf("%s worker_name = %s, want a JSON string: %v", got.shape, got.value, err)
+			if got.value != quoteJSON(tc.name) {
+				t.Errorf("%s worker_name = %s, want %s verbatim (no truncation, no folding, no trim)",
+					got.shape, got.value, quoteJSON(tc.name))
 			}
-			if value != tc.name {
-				t.Errorf("%s worker_name = %q, want %q verbatim (no truncation, no folding, no trim)",
-					got.shape, value, tc.name)
-			}
-			if utf8.RuneCountInString(value) != utf8.RuneCountInString(tc.name) {
-				t.Errorf("%s worker_name has %d code points, want %d",
-					got.shape, utf8.RuneCountInString(value), utf8.RuneCountInString(tc.name))
-			}
+		}
+	}
+}
+
+// TestWorkerNameIsNotTrimmedAtTheInterface is card acceptance 3's sharpest edge:
+// the interface layer must not trim. Every other fixture in this file is written
+// through the heartbeat, and that path already trims (§3.2), so a second
+// TrimSpace in workerDTO would leave all of them green — the row has to be
+// dirtied behind the API's back for the difference to be observable.
+func TestWorkerNameIsNotTrimmedAtTheInterface(t *testing.T) {
+	a := newAPIServer(t)
+	a.registerWorker(t, "w_dirty_name")
+
+	for _, dirty := range []string{"  build-01  ", "\tbuild-02\n", " build\n03 "} {
+		a.setWorkerName(t, "w_dirty_name", dirty)
+		// Both shapes, raw bytes: a trim (or a fold of the inner newline) on the
+		// read path shows up as a byte difference, and only here.
+		list, detail := servedNames(t, a, "w_dirty_name")
+		if list != quoteJSON(dirty) {
+			t.Errorf("stored %q → list worker_name = %s, want the stored bytes untouched", dirty, list)
+		}
+		if detail != quoteJSON(dirty) {
+			t.Errorf("stored %q → detail worker_name = %s, want the stored bytes untouched", dirty, detail)
 		}
 	}
 }
@@ -218,16 +259,25 @@ func TestWorkerNameFollowsTheLatestHeartbeat(t *testing.T) {
 	assertServedName(t, a, "w_rename", "build-02")
 }
 
-// TestWorkerNameSurvivesMetadataOnlyHeartbeat is card acceptance 5 (AC5): a
-// heartbeat that only changes metadata leaves the name alone. The metadata
-// assertion is what keeps the case falsifiable — without it the second heartbeat
-// could have been dropped entirely and the name assertion would still pass.
-func TestWorkerNameSurvivesMetadataOnlyHeartbeat(t *testing.T) {
+// TestWorkerNameSurvivesSameNameHeartbeatWithNewMetadata is card acceptance 5
+// (AC5): a heartbeat that reports the same name while only its metadata changes
+// leaves the name alone — read once before and once after, on both shapes. The
+// metadata assertion is what keeps the case falsifiable: without it a second
+// heartbeat that never landed would leave the name assertion green.
+//
+// The neighbouring branch — a heartbeat that omits worker_name, which §3.2 makes
+// clear the stored name — is deliberately not covered here: it is card 2's
+// write-side case (TestHeartbeatClearsWorkerNameOnMissingOrBlank,
+// v3_worker_name_api_test.go:80), and this card reads what the endpoints serve.
+func TestWorkerNameSurvivesSameNameHeartbeatWithNewMetadata(t *testing.T) {
 	a := newAPIServer(t)
 
 	a.heartbeatWorkerWithName(t, "w_meta", "build-01", json.RawMessage("{\"host\":\"mac\",\"os\":\"linux\"}"))
-	a.heartbeatWorkerWithName(t, "w_meta", "build-01", json.RawMessage("{\"os\":\"linux\"}"))
+	// 改前：种子的名称已经在两个出参上。
+	assertServedName(t, a, "w_meta", "build-01")
 
+	a.heartbeatWorkerWithName(t, "w_meta", "build-01", json.RawMessage("{\"os\":\"linux\"}"))
+	// 改后：名称不变，metadata 换成新文档。
 	assertServedName(t, a, "w_meta", "build-01")
 	if got := string(a.detailWorkerField(t, "w_meta", "metadata")); got != "{\"os\":\"linux\"}" {
 		t.Errorf("metadata = %s, want {\"os\":\"linux\"} (the second heartbeat must have landed)", got)
