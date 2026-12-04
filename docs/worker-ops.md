@@ -238,7 +238,7 @@ SELECT ordinal, status, COUNT(*) FROM project_stages WHERE project_id = ? GROUP 
 
 | 环节 | 服务端行为 |
 |---|---|
-| 长度 | **不校验**：任何 trim 后非空的名称都收（204），超长不报错、**不截断** |
+| 长度 | **不校验也不拒绝**：不检查长度（超长照收、不截断、不报错）；空串或省略同样收（204）——那是**清空**，不是 400 |
 | 空白 | 写入前**只 trim 一次前后空白**（`strings.TrimSpace`）；内部空格、换行原样保留，**不折叠** |
 | 整体替换 | 与 `kinds` / `metadata` 同语义：每次心跳整体覆盖，不做合并 |
 | 读取 | 原样搬运存储值：接口层不截断、不折叠、不 trim |
@@ -503,18 +503,25 @@ host 上的 agent 插件（`@casper-mars/dsh-echuan`，下称 kit）在心跳里
    心跳恒发 `worker_name`，未命名发空串），随下一个 kit 版本发布。**判据是 host 上实际装的副本，不是本仓源码**：
    `~/.dsh/profiles/<profile>/node_modules/@casper-mars/dsh-echuan/package.json` 的版本 + 它的 `lib/` 里有没有这个键。
    老版本没有该键时，写进配置是无效写入（能否被 schema 拒取决于那一版，别依赖它报错）。
-3. **各 host 写配置**：把该 host 的 kit 依赖升级到含该键的版本 → 在 home 级 patch 里写 `worker.name` → 重启 → 按 §7.3 验。
+3. **各 host 写配置**：把该 host 的 kit 依赖升级到含该键的版本 → 在**你现有 echuan 条目所在的那层 patch** 里写 `worker.name` → 重启 → 按 §7.3 验。
 
 两处 pin 点（每台 host 各有一份，都在 host 上，不在本仓）：
 
 | 东西 | 位置 | 形态 |
 |---|---|---|
-| kit 版本 | `~/.dsh/profiles/<profile>/package.json` 的 `dependencies["@casper-mars/dsh-echuan"]` | **精确版本**（插件管理器用 `saveExact` 写入：形如 `"0.11.0"`，不是 `^0.11.0`）；同目录 `pnpm-lock.yaml` 是实际安装的副本 |
-| 名称 | `~/.dsh/cordis.patch.yml`（home 级 patch，在所有组合包层**之后**应用）里 `- id: echuan` 条目的 `config.worker.name` | 非空字符串，见 §7.2 |
+| kit 版本 | `~/.dsh/profiles/<profile>/package.json` 的 `dependencies["@casper-mars/dsh-echuan"]` | **精确版本**：插件管理器用 `saveExact` 写入，形如 `<含该键的版本>`（三段数字，不带 `^` / `~` 前缀）；同目录 `pnpm-lock.yaml` 是实际安装的副本 |
+| 名称 | patch 层里 `- id: echuan` 条目的 `config.worker.name`，两层都合法：**profile 级** `~/.dsh/profiles/<profile>/cordis.patch.yml`（kit/README.md 教的写法）或 **home 级** `~/.dsh/cordis.patch.yml`（在 profile 层之后应用，压过它） | 非空字符串，见 §7.2 |
 
-> ⚠️ home 级 patch 是 **tweak 层：替换该条目的整份 `config`，不是深合并**。写的时候要把**要保留的字段一起重述**
-> （`worker.presetByKind` / `worker.poll.enable` / `worker.metadata` / `worker.exclude` 等），漏掉的字段回落 kit 默认值。
-> 「加了个名字，结果 preset 路由被清回默认表」就是这一步漏了。
+> ⚠️ 两条一起看，配错就在这里：
+>
+> 1. **patch 条目是 tweak 层：替换该条目的整份 `config`，不是深合并**，所以要把**要保留的字段一起重述**，漏掉的回落 kit 默认值；
+> 2. **层级照抄 kit 的 schema**（`kit/src/config.ts`，完整例子见 `kit/README.md` 的配置段）：
+>    顶层是 `baseUrl` / `actor` / `requestTimeoutMs` / `exclude` / `worker`；`worker` 下面才是
+>    `name` / `presetByKind` / `poll.enable` / `sessionKey` / `metadata`。**把 `presetByKind` 写在 `config:` 顶层是未知键**，
+>    后果正是「加了个名字，结果 preset 路由被清回默认表」。
+>
+> 还有一层容易漏：**同一个 id 的条目在哪一层，就在哪一层写**。profile 级写过 `- id: echuan` 的 `config`，home 级再写一份会
+> **整份替换**掉它（反之亦然）——不要在两层各写半份，否则你重述的那半份会被另一层盖掉。你现有 echuan 条目在哪一层就写哪一层。
 
 ### 7.2 三台 host：键与值形态
 
@@ -522,7 +529,7 @@ host 上的 agent 插件（`@casper-mars/dsh-echuan`，下称 kit）在心跳里
 
 | host | 配置位置 | 键 | 值形态 |
 |---|---|---|---|
-| host-a | `~/.dsh/cordis.patch.yml` | `- id: echuan` → `config.worker.name` | 这台 host 的稳定短名（示例 `host-a`） |
+| host-a | profile 级 `~/.dsh/profiles/<profile>/cordis.patch.yml`，或 home 级 `~/.dsh/cordis.patch.yml`（**写在你现有 echuan 条目的那一层**，见 §7.1 的 ⚠️） | `- id: echuan` → `config.worker.name` | 这台 host 的稳定短名（示例 `host-a`） |
 | host-b | 同上 | 同上 | 同上（示例 `host-b`） |
 | host-c | 同上 | 同上 | 同上（示例 `host-c`） |
 
@@ -531,19 +538,28 @@ host 上的 agent 插件（`@casper-mars/dsh-echuan`，下称 kit）在心跳里
 每台 host 的形状（示例以 host-a 为例）：
 
 ```yaml
-# ~/.dsh/cordis.patch.yml —— 每台一份，只有 name 不同
+# <现有 echuan 条目所在的那一层>/cordis.patch.yml —— 每台 host 一份，只有 name 不同
 - id: echuan
   config:
+    # ── 顶层（config 直属）：这几个都是 kit schema 的顶层键 ──
+    baseUrl: http://127.0.0.1:8721   # 平台地址；裸机跑二进制时是 :8720
+    actor: agent:echuan
+    requestTimeoutMs: 35000
+    exclude: []                      # 不注册的工具名：顶层，不在 worker 下
+    # ── worker 下：名称与角色路由都在这一层 ──
     worker:
-      name: host-a            # 这台 host 自己的名字
-    presetByKind:             # ← 重述现有配置：patch 替换整份 config，漏了会回落默认表
-      requirement: pm         # 下面是 kit 的默认表；这台 host 改过哪些就照它的现配置抄
-      design: cto
-      breakdown: cto
-      dev: dev-leader
-      orchestrate: orchestrator
-      settle: orchestrator
-    # …这台 host 现有的其余键照抄过来（worker.poll.enable / worker.metadata / exclude / baseUrl …）
+      name: host-a                   # ← 本卡要加的就是这一行
+      poll:
+        enable: true
+      presetByKind:                  # ← 重述现有配置：patch 替换整份 config，漏了会回落默认表
+        requirement: pm              # 下面是 kit 的默认表；这台 host 改过哪些就照它的现配置抄
+        design: cto
+        breakdown: cto
+        dev: dev-leader
+        orchestrate: orchestrator
+        settle: orchestrator
+      # sessionKey / metadata 也在 worker 下，按这台 host 的现配置抄
+      # 键即本 worker 声明的类型 name（心跳上报的 kinds），不单独配置 kinds
 ```
 
 值形态四条（都是约定，平台一条都不校验）：
@@ -555,12 +571,21 @@ host 上的 agent 插件（`@casper-mars/dsh-echuan`，下称 kit）在心跳里
 
 ### 7.3 每台 host 写完怎么验（三条都过才算成）
 
+本节与 §7.4 的命令按**标准 compose 部署**写：宿主 `127.0.0.1:8721` → 容器内 `127.0.0.1:8720`
+（`docker-compose.yml` 的 `127.0.0.1:${ECHUAN_PORT:-8721}:8720`，见 `docs/deploy.md` §1，与本手册其它例子同口径）。
+**裸机直接跑二进制**时是本手册 §1 的默认 `listen: 127.0.0.1:8720`。两种部署只差下面这一行，后面所有命令都读这个变量：
+
+```bash
+ECHUAN_URL=http://127.0.0.1:8721     # 标准 compose 部署（宿主 8721 → 容器 8720）
+# ECHUAN_URL=http://127.0.0.1:8720   # 裸机直接跑二进制时改成这一行（注释掉上面那行）
+```
+
 1. **patch 真的被读到了**：进程启动 stderr 里没有「patch 指定的条目不存在」之类的警告。id 拼错**不会**让启动失败，
    只在 stderr 打一行，然后照常启动、名称照常为空——这是最容易误判成「配置生效了」的情况。反过来，如果启不来，
    先看 `worker.name` 是不是超了 32 码点（kit 抛 `TypeError`，文案里回显前 32 码点）；
 2. **平台侧读到了名字**（先确认这个 `worker_id` 是这台 host 的，`worker_id` 由客户端生成，不要猜）：
    ```bash
-   curl -sS --get --data-urlencode 'id=w_<host>' 'http://127.0.0.1:8720/v1/workers' | jq -r '.worker_name'
+   curl -sS --get --data-urlencode 'id=w_<host>' "$ECHUAN_URL/v1/workers" | jq -r '.worker_name'
    ```
    期望输出 = 配置里写的那串名字；
 3. **覆盖率涨了**：跑 §7.4 第一条命令，「已命名」比改之前多一。
@@ -569,26 +594,27 @@ host 上的 agent 插件（`@casper-mars/dsh-echuan`，下称 kit）在心跳里
 
 ### 7.4 覆盖率怎么读（已命名 host 数 / 总数）
 
-「覆盖率」= 当前注册表里**有名字的行数 / 总行数**。两个口径，挑一个：
+「覆盖率」= 当前注册表里**有名字的行数 / 总行数**。命令里的 `$ECHUAN_URL` 就是 §7.3 定的那个变量
+（compose 部署 `127.0.0.1:8721`／裸机二进制 `127.0.0.1:8720`）。两个口径，挑一个：
 
 **A. 走接口**（推荐；不碰数据目录，离线行也照数）
 
 ```bash
-curl -sS "http://127.0.0.1:8720/v1/workers?limit=200" \
+curl -sS "$ECHUAN_URL/v1/workers?limit=200" \
   | jq -r '.items | "已命名 \(([.[]|select(.worker_name!="")]|length)) / 总数 \(length)"'
 ```
 
 逐行看谁还空着（`(未命名)` 的就是 §7.2 还没写或没生效的那台）：
 
 ```bash
-curl -sS "http://127.0.0.1:8720/v1/workers?limit=200" \
+curl -sS "$ECHUAN_URL/v1/workers?limit=200" \
   | jq -r '.items[] | "\(.worker_id)\t\(if .worker_name=="" then "(未命名)" else .worker_name end)\t\(.presence)"'
 ```
 
 只看在线行（滚动期用它，离线行会让分母虚高）：
 
 ```bash
-curl -sS "http://127.0.0.1:8720/v1/workers?limit=200" \
+curl -sS "$ECHUAN_URL/v1/workers?limit=200" \
   | jq -r '.items | [.[]|select(.presence=="active")] as $on
            | "已命名 \([$on[]|select(.worker_name!="")]|length) / 在线总数 \($on|length)"'
 ```
