@@ -8,11 +8,17 @@ import (
 )
 
 // Issue #269 card 2/7: POST /v1/workers/heartbeat accepts worker_name as a
-// first-class field beside metadata (ADR-0005 §1.1, tech design §3.1) and the
-// cleaning of that value happens in exactly one place, WorkerService.Heartbeat
-// (tech design §3.2). These cases pin the HTTP face of that contract: what the
-// status code is, what the body is, which 400 the strict decoder answers with,
-// and what actually reaches the row.
+// first-class field beside metadata (ADR-0005 §1.1, tech design §3.1), and the
+// value a heartbeat reports replaces the stored name wholesale after the service
+// trims it (tech design §3.2). These cases pin the HTTP face of that contract:
+// the field is accepted, the handler passes the value through untouched, and a
+// bad field is answered with a 400 whose details name worker_name.
+//
+// Division of labour with the service layer (internal/app/v3/worker_name_test.go
+// :55 and :79): the cleaning rules themselves — trim the ends, keep inner blanks,
+// keep a 40-code-point name untruncated — are pinned there, at the boundary that
+// owns them. The cases below reuse those shapes as end-to-end fixtures, so this
+// file adds the pass-through evidence rather than a second guard on §3.2.
 //
 // The value is read back through the service, not through GET /v1/workers: the
 // response key worker_name is card 3/7 (tech design §3.3) and is deliberately
@@ -27,19 +33,16 @@ func heartbeatBody(workerID string) map[string]any {
 	return map[string]any{"worker_id": workerID, "kinds": []string{"dev"}}
 }
 
-// heartbeatOK sends one heartbeat and requires the 204-empty-body contract
-// unchanged by this field, returning the trimmed name the row now holds.
+// heartbeatOK sends one heartbeat that must answer 204 and returns the name the
+// row now holds. The empty body of a 204 is net/http's own doing (WriteHeader
+// plus the length fix-up in the transport, which forbids a length on 204), not
+// something a test can guard, so the only thing asserted here is the status code
+// the endpoint promises.
 func (a *apiServer) heartbeatOK(t *testing.T, workerID string, body map[string]any) string {
 	t.Helper()
 	resp, payload := a.do(t, http.MethodPost, "/v1/workers/heartbeat", body)
 	if resp.StatusCode != http.StatusNoContent {
 		t.Fatalf("heartbeat %s = %d (%s), want 204", workerID, resp.StatusCode, payload)
-	}
-	if len(payload) != 0 {
-		t.Fatalf("heartbeat %s body = %q, want empty", workerID, payload)
-	}
-	if resp.ContentLength > 0 {
-		t.Errorf("heartbeat %s content-length = %d, want 0", workerID, resp.ContentLength)
 	}
 	return a.storedWorkerName(t, workerID)
 }
@@ -55,9 +58,9 @@ func (a *apiServer) storedWorkerName(t *testing.T, workerID string) string {
 	return worker.WorkerName
 }
 
-// TestHeartbeatAcceptsWorkerName is AC1: a heartbeat carrying worker_name with
-// surrounding blanks answers 204 with an empty body, and the row holds the value
-// with those blanks gone.
+// TestHeartbeatAcceptsWorkerName is task acceptance 1 (tech design §3.1): a
+// heartbeat carrying worker_name is accepted with 204, and the row holds the
+// value as the service leaves it — ends trimmed, nothing else changed.
 func TestHeartbeatAcceptsWorkerName(t *testing.T) {
 	a := newAPIServer(t)
 
@@ -68,11 +71,12 @@ func TestHeartbeatAcceptsWorkerName(t *testing.T) {
 	}
 }
 
-// TestHeartbeatClearsWorkerNameOnMissingOrBlank is AC2: the field omitted, the
-// empty string and pure whitespace (spaces, tabs, newlines) all answer 204 and
-// all leave the empty string behind, because the report replaces the name
-// wholesale (ADR-0005 §1.4). Each case starts from a named row so "cleared"
-// cannot be confused with "never written".
+// TestHeartbeatClearsWorkerNameOnMissingOrBlank is task acceptance 2 (tech
+// design §3.2, the storage face of the PRD's "unnamed falls back to the id"
+// rule): the field omitted, the empty string and pure whitespace (spaces, tabs,
+// newlines) all answer 204 and all leave the empty string behind, because the
+// report replaces the name wholesale (ADR-0005 §1.4). Each case starts from a
+// named row so "cleared" cannot be confused with "never written".
 func TestHeartbeatClearsWorkerNameOnMissingOrBlank(t *testing.T) {
 	cases := []struct {
 		name   string
@@ -108,12 +112,13 @@ func TestHeartbeatClearsWorkerNameOnMissingOrBlank(t *testing.T) {
 	}
 }
 
-// TestHeartbeatWorkerNameIsNotNormalisedByTheHandler is the "cleaning happens
-// once, in the service" half of the card: the handler neither rejects, nor
-// truncates, nor folds an over-long or multi-line name. Inner whitespace
-// survives verbatim (ADR-0005: folding is the display layer's job) and the value
-// keeps its full length, so the only transformation visible end to end is the
-// service's TrimSpace.
+// TestHeartbeatWorkerNameIsNotNormalisedByTheHandler is what this layer can
+// prove about the handler: beyond decoding and mapping the decoder error it does
+// no processing of its own — it does not fold blanks, does not truncate an
+// over-long name and does not rewrite the value. That the trim happens exactly
+// once is not observable here (a handler that also trimmed would store the same
+// bytes); that claim is pinned at the service boundary, in
+// internal/app/v3/worker_name_test.go:55.
 func TestHeartbeatWorkerNameIsNotNormalisedByTheHandler(t *testing.T) {
 	a := newAPIServer(t)
 
@@ -135,10 +140,10 @@ func TestHeartbeatWorkerNameIsNotNormalisedByTheHandler(t *testing.T) {
 	}
 }
 
-// TestHeartbeatRejectsUnknownField is AC3: DisallowUnknownFields stays on for
-// this endpoint, so a misspelt worker_name is a 400 naming the unknown key and
-// never a silently ignored field (which would clear the stored name behind the
-// client's back).
+// TestHeartbeatRejectsUnknownField is task acceptance 3 (tech design §3.1, over
+// the decoder every endpoint shares): DisallowUnknownFields stays on here, so a
+// misspelt worker_name is a 400 naming the unknown key and never a silently
+// ignored field (which would clear the stored name behind the client's back).
 func TestHeartbeatRejectsUnknownField(t *testing.T) {
 	a := newAPIServer(t)
 	seed := heartbeatBody("w_typo")
@@ -157,8 +162,10 @@ func TestHeartbeatRejectsUnknownField(t *testing.T) {
 	if errBody.Code != "invalid_argument" {
 		t.Errorf("code = %q, want invalid_argument", errBody.Code)
 	}
+	// t.Fatalf, not Errorf: the next assertion indexes Details[0], and an empty
+	// list must fail readably instead of panicking the whole test binary.
 	if len(errBody.Details) != 1 || errBody.Details[0].Field != "worker_nam" {
-		t.Errorf("details = %+v, want one entry with field=worker_nam", errBody.Details)
+		t.Fatalf("details = %+v, want one entry with field=worker_nam", errBody.Details)
 	}
 	if !strings.Contains(errBody.Details[0].Reason, "unknown field") {
 		t.Errorf("reason = %q, want it to say the field is unknown", errBody.Details[0].Reason)
@@ -169,9 +176,10 @@ func TestHeartbeatRejectsUnknownField(t *testing.T) {
 	}
 }
 
-// TestHeartbeatRejectsWorkerNameTypeErrors is AC4: the field is really decoded,
-// so a number or an array in worker_name is a 400 whose details[0].field is
-// worker_name itself — not a generic body error, and not a coerced value.
+// TestHeartbeatRejectsWorkerNameTypeErrors is task acceptance 4 (tech design
+// §3.1): the field is really decoded, so a number or an array in worker_name is a
+// 400 whose details[0].field is worker_name itself — not a generic body error,
+// and not a coerced value.
 func TestHeartbeatRejectsWorkerNameTypeErrors(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
@@ -194,8 +202,10 @@ func TestHeartbeatRejectsWorkerNameTypeErrors(t *testing.T) {
 			if errBody.Code != "invalid_argument" {
 				t.Errorf("code = %q, want invalid_argument", errBody.Code)
 			}
+			// t.Fatalf for the same reason as the unknown-field case: the reason
+			// assertion below indexes Details[0].
 			if len(errBody.Details) != 1 || errBody.Details[0].Field != "worker_name" {
-				t.Errorf("details = %+v, want one entry with field=worker_name", errBody.Details)
+				t.Fatalf("details = %+v, want one entry with field=worker_name", errBody.Details)
 			}
 			if !strings.Contains(errBody.Details[0].Reason, "wrong type") {
 				t.Errorf("reason = %q, want it to name the type mismatch", errBody.Details[0].Reason)
