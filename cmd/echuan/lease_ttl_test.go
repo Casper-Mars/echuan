@@ -63,7 +63,7 @@ func TestConfigLeaseTTLReachesClaimAndWorkerService(t *testing.T) {
 
 	projectID := seedWiringProject(t, st, "LTTL")
 	ctx := context.Background()
-	if err := workerService.Heartbeat(ctx, "w_ttl", "", []enum.TaskKind{enum.Dev}); err != nil {
+	if err := workerService.Heartbeat(ctx, "w_ttl", "", "", []enum.TaskKind{enum.Dev}); err != nil {
 		t.Fatalf("heartbeat: %v", err)
 	}
 	if _, err := taskService.CreateTask(ctx, appv3.CreateTaskRequest{

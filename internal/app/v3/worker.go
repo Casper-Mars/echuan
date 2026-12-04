@@ -75,8 +75,16 @@ func (s *WorkerService) WithRhythm(workerTTL, heartbeatInterval, leaseTTL time.D
 // publishes on the detail endpoint.
 func (s *WorkerService) Rhythm() Rhythm { return s.rhythm }
 
-// Heartbeat registers or refreshes a worker and replaces its kinds.
-func (s *WorkerService) Heartbeat(ctx context.Context, workerID, metadata string, kinds []enum.TaskKind) error {
+// Heartbeat registers or refreshes a worker, replaces its name and its kinds.
+//
+// workerName is optional: the report replaces the stored name wholesale, so an
+// omitted or blank name clears it (ADR-0005 §1.4 — an old client that never
+// sends the field wipes the name, which is the documented reason the platform
+// has to ship before the client). Trimming happens here and only here; the
+// value is otherwise stored verbatim — no length check, no rejection, no
+// truncation, because the 32-character limit is a client-side startup rule
+// (AC7) and folding whitespace for display is the front end's job (AC8).
+func (s *WorkerService) Heartbeat(ctx context.Context, workerID, workerName, metadata string, kinds []enum.TaskKind) error {
 	if strings.TrimSpace(workerID) == "" {
 		return invalid("worker_id is required")
 	}
@@ -85,8 +93,9 @@ func (s *WorkerService) Heartbeat(ctx context.Context, workerID, metadata string
 			return invalid("kinds: invalid value %d", kind)
 		}
 	}
+	name := strings.TrimSpace(workerName)
 	now := formatTime(s.now())
-	if err := storev3.UpsertWorker(ctx, s.st, workerID, metadata, now); err != nil {
+	if err := storev3.UpsertWorker(ctx, s.st, workerID, metadata, name, now); err != nil {
 		return Translate(err)
 	}
 	if err := storev3.SetWorkerKinds(ctx, s.st, workerID, kinds); err != nil {

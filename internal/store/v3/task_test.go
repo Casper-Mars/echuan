@@ -343,7 +343,7 @@ func TestWorkerBinding(t *testing.T) {
 		t.Fatalf("CreateTask: %v", err)
 	}
 
-	if err := UpsertWorker(ctx, st, "w1", `{"host":"mac"}`, testNow); err != nil {
+	if err := UpsertWorker(ctx, st, "w1", `{"host":"mac"}`, "", testNow); err != nil {
 		t.Fatalf("UpsertWorker: %v", err)
 	}
 	if err := SetWorkerKinds(ctx, st, "w1", []enum.TaskKind{enum.Dev}); err != nil {
@@ -517,7 +517,7 @@ func claimOneTask(t *testing.T, st *storedb.Store, taskID string, kind enum.Task
 	}); err != nil {
 		t.Fatalf("CreateTask %s: %v", taskID, err)
 	}
-	if err := UpsertWorker(ctx, st, workerID, "{}", testNow); err != nil {
+	if err := UpsertWorker(ctx, st, workerID, "{}", "", testNow); err != nil {
 		t.Fatalf("UpsertWorker %s: %v", workerID, err)
 	}
 	if err := SetWorkerKinds(ctx, st, workerID, []enum.TaskKind{kind}); err != nil {
@@ -593,7 +593,7 @@ func TestCancelTaskReleasesOnlyItsHolder(t *testing.T) {
 		}
 	}
 	for _, workerID := range []string{"w_a", "w_b"} {
-		if err := UpsertWorker(ctx, st, workerID, "{}", testNow); err != nil {
+		if err := UpsertWorker(ctx, st, workerID, "{}", "", testNow); err != nil {
 			t.Fatalf("UpsertWorker %s: %v", workerID, err)
 		}
 		if err := SetWorkerKinds(ctx, st, workerID, []enum.TaskKind{enum.Dev}); err != nil {

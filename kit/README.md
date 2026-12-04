@@ -171,6 +171,7 @@ dsh plugin --profile <name> add ./dsh-echuan-0.9.0.tgz
     requestTimeoutMs: 35000               # 单请求超时
     exclude: []                           # 不注册的工具名；默认 [] = 全量 21 个
     worker:
+      name: build-01                      # 节点名称（可选）；trim 后按码点 ≤32，超限启动失败
       poll:
         enable: true                      # 默认关闭；打开才会定时心跳
       presetByKind:                       # 类型 name → preset（角色路由在 worker 侧）
@@ -189,6 +190,8 @@ dsh plugin --profile <name> add ./dsh-echuan-0.9.0.tgz
 - **`worker.presetByKind` 是唯一的角色/能力配置项**：键即本 worker 声明的 `kinds`（能领什么任务），值即拿到任务后挂哪个 preset。心跳上报的 `kinds` 是它的键（派生值），没有独立的 `worker.kinds` 配置——有映射就必然有可接的任务。两个平台类型必须显式写在映射里才会被派到（平台只派 worker 声明过的 kind）。
 - `worker.presetByKind` 为空（`{}`）时**不启动心跳循环**：没有映射就没有可接的 kind，心跳发出去只会每轮 400。此时只 warn 一条，工具仍可正常调用（但 `echuan_task_claim` 因没有 `worker_id` 会在本地拒绝）。
 - `worker.poll.enable=false` 是默认值：不建定时器、零请求；**手动领卡需要先注册**（见上一条）。
+- `worker.name` 是**节点名称**（可选，默认空串 = 未命名），与 `worker.metadata` 平级：心跳体的 `worker_name` **恒带该键**，未配置时发空串。启动时先把首尾空白去掉，再按**码点**计数，上限 **32**（32 个 emoji 也是 32；不是 UTF-16 长度）：**超限直接启动失败**（`TypeError`，报错点明 32 上限、只回显前 32 个码点以免刷屏），客户端**不截断、不改写**你的名字；纯空白等同空串（未命名）。名称为空时不会从 `metadata` 回落。
+- 客户端发版要**晚于**平台心跳入参（`worker_name`）上线：旧平台遇未知字段严格解码会 400，节点会直接掉心跳。
 - `metadata` 序列化后超过 8KiB 时插件**不启动心跳循环**并 warn 一条（不是截断），避免每轮都被平台拒。
 - `exclude` 默认 `[]`（不排除，全量 21 个）；工具名写错或含空白项时**插件激活直接失败**（`TypeError`，错误里列出未知项与合法名单），不会静默少注册。
 - **一个 worker 一个身份，一个项目按角色拆会话**：派单先按 `kind` 查本机

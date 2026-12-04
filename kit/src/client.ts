@@ -35,6 +35,7 @@ import type {
   V3StageList,
   V3Task,
   V3Worker,
+  WorkerHeartbeatRequest,
 } from './v3-types.js'
 
 import {
@@ -759,24 +760,27 @@ export type WorkerState = 'idle' | 'busy'
  */
 export type WorkerPresence = 'active' | 'offline'
 
-/** `POST /v1/workers/heartbeat` 的请求体（`worker_id` 由客户端生成并持久化，必填）。 */
-export interface WorkerHeartbeatInput {
-  worker_id: string
-  state: WorkerState
-  /** 声明可执行的 work item 类别（必填；每次心跳整体覆盖）。 */
-  kinds: readonly WorkItemKind[]
-  metadata: Record<string, unknown>
-}
+/**
+ * `POST /v1/workers/heartbeat` 的请求体（`worker_id` 由客户端生成并持久化，必填）。
+ *
+ * 形状只有一份：{@link WorkerHeartbeatRequest}（`v3-types.ts`）。这里保留本名作为
+ * 对外入口的**类型别名**——`V3Client.heartbeatV3`、`createWorkerClient.heartbeat` 与
+ * `pull-worker` 的心跳循环共用同一份声明，新增字段不必改多处，
+ * `worker_name` 的可选性在各处也必然一致。
+ */
+export type WorkerHeartbeatInput = WorkerHeartbeatRequest
 
 /**
  * worker 注册表详情快照 = `GET /v1/workers?id=<worker_id>` 的响应体。
  *
- * 12 个字段与 `internal/api/v3_handlers.go` 的 `v3WorkerDetailResponse` **逐个对齐**
+ * 13 个字段与 `internal/api/v3_handlers.go` 的 `v3WorkerDetailResponse` **逐个对齐**
  * （多一个少一个都算契约漂移，见 tests/worker-snapshot.spec.ts）：详情 ⊇ 列表，
  * 内嵌指针字段不带 omitempty，所以空闲节点这里是显式 `null` 而不是缺键。
  */
 export interface WorkerSnapshot {
   worker_id: string
+  /** 节点最近一次心跳上报的名称（ADR-0005 §1.1）；未命名为空串，不是缺键。 */
+  worker_name: string
   kinds: readonly WorkItemKind[]
   state: WorkerState
   /** 任务行 id（历史字段，仍随详情下发）。 */
@@ -1468,6 +1472,9 @@ export function createClient(
           worker_id: requireNonEmpty(input?.worker_id, 'worker_id'),
           state: input?.state === 'busy' ? 'busy' : 'idle',
           kinds: input?.kinds,
+          // 恒发该键（未命名也发空串），不依赖服务端缺省：旧平台严格解码时
+          // 缺键与空串是两件事，而 ADR-0005 §1.4 把「清空名字」定为显式空串。
+          worker_name: input?.worker_name ?? '',
           metadata: input?.metadata ?? {},
         },
       })
@@ -1523,7 +1530,8 @@ export function createClient(
  * {@link TOOL_METHODS}（任务-02 有断言），worker 心跳走独立命名空间。
  *
  * `worker_id` 必填（由客户端生成并持久化，服务端不再下发、也不生成）；
- * `kinds` 原样上报（配置已在归一化阶段校验枚举）；`metadata` 原样上报，
+ * `kinds` 原样上报（配置已在归一化阶段校验枚举）；`worker_name` 原样上报
+ * （缺省空串，长度校验在配置解析阶段做过一次）；`metadata` 原样上报，
  * 仍会经过 {@link assertWorkerMetadataSize} 的 8KiB 前置校验。
  */
 export function createWorkerClient(
@@ -1540,6 +1548,8 @@ export function createWorkerClient(
         worker_id: requireNonEmpty(input?.worker_id, 'worker_id'),
         state,
         kinds,
+        // 与 heartbeatV3 同口径：恒发 worker_name 键，省略按空串（未命名）。
+        worker_name: input?.worker_name ?? '',
         metadata: input?.metadata ?? {},
       }
 

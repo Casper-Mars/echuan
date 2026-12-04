@@ -13,7 +13,7 @@ import { randomUUID } from 'node:crypto'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import { createUserMessage } from '@deepseek-ai/dsh-llm/message'
 import type { ResolvedConfig } from './config.js'
-import type { V3Task, V3TaskKind } from './v3-types.js'
+import type { V3Task, V3TaskKind, WorkerHeartbeatRequest } from './v3-types.js'
 import { renderDispatchFacts } from './dispatch-format.js'
 import {
   DEFAULT_HEARTBEAT_INTERVAL_MS,
@@ -37,12 +37,8 @@ export interface PullWorkerInflight {
 }
 
 export interface PullWorkerClient {
-  heartbeatV3(input: {
-    worker_id: string
-    state: 'idle' | 'busy'
-    kinds: readonly V3TaskKind[]
-    metadata: Record<string, unknown>
-  }): Promise<{ kind: string }>
+  // 形状复用 v3-types 的唯一声明（与 V3Client.heartbeatV3 同一份），只有返回值更窄。
+  heartbeatV3(input: WorkerHeartbeatRequest): Promise<{ kind: string }>
   claimV3Task(input: { worker_id: string; kind: V3TaskKind }): Promise<{ kind: string; data?: any }>
   renewV3Task(input: { task_id: string; lease_id: string }): Promise<{
     kind: string
@@ -139,10 +135,13 @@ export function createPullWorkerLoop(options: PullWorkerOptions): PullWorkerLoop
   let started = false
 
   async function heartbeat(): Promise<void> {
+    // worker_name 直接取归一化后的配置：长度校验与 trim 已在 resolveConfig 里做过
+    // 一次（超限连插件都装载不了），这里不重复校验、不截断，也不从 metadata 回落。
     await client.heartbeatV3({
       worker_id: workerId,
       state: inflight === undefined ? 'idle' : 'busy',
       kinds: config.worker.kinds as V3TaskKind[],
+      worker_name: config.worker.name,
       metadata: config.worker.metadata,
     })
   }

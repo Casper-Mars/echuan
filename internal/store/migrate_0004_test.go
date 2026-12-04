@@ -24,8 +24,8 @@ func TestMigrate0004EmptyDatabase(t *testing.T) {
 	if err != nil {
 		t.Fatalf("MigrationVersion: %v", err)
 	}
-	if version != 4 {
-		t.Fatalf("user_version = %d, want 4", version)
+	if version != 5 {
+		t.Fatalf("user_version = %d, want 5", version)
 	}
 
 	// ── the stage table and its two indexes ────────────────────────────────

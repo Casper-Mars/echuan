@@ -47,7 +47,7 @@ func maintenanceStore(t *testing.T) *store.Store {
 func seedWorkerRow(t *testing.T, st *store.Store, workerID, lastSeen string) {
 	t.Helper()
 	ctx := context.Background()
-	if err := storev3.UpsertWorker(ctx, st, workerID, "{}", lastSeen); err != nil {
+	if err := storev3.UpsertWorker(ctx, st, workerID, "{}", "", lastSeen); err != nil {
 		t.Fatalf("upsert worker %s: %v", workerID, err)
 	}
 	if err := storev3.SetWorkerKinds(ctx, st, workerID, []enum.TaskKind{enum.Dev}); err != nil {

@@ -13,6 +13,7 @@ import { kindLabelOf } from '../../lib/flow'
 import { formatTime, statusLabel } from '../../lib/labels'
 import { stageTitle } from '../../lib/stage'
 import { AttachmentRow, Chip, KindBadge, MarkdownViewer, PlatformTaskBadge, SkeletonCard, StageStatusPill, StatusPill } from '../../ui'
+import { displayWorkerName, foldWorkerName } from './worker-name'
 
 /** 分区头：标题 +（可选）右侧计数/说明，样式与几何全在 task-detail.css */
 function SectionHead({ title, hint }: { title: string; hint?: ReactNode }) {
@@ -128,9 +129,17 @@ export function MetaGrid({
   )
 }
 
-/** 租约条：lease_id + 到期时间 + worker_id（mono 展示，design/screens/task-detail.md leased 态） */
+/**
+ * 租约条：lease_id + 到期时间 + 节点名称 + worker_id（mono 展示，design/screens/task-detail.md leased 态）。
+ *
+ * 名称与编号是两枚独立标记（方案 §4.2）：名称在前、编号在后，编号永不因为名称出现而消失，
+ * 也不拼成一个字符串——编号要能被单独选中复制。名称为空 / 纯空白时只渲染编号（AC3）。
+ */
 export function LeaseBar({ task }: { task: Task }) {
   if (!task.lease_id) return null
+  const workerName = displayWorkerName(task.worker_name)
+  // 悬停提示用折叠后、未截断的全名
+  const workerNameTitle = foldWorkerName(task.worker_name)
   return (
     <section className="fx-detail__card fx-detail__lease" data-ui="detail-lease" aria-label="租约信息">
       <span className="fx-detail__lease-dot" aria-hidden="true" />
@@ -139,6 +148,8 @@ export function LeaseBar({ task }: { task: Task }) {
       <span className="fx-detail__lease-time">
         到期 <span className="fx-detail__mono">{formatTime(task.lease_until)}</span>
       </span>
+      {/* title 用折叠后、未截断的全名：悬停能看全名，且提示框不会被换行撑成多行 */}
+      {workerName ? <Chip title={workerNameTitle ?? undefined}>{workerName}</Chip> : null}
       {task.worker_id ? <Chip title={task.worker_id}>{task.worker_id}</Chip> : null}
     </section>
   )
