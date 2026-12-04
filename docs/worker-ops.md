@@ -42,7 +42,8 @@
 curl -sS -X POST http://127.0.0.1:8721/v1/workers/heartbeat \
   -H 'Content-Type: application/json' \
   -H 'X-Actor: agent:worker' \
-  -d '{"worker_id":"w_build_01","kinds":["requirement","design","breakdown","dev"],
+  -d '{"worker_id":"w_build_01","worker_name":"build-01",
+       "kinds":["requirement","design","breakdown","dev"],
        "metadata":{"host":"build-01","os":"linux","agent_version":"0.6.0"}}'
 ```
 
@@ -52,6 +53,8 @@ curl -sS -X POST http://127.0.0.1:8721/v1/workers/heartbeat \
 - `worker_id` 是自己写的字符串（建议 `w_` 前缀 + 稳定标识），必须自行持久化；同一个 id 重复心跳就是 upsert，不会报错；
 - `kinds` 每次心跳**整体替换**（允许为空数组）；不传 `kinds` 等于把能力清单清空，之后真的领不到卡；
 - `metadata` 同样是整体替换：不传会被写成 `{}`，不是在旧文档上合并；
+- `worker_name`（可选）是节点名称，独立字段、不进 `metadata`；同样是**整体替换**，省略等于空串（= 清空名称）。
+  语义、边界与落地方式见 §2.6；
 - 请求体里的 `state` 字段在 V3 被忽略：占用事实只由 `current_task_id` 表达（见 2.2）。
 
 ### 2.2 心跳做什么、不做什么
@@ -214,6 +217,51 @@ SELECT ordinal, status, COUNT(*) FROM project_stages WHERE project_id = ? GROUP 
 > `stage entered` / `stage settling` / `stage settled` / `stage advanced` / `stage rolled back` 那几条
 > 结构化日志同样尚未在当前二进制落地；排查阶段问题请以 `notes_json`（查询 D）与阶段行为准。
 
+### 2.6 名称口径（`worker_name`）
+
+**是什么**：节点给自己起的**人类可读短名**，随每次心跳作为独立字段上报，落在 `workers.worker_name` 一列
+（`migrations/0005_worker_name.sql`：`TEXT NOT NULL DEFAULT ''`，只加列、不回填、不建索引）。它只回答一个问题：
+「这活是哪台机器干的」——节点列表 / 详情里的 `worker_name` 是存储值，任务卡上的 `worker_name` 是每次读卡时
+从注册表实时 join 出来的同一个值（口径见 `api/openapi.yaml` 的 `GET /v1/tasks`）。
+
+**不是什么**：
+
+- **不是身份**。身份是 `worker_id`（客户端生成、必须自行持久化、平台按它派单与对账）；名称随时可改、可以两台重复
+  （平台**不加唯一约束、也不校验**），拿名称当键去 join / 去重会串行。
+- **不是 `metadata` 里的 `name`**。`metadata` 是自由 JSON 文档，平台**任何读取路径都不读它**——不解析、不按名寻址、
+  也不做「metadata 里没名称就回退读 name」这种兜底。历史客户端在 `metadata` 里写过的 `{"name": …}` 升级后原样留在文档里，
+  但它**不会**变成名称，别指望平台去捞。
+- **不是可空列**。「未命名」只有一种表示：**空串**。消费方分支一次就够，不用处理 NULL。任务卡上「空串」与「键不出现」
+  是两件事：空串 = 持卡节点没命名；键不出现 = 这张卡当前没有持卡者（或节点行已被保留期清掉）。
+
+**服务端做什么、不做什么**（`internal/app/v3/worker.go` 的 `Heartbeat` 与 `internal/api/v3_handlers.go`）：
+
+| 环节 | 服务端行为 |
+|---|---|
+| 长度 | **不校验**：任何 trim 后非空的名称都收（204），超长不报错、**不截断** |
+| 空白 | 写入前**只 trim 一次前后空白**（`strings.TrimSpace`）；内部空格、换行原样保留，**不折叠** |
+| 整体替换 | 与 `kinds` / `metadata` 同语义：每次心跳整体覆盖，不做合并 |
+| 读取 | 原样搬运存储值：接口层不截断、不折叠、不 trim |
+
+**回退方向 = 名称被清空**：`worker_name` 是普通 `string`（不是指针），「省略」与「空串」等价，而心跳是整体替换——
+把某台 host 的 kit 回退到不传这个字段的老版本，它下一轮心跳就会把那台机器的名称清成未命名，**平台不报错**，
+只在 `GET /v1/workers` 里悄悄变空。要回退就想清楚这一步，或者接受名称丢失。
+
+**32 码点只在客户端配置层校验**：上限属于 kit 的 `worker.name`（`kit/src/config.ts` 的
+`WORKER_NAME_MAX_CODE_POINTS`，启动期 `normalizeWorkerName`）——先 trim 再按**码点**计数，超限**抛 `TypeError` 让配置
+解析失败**，不静默截断。服务端没有这条规则（§2.6 上表），所以「kit 拒了一个超长名」和「平台拒了同名」是两件事，
+别拿平台回 204 当「名字合法」的证据。
+
+**展示折叠与截断只在前端做一次**：服务端给的是存储原值（可能带换行、可能很长），控制台
+（`web/src/features/task-detail/worker-name.ts`，名称显示的唯一实现处）按固定顺序做两件事：
+
+1. 折叠：`\r` / `\n` / `\t`（含连续多个）一律折成一个空格，再去掉首尾空白；折完是空串就是未命名，不渲染名称标记；
+2. 截断：按**码点**计，超过 32 个取前 32 个再加单字符省略号 `…`。
+
+顺序不能反（换行也占码点，先截断会少显示一个字）；悬停提示用的是**折叠后、未截断**的全名，所以被 `…` 砍掉的部分
+还能看到。**中间层（脚本 / SDK / 网关）不要再截一次**，否则复制出去的名字与库里对不上。本节只定口径，不描述像素，
+也不代表界面已验收。
+
 ---
 
 ## 3. 常见错误码
@@ -252,7 +300,8 @@ curl -sS 'http://127.0.0.1:8721/v1/workers?limit=200'
 ```
 
 ```json
-{"items":[{"worker_id":"w_holder","kinds":["dev"],"state":"busy","current_task_id":1,
+{"items":[{"worker_id":"w_holder","worker_name":"build-01","kinds":["dev"],"state":"busy",
+           "current_task_id":1,
            "current_work_item_id":"t_01M86JKRMV8YJ56VV89SB481VN",
            "current_lease_id":"l_01M86JKRN3QQRNVQGTEW6CDWFC",
            "last_seen":"2026-11-24T10:46:18.531Z","presence":"active",
@@ -266,7 +315,7 @@ curl -sS --get --data-urlencode 'id=w_holder' 'http://127.0.0.1:8721/v1/workers'
 ```
 
 ```json
-{"worker_id":"w_holder","kinds":["dev"],"state":"busy",
+{"worker_id":"w_holder","worker_name":"build-01","kinds":["dev"],"state":"busy",
  "current_task_id":1,"current_work_item_id":"t_01M86JKRMV8YJ56VV89SB481VN",
  "current_lease_id":"l_01M86JKRN3QQRNVQGTEW6CDWFC",
  "last_seen":"2026-11-24T10:46:18.531Z","presence":"active",
@@ -274,11 +323,12 @@ curl -sS --get --data-urlencode 'id=w_holder' 'http://127.0.0.1:8721/v1/workers'
  "lease_ttl_seconds":90,"metadata":{"host":"race-box"}}
 ```
 
-字段判读（列表 7–9 个键：空闲行省略 `current_task_id` / `current_lease_id`；详情固定 12 个键，详情 ⊇ 列表）：
+字段判读（列表 8–10 个键：空闲行省略 `current_task_id` / `current_lease_id`；详情固定 13 个键，详情 ⊇ 列表）：
 
 | 字段 | 列表 | 详情 | 含义 |
 |---|---|---|---|
 | `worker_id` | ✓ | ✓ | 客户端生成并持久化的注册 id |
+| `worker_name` | ✓ | ✓ | 最近一次心跳上报的节点名称。**键恒在**：未命名给空串（不是缺键，也不是 `null`）；接口层原样返回——不截断、不折叠、不 trim（唯一一次清洗是心跳写入前的 trim）。名称是什么 / 不是什么、回退方向与展示口径见 §2.6 |
 | `kinds` | ✓ | ✓ | 最近一次心跳声明的能力清单（按 kind 数值序；不传 `kinds` 等于清空） |
 | `state` | ✓ | ✓ | `idle` / `busy`；V3 里由占用推导（claim 置 busy，报告/取消/失败/关闭置 idle），不是心跳里的声明值 |
 | `current_task_id` | 持卡时出现 | 总是出现 | 任务内部行 id，历史字段；空闲时为 `null` |
@@ -433,3 +483,129 @@ bash scripts/e2e-worker.sh   # 或 make e2e
   同一 id 先 `heartbeat` 再 claim → 200（队列里有卡）或 204（队列空）。
 - **关联**：一个 Worker 同时只持一张卡，已持卡再 claim 同样是 `409 conflict`（message 含「已持卡」），恢复动作是
   先上报交付或等租约过期。
+
+---
+
+## 7. A2 名称落地清单（跨仓：三台 host 各写一次）
+
+平台侧已经能收、能存、能返回名称（契约见 `api/openapi.yaml`，实现见 §2.6），但**平台不知道谁叫什么**：名字由每台
+host 上的 agent 插件（`@casper-mars/dsh-echuan`，下称 kit）在心跳里上报。所以「节点有名字」的完成标志是：
+三台 host 都写了 `worker.name`、都重启过一次、覆盖率读数是 `3 / 3`。
+
+本节只出**清单**：不在本仓改任何跨仓代码或配置。
+
+### 7.1 三件事的版本与顺序（顺序写死，倒过来做会白干）
+
+1. **平台先升**（本仓）：服务端能收 `worker_name`、落到 `workers.worker_name`、并在 `GET /v1/workers` 与
+   `GET /v1/tasks` 返回它。**平台没升而 host 先换新 kit** 的代价很大：请求体是严格解码的，未知键 `worker_name` 是 **400**，
+   而新 kit **每次心跳恒发**这个键 —— 表现就是心跳全线 400、节点从注册表掉线、之后 claim 409「未注册」。
+2. **kit 到位**：`@casper-mars/dsh-echuan` 侧已经合入 `worker.name`（`kit/src/config.ts`：启动期 trim + 32 码点校验，
+   心跳恒发 `worker_name`，未命名发空串），随下一个 kit 版本发布。**判据是 host 上实际装的副本，不是本仓源码**：
+   `~/.dsh/profiles/<profile>/node_modules/@casper-mars/dsh-echuan/package.json` 的版本 + 它的 `lib/` 里有没有这个键。
+   老版本没有该键时，写进配置是无效写入（能否被 schema 拒取决于那一版，别依赖它报错）。
+3. **各 host 写配置**：把该 host 的 kit 依赖升级到含该键的版本 → 在 home 级 patch 里写 `worker.name` → 重启 → 按 §7.3 验。
+
+两处 pin 点（每台 host 各有一份，都在 host 上，不在本仓）：
+
+| 东西 | 位置 | 形态 |
+|---|---|---|
+| kit 版本 | `~/.dsh/profiles/<profile>/package.json` 的 `dependencies["@casper-mars/dsh-echuan"]` | **精确版本**（插件管理器用 `saveExact` 写入，形如 `"0.12.0"`，不是 `^0.12.0`）；同目录 `pnpm-lock.yaml` 是实际安装的副本 |
+| 名称 | `~/.dsh/cordis.patch.yml`（home 级 patch，在所有组合包层**之后**应用）里 `- id: echuan` 条目的 `config.worker.name` | 非空字符串，见 §7.2 |
+
+> ⚠️ home 级 patch 是 **tweak 层：替换该条目的整份 `config`，不是深合并**。写的时候要把**要保留的字段一起重述**
+> （`worker.presetByKind` / `worker.poll.enable` / `worker.metadata` / `worker.exclude` 等），漏掉的字段回落 kit 默认值。
+> 「加了个名字，结果 preset 路由被清回默认表」就是这一步漏了。
+
+### 7.2 三台 host：键与值形态
+
+键是同一个，值每台不同（各写自己的）：
+
+| host | 配置位置 | 键 | 值形态 |
+|---|---|---|---|
+| host-a | `~/.dsh/cordis.patch.yml` | `- id: echuan` → `config.worker.name` | 这台 host 的稳定短名（示例 `host-a`） |
+| host-b | 同上 | 同上 | 同上（示例 `host-b`） |
+| host-c | 同上 | 同上 | 同上（示例 `host-c`） |
+
+`host-a` / `host-b` / `host-c` 是占位：真实主机名不进这份手册，也不进平台（名称是人给的短名，不是机器名堆栈）。
+
+每台 host 的形状（示例以 host-a 为例）：
+
+```yaml
+# ~/.dsh/cordis.patch.yml —— 每台一份，只有 name 不同
+- id: echuan
+  config:
+    worker:
+      name: host-a            # 这台 host 自己的名字
+    presetByKind:             # ← 重述现有配置：patch 替换整份 config，漏了会回落默认表
+      requirement: leader
+      # …这台 host 现有的其余键照抄过来（poll.enable / metadata / exclude …）
+```
+
+值形态四条（都是约定，平台一条都不校验）：
+
+- **非空字符串**：空串 = 未命名，等于没配；
+- **不带前后空白**：服务端会 trim 一次，但别依赖（日志/对账里会多一层「看着不一样」）；
+- **≤32 码点**：kit 启动期校验（trim 后按码点计），超了**启动失败**、不截断（平台侧不拦，也没有第二道长度校验）；
+- **同集群内唯一**：平台不加唯一约束，两台重名**不报错**，覆盖率里两条都算「已命名」——重名只有人看得出来。
+
+### 7.3 每台 host 写完怎么验（三条都过才算成）
+
+1. **patch 真的被读到了**：进程启动 stderr 里没有「patch 指定的条目不存在」之类的警告。id 拼错**不会**让启动失败，
+   只在 stderr 打一行，然后照常启动、名称照常为空——这是最容易误判成「配置生效了」的情况。反过来，如果启不来，
+   先看 `worker.name` 是不是超了 32 码点（kit 抛 `TypeError`，文案里回显前 32 码点）；
+2. **平台侧读到了名字**（先确认这个 `worker_id` 是这台 host 的，`worker_id` 由客户端生成，不要猜）：
+   ```bash
+   curl -sS --get --data-urlencode 'id=w_<host>' 'http://127.0.0.1:8720/v1/workers' | jq -r '.worker_name'
+   ```
+   期望输出 = 配置里写的那串名字；
+3. **覆盖率涨了**：跑 §7.4 第一条命令，「已命名」比改之前多一。
+
+> 名字只在下一次心跳**成功**之后出现（kit 首轮心跳约 5s 起）。刚改完看不到名字，先确认心跳打成功了，再怀疑配置。
+
+### 7.4 覆盖率怎么读（已命名 host 数 / 总数）
+
+「覆盖率」= 当前注册表里**有名字的行数 / 总行数**。两个口径，挑一个：
+
+**A. 走接口**（推荐；不碰数据目录，离线行也照数）
+
+```bash
+curl -sS "http://127.0.0.1:8720/v1/workers?limit=200" \
+  | jq -r '.items | "已命名 \(([.[]|select(.worker_name!="")]|length)) / 总数 \(length)"'
+```
+
+逐行看谁还空着（`(未命名)` 的就是 §7.2 还没写或没生效的那台）：
+
+```bash
+curl -sS "http://127.0.0.1:8720/v1/workers?limit=200" \
+  | jq -r '.items[] | "\(.worker_id)\t\(if .worker_name=="" then "(未命名)" else .worker_name end)\t\(.presence)"'
+```
+
+只看在线行（滚动期用它，离线行会让分母虚高）：
+
+```bash
+curl -sS "http://127.0.0.1:8720/v1/workers?limit=200" \
+  | jq -r '.items | [.[]|select(.presence=="active")] as $on
+           | "已命名 \([$on[]|select(.worker_name!="")]|length) / 在线总数 \($on|length)"'
+```
+
+**B. 读库**（巡检脚本 / 平台没起时用；`sqlite3` 已在运维镜像里）
+
+```bash
+sqlite3 "${ECHUAN_DATA_DIR:-$HOME/.echuan}/state.db" \
+  "SELECT COALESCE(SUM(worker_name <> ''),0) || ' / ' || COUNT(*) FROM workers;"
+```
+
+三个口径提醒，读数字前先看：
+
+- **分母是当前注册表的行数**，不是历史 host 数：离线且不持卡的节点过了 `worker_retention` 会被删（§4.2），
+  一台长期不心跳的 host 会让分母变小、覆盖率虚高——所以有「只看在线行」那条；
+- **列表一页缺省 100 行**（`limit` 缺省 100）：host 多于 100 台时 A 的三个读数只数一页，调大 `limit` 或用 B；
+- **分母含重名行**：两台同名各算一行，平台不做唯一约束。
+
+### 7.5 已知缺口
+
+- **界面未验收**：控制台侧的名称显示已落地（`web/src/features/task-detail/worker-name.ts`，折叠 + 32 码点截断 +
+  `…`，悬停给折叠后全名），但本手册只定口径、不描述像素，也不构成「界面已验证」的结论；
+- **存量行不回填**：迁移只加列（`migrations/0005_worker_name.sql`，`NOT NULL DEFAULT ''`，不回填、不建索引），
+  历史 host 不写配置就一直是空串——这也是为什么覆盖率基线里有名字的只有新写配置的那几台；
+- **重名无告警**：名称没有唯一约束，也没有「两台同名」的提示；要发现重复只能人看 §7.4 的逐行清单。

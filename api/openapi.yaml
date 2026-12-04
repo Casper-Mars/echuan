@@ -356,6 +356,31 @@ paths:
         derived, changing `flow.kinds[].skipReview` also changes the value for
         historical cards: it describes what this type needs **now**, not whether
         somebody reviewed a card back then (that is `GET /v1/decisions`).
+
+        `worker_name` is the live name of the node holding the lease, read from
+        the registry through a `LEFT JOIN` on every request — a follower, never a
+        snapshot. It is a nullable pointer with `omitempty`, so **its presence is
+        what carries meaning**, and the lease states map like this:
+
+        - no holder — unclaimed, delivered (a reported card sits in `in_review`,
+          then `done`), failed, cancelled, or a lease reclaimed after it expired:
+          `worker_id` and `worker_name` are both **absent**, because the lease
+          lifecycle adds and clears the two together;
+        - leased and the node reported a name: `worker_name` is that name, with
+          `worker_id` next to it;
+        - leased and the node is unnamed: `worker_id` is present and
+          `worker_name` is present as `""` — an empty name is a value, not a
+          missing key, so "unnamed node" stays distinguishable from "no node";
+        - leased but the node's registry row has already been retired by
+          `worker_retention`: `worker_name` is absent (the join yields NULL) while
+          `worker_id` remains, and the card still answers 200 — pruning a node
+          must never break a lease.
+
+        Because the value is joined live, a node that renames itself and
+        heartbeats again shows the new name on the next read of the very same
+        card, without a re-claim. The same field rides in the task object of the
+        claim envelope (`POST /v1/tasks/claim`) and of `GET /v1/inbox`;
+        `GET /v1/tasks?stage_id=` and `GET /v1/tasks?id=` answer it identically.
       tags: [tasks]
       parameters:
         - name: stage_id
@@ -678,15 +703,38 @@ paths:
       operationId: workerHeartbeat
       summary: Register or refresh a worker
       description: |
-        Body `{worker_id, kinds, metadata}` (`state` is accepted and ignored —
-        occupancy is derived from `current_work_item_id`). `worker_id` is
-        client-generated and required; the server neither generates nor returns
+        Body `{worker_id, worker_name, kinds, metadata}` (`state` is accepted and
+        ignored — occupancy is derived from `current_work_item_id`). `worker_id`
+        is client-generated and required; the server neither generates nor returns
         one. Heartbeat is an upsert: it refreshes `last_seen` and **replaces**
         `kinds` / `metadata` wholesale, never touches the task pointer.
 
+        `worker_name` (optional) is the node's name: a first-class attribute beside
+        `metadata`, never a key inside it. It is a plain string, not a nullable
+        one, so **omitting it is the same request as sending `""`** — both clear
+        the stored name, because a heartbeat replaces the name wholesale exactly
+        like `kinds` / `metadata` above. What the server does and does not do
+        with it:
+
+        - one trim of the surrounding whitespace at the service layer
+          (`"  build-01\t "` is stored as `build-01`); inner blanks and newlines
+          are stored as sent — nothing is folded, nothing is truncated;
+        - no length check and no rejection: any name that survives the trim is
+          accepted with the same 204, however long it is. The 32-code-point
+          ceiling is a **client configuration rule** (the agent kit's
+          `worker.name`), not a server check;
+        - the field is a follower, not a snapshot: the stored value is what
+          `GET /v1/workers` reports, and a card's `worker_name` is joined live on
+          every read (see `GET /v1/tasks`).
+
+        A client that does not send the key at all — an older build rolled back
+        after the upgrade — therefore **clears** that node's name on its next
+        heartbeat. The rollback direction is "name lost", not "name kept".
+
         The answer is **204 with an empty body** — no worker object, no command
-        list. To read back the registration result use
-        `GET /v1/workers?id=<worker_id>` (see `presence` there).
+        list. To read back the registration result, including the stored name, use
+        `GET /v1/workers?id=<worker_id>` (see `worker_name` and `presence`
+        there).
       tags: [workers]
       responses:
         '204': { description: accepted — empty body }
@@ -699,14 +747,34 @@ paths:
         Without `id` a page of rows is returned as `{"items":[...]}`; with `id`
         the single worker is returned as a bare object (detail ⊇ list).
 
-        List item fields: `worker_id`, `kinds`, `state` (`idle`/`busy`),
-        `current_task_id` (internal row id, omitted when idle), `current_work_item_id`
-        (task business id `t_...`, explicit `null` when idle), `current_lease_id`
-        (omitted when idle), `last_seen`, `presence`, `metadata`.
+        List item fields: `worker_id`, `worker_name`, `kinds`, `state`
+        (`idle`/`busy`), `current_task_id` (internal row id, omitted when idle),
+        `current_work_item_id` (task business id `t_...`, explicit `null` when
+        idle), `current_lease_id` (omitted when idle), `last_seen`, `presence`,
+        `metadata`.
 
         Detail adds `first_seen`, `heartbeat_interval_ms`, `lease_ttl_seconds`,
         and always carries `current_task_id` / `current_lease_id`
         (explicit `null` when idle).
+
+        `worker_name` is the name the node reported on its latest heartbeat
+        (`POST /v1/workers/heartbeat`). Two rules make it predictable:
+
+        - **the key is always present on both shapes** (no `omitempty`, no
+          pointer): a node that never reported a name, or reported an empty one,
+          answers `""`. "Unnamed" is the empty string — one branch for consumers,
+          and no NULL to handle anywhere in the read path;
+        - **the value is passed through verbatim**: the API layer neither
+          truncates, folds nor trims, so a 40-code-point name, a name with inner
+          blanks and a name carrying a newline all read back exactly as stored.
+          The one cleaning step happens before writing, in the heartbeat's trim;
+          display-side truncation and newline folding belong to the front end and
+          happen there once.
+
+        It is a field of its own beside `metadata`, never a key inside it: the
+        platform reads no name out of `metadata`, so `{"name": "…"}` stored there
+        is payload, not a name. List and detail carry the same value for the same
+        row.
 
         `metadata` is the document the worker reported on its latest heartbeat
         (replaced wholesale, never merged). The key is always present on both
