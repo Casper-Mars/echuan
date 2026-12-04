@@ -109,9 +109,27 @@ type v3TaskResponse struct {
 	LeaseID       *string         `json:"lease_id,omitempty"`
 	LeaseUntil    *string         `json:"lease_until,omitempty"`
 	WorkerID      *string         `json:"worker_id,omitempty"`
-	Reason        *string         `json:"reason,omitempty"`
-	CreateTime    string          `json:"create_time"`
-	UpdateTime    string          `json:"update_time"`
+	// WorkerName is the live name of the node holding the lease (ADR-0005 §1.1,
+	// tech design §3.4 / §3.5). It follows worker_id — the lease lifecycle stays
+	// the only thing that adds or clears both — and it is a follower, never a
+	// snapshot: the value is read through the LEFT JOIN on every request, so a
+	// node that renames itself and heartbeats again shows the new name on the
+	// next read of the very same card, without being re-claimed.
+	//
+	// omitempty is what keeps the three states apart at the JSON level:
+	//
+	//   - no holder (unclaimed, or delivered / failed / cancelled, where the
+	//     lease takes worker_id with it): neither key appears;
+	//   - a holder that reported no name, or an empty one: worker_id appears and
+	//     worker_name appears as "" — an empty name is a value, not a missing key,
+	//     so the client can tell "unnamed node" from "no node";
+	//   - a holder whose registry row retention already removed: worker_id still
+	//     appears, worker_name does not (the join yields NULL) and the card keeps
+	//     reading 200 — a pruned node must not break a lease.
+	WorkerName *string `json:"worker_name,omitempty"`
+	Reason     *string `json:"reason,omitempty"`
+	CreateTime string  `json:"create_time"`
+	UpdateTime string  `json:"update_time"`
 	// ProjectStageID / StageKey / StageLabel are the stage a card belongs to
 	// (§6.3). project_stage_id is the stage's business id (`ps_...`), i.e. the
 	// value `GET /v1/stages?id=` takes. A card without a stage (written before the
@@ -149,6 +167,7 @@ func (h *v3Handler) taskDTO(t storev3.Task) v3TaskResponse {
 		LeaseID:        t.LeaseID,
 		LeaseUntil:     t.LeaseUntil,
 		WorkerID:       t.WorkerID,
+		WorkerName:     t.WorkerName,
 		Reason:         t.Reason,
 		CreateTime:     t.CreateTime,
 		UpdateTime:     t.UpdateTime,
