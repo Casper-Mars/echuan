@@ -59,6 +59,13 @@ export interface Task {
   lease_id?: string | null
   lease_until?: string | null
   worker_id?: string | null
+  /**
+   * 租约持有者的名称（任务读接口 LEFT JOIN workers 带出，方案 §4.3）。
+   *
+   * 只有「租约中且节点行存在」时才出现在响应里：未命名时是空串（空串是一个值，不是缺键），
+   * 没有节点行 / 不在租约中时整体缺键。显示规则收在 features/task-detail/worker-name.ts。
+   */
+  worker_name?: string | null
   reason?: string | null
   /**
    * 任务挂在哪一条阶段上（方案 §4.2 `tasks.project_stage_id`）：阶段业务号 `ps_…`。
