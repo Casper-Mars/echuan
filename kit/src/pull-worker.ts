@@ -41,6 +41,8 @@ export interface PullWorkerClient {
     worker_id: string
     state: 'idle' | 'busy'
     kinds: readonly V3TaskKind[]
+    /** 节点名称（ADR-0005 §1.1）；未命名时是空串，但键恒发。 */
+    worker_name: string
     metadata: Record<string, unknown>
   }): Promise<{ kind: string }>
   claimV3Task(input: { worker_id: string; kind: V3TaskKind }): Promise<{ kind: string; data?: any }>
@@ -139,10 +141,13 @@ export function createPullWorkerLoop(options: PullWorkerOptions): PullWorkerLoop
   let started = false
 
   async function heartbeat(): Promise<void> {
+    // worker_name 直接取归一化后的配置：长度校验与 trim 已在 resolveConfig 里做过
+    // 一次（超限连插件都装载不了），这里不重复校验、不截断，也不从 metadata 回落。
     await client.heartbeatV3({
       worker_id: workerId,
       state: inflight === undefined ? 'idle' : 'busy',
       kinds: config.worker.kinds as V3TaskKind[],
+      worker_name: config.worker.name,
       metadata: config.worker.metadata,
     })
   }

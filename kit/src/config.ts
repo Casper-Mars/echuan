@@ -5,7 +5,8 @@
  * 用这份 Schema 校验 patch 行里的 `config`，并把默认值填好再传给 `apply`。
  * `resolveConfig` 是**唯一**的归一化出口：`apply` 与单测都走它，避免两套默认值。
  *
- * 注意 `worker` 是嵌套对象：`config.worker.poll.enable` / `config.worker.metadata`。
+ * 注意 `worker` 是嵌套对象：`config.worker.poll.enable` / `config.worker.name` /
+ * `config.worker.metadata`。
  */
 import Schema from '@deepseek-ai/schemastery'
 
@@ -17,6 +18,15 @@ export const DEFAULT_ACTOR = 'agent:echuan'
 export const DEFAULT_REQUEST_TIMEOUT_MS = 35_000
 /** `worker.metadata` 序列化后的上限（字节）。 */
 export const WORKER_METADATA_MAX_BYTES = 8 * 1024
+
+/**
+ * `worker.name` 的码点上限（ADR-0005 §1.5）。
+ *
+ * 平台侧**不做**长度校验（服务只 trim，然后按原值落库），32 是客户端启动时的
+ * 唯一一道门：超限直接让配置解析失败，而不是静默截断——截断会让节点名字与
+ * 使用者以为的不一致，且平台不会替我们发现。
+ */
+export const WORKER_NAME_MAX_CODE_POINTS = 32
 
 /**
  * 默认「环节 name → preset」映射（V3 角色表）。
@@ -66,6 +76,8 @@ export interface ConfigInput {
   exclude?: string[] | null
   worker?: {
     poll?: { enable?: boolean | null } | null
+    /** 节点名称（与 `metadata` 平级）；缺省按空串＝未命名。 */
+    name?: string | null
     presetByKind?: Record<string, string> | null
     sessionKey?: 'project' | 'project-preset' | null
     metadata?: Record<string, unknown> | null
@@ -88,6 +100,11 @@ export interface ResolvedConfig {
       enable: boolean
     }
     /**
+     * 节点名称（ADR-0005 §1）：已 trim，按码点计 ≤ {@link WORKER_NAME_MAX_CODE_POINTS}；
+     * 空串表示未命名。心跳体**恒带** `worker_name` 键，未命名时发空串。
+     */
+    name: string
+    /**
      * 派生值：`presetByKind` 的键（保序），即本 worker 声明的**环节 name**。
      * 心跳上报与平台派单匹配都用它；不作为独立配置项存在——有映射就必然有可接的环节。
      */
@@ -108,6 +125,7 @@ export interface ResolvedConfig {
 export type SchemaConfig = Omit<ResolvedConfig, 'worker'> & {
   worker: {
     poll: { enable: boolean }
+    name: string
     presetByKind: Record<string, string>
     sessionKey: 'project' | 'project-preset'
     metadata: Record<string, unknown>
@@ -143,6 +161,13 @@ export const Config: Schemastery<ConfigInput, SchemaConfig> = Schema.object({
     })
       .default({})
       .description('心跳与派单接收'),
+    name: Schema.string()
+      .default('')
+      .description(
+        '节点名称，与 metadata 平级（心跳体的 worker_name）。首尾空白会去掉，'
+        + '按码点计不超过 ' + WORKER_NAME_MAX_CODE_POINTS
+        + '；超限启动失败、不截断。留空表示未命名（心跳仍上报空串）',
+      ),
     presetByKind: Schema.dict(Schema.string())
       .default({ ...DEFAULT_PRESET_BY_KIND })
       .description(
@@ -171,6 +196,7 @@ export const DEFAULT_CONFIG: ResolvedConfig = {
   exclude: [],
   worker: {
     poll: { enable: false },
+    name: '',
     kinds: Object.keys(DEFAULT_PRESET_BY_KIND),
     presetByKind: { ...DEFAULT_PRESET_BY_KIND },
     sessionKey: 'project-preset',
@@ -185,6 +211,8 @@ export const DEFAULT_CONFIG: ResolvedConfig = {
  * - 缺省字段回落默认值（Schema 的 `.default()` 负责）；
  * - `baseUrl` 去掉结尾斜杠，为空则回落默认值；
  * - `worker.metadata` 原样保留（不做深拷贝、不做键裁剪）；
+ * - `worker.name` trim 后按**码点**计 ≤ {@link WORKER_NAME_MAX_CODE_POINTS}，超限
+ *   抛 `TypeError`（启动失败），不截断；纯空白等于空串（未命名）；
  * - `worker.presetByKind` 键值 trim，空键 / 空 preset 抛 `TypeError`；
  *   `worker.kinds` 是它的键（派生值，不是配置项）；
  * - `exclude` 每项做 `trim`、去重（保序），空白项抛 `TypeError`；工具名是否合法
@@ -200,6 +228,7 @@ export function resolveConfig(input?: ConfigInput | null): ResolvedConfig {
   const presetByKind = normalizePresetByKind(resolved.worker.presetByKind)
   const workerConfig = {
     poll: { enable: resolved.worker.poll.enable },
+    name: normalizeWorkerName(resolved.worker.name),
     presetByKind,
     kinds: Object.keys(presetByKind),
     sessionKey: resolved.worker.sessionKey,
@@ -213,6 +242,31 @@ export function resolveConfig(input?: ConfigInput | null): ResolvedConfig {
     exclude: normalizeExclude(resolved.exclude),
     worker: workerConfig,
   }
+}
+
+/**
+ * 归一化并校验 `worker.name`（ADR-0005 §1.5）。
+ *
+ * - 首尾空白先去掉再计数：`'  ' + 32 个字符` 是合法的（空白不算名字的一部分）；
+ * - 纯空白 / 空串 = **未命名**（空串），合法，心跳仍发 `worker_name: ''`；
+ * - 计数按**码点**（`Array.from`）而不是 `String#length`（UTF-16 码元）：32 个 emoji
+ *   是 64 个码元，用 `length` 会把合法名字误判超限；
+ * - 超限抛 `TypeError`，文案点明 32 上限；**不截断、不改写其余字符**——静默截断
+ *   会让节点名字与使用者以为的不一致，而平台侧没有第二道长度校验。
+ *
+ * 这里刻意**不**读 `worker.metadata` 里的任何字段兜底（ADR-0005 §2 禁止回落）。
+ */
+function normalizeWorkerName(value?: string | null): string {
+  const name = (value ?? '').trim()
+  const codePoints = Array.from(name).length
+  if (codePoints > WORKER_NAME_MAX_CODE_POINTS) {
+    throw new TypeError(
+      `worker.name 超过 ${WORKER_NAME_MAX_CODE_POINTS} 个码点（收到 ${codePoints} 个）：`
+        + `${JSON.stringify(name)}。下一步：把名字缩短到 ${WORKER_NAME_MAX_CODE_POINTS} `
+        + '个字符以内（首尾空白不计）后重启；客户端不会截断你的名字。',
+    )
+  }
+  return name
 }
 
 /**

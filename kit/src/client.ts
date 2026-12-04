@@ -765,6 +765,13 @@ export interface WorkerHeartbeatInput {
   state: WorkerState
   /** 声明可执行的 work item 类别（必填；每次心跳整体覆盖）。 */
   kinds: readonly WorkItemKind[]
+  /**
+   * 节点名称（ADR-0005 §1.1），与 `metadata` 平级的独立字段；省略按空串上报。
+   *
+   * 32 码点的长度校验只在配置解析（`config.ts` 的 `resolveConfig`）做一次，
+   * 发送路径**不重复校验、也不截断**——静默截断会让节点名字与实际不符。
+   */
+  worker_name?: string
   metadata: Record<string, unknown>
 }
 
@@ -1468,6 +1475,9 @@ export function createClient(
           worker_id: requireNonEmpty(input?.worker_id, 'worker_id'),
           state: input?.state === 'busy' ? 'busy' : 'idle',
           kinds: input?.kinds,
+          // 恒发该键（未命名也发空串），不依赖服务端缺省：旧平台严格解码时
+          // 缺键与空串是两件事，而 ADR-0005 §1.4 把「清空名字」定为显式空串。
+          worker_name: input?.worker_name ?? '',
           metadata: input?.metadata ?? {},
         },
       })
@@ -1523,7 +1533,8 @@ export function createClient(
  * {@link TOOL_METHODS}（任务-02 有断言），worker 心跳走独立命名空间。
  *
  * `worker_id` 必填（由客户端生成并持久化，服务端不再下发、也不生成）；
- * `kinds` 原样上报（配置已在归一化阶段校验枚举）；`metadata` 原样上报，
+ * `kinds` 原样上报（配置已在归一化阶段校验枚举）；`worker_name` 原样上报
+ * （缺省空串，长度校验在配置解析阶段做过一次）；`metadata` 原样上报，
  * 仍会经过 {@link assertWorkerMetadataSize} 的 8KiB 前置校验。
  */
 export function createWorkerClient(
@@ -1540,6 +1551,8 @@ export function createWorkerClient(
         worker_id: requireNonEmpty(input?.worker_id, 'worker_id'),
         state,
         kinds,
+        // 与 heartbeatV3 同口径：恒发 worker_name 键，省略按空串（未命名）。
+        worker_name: input?.worker_name ?? '',
         metadata: input?.metadata ?? {},
       }
 

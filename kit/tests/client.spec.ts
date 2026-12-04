@@ -957,6 +957,68 @@ describe('D-01：worker.metadata 预算在本地前置拦截', () => {
   })
 })
 
+describe('心跳体：worker_name 恒在（ADR-0005 §1.1）', () => {
+  const heartbeatConfig = resolveConfig({
+    baseUrl: 'http://platform.test:8720',
+    worker: { presetByKind: { dev: 'dev-leader' } },
+  })
+
+  it('未配置名称时也发 worker_name 键、值为空串；kinds / state / metadata 形状不变', async () => {
+    const { calls, fetchImpl } = createFetch(() => new Response(null, { status: 204 }))
+    const client = createClient(heartbeatConfig, { fetchImpl })
+
+    await client.heartbeatV3({
+      worker_id: 'w_01',
+      state: 'idle',
+      kinds: ['dev'],
+      metadata: { host: 'mac-01' },
+    })
+
+    expect(calls).toHaveLength(1)
+    expect(calls[0]!.url).toBe('http://platform.test:8720/v1/workers/heartbeat')
+    expect(bodyOf(calls[0]!.init)).toEqual({
+      worker_id: 'w_01',
+      state: 'idle',
+      kinds: ['dev'],
+      worker_name: '',
+      metadata: { host: 'mac-01' },
+    })
+    // 键必须在：旧平台严格解码时缺键与空串不是一回事。
+    expect(Object.keys(bodyOf(calls[0]!.init) as Record<string, unknown>)).toContain('worker_name')
+  })
+
+  it('配置了名称时请求体里的值就是那个名称', async () => {
+    const { calls, fetchImpl } = createFetch(() => new Response(null, { status: 204 }))
+    const config = resolveConfig({
+      baseUrl: 'http://platform.test:8720',
+      worker: { name: 'dev-node-7' },
+    })
+    const client = createClient(config, { fetchImpl })
+
+    await client.heartbeatV3({ worker_id: 'w_01', state: 'busy', kinds: ['dev'], worker_name: config.worker.name, metadata: {} })
+
+    expect(bodyOf(calls[0]!.init)).toMatchObject({ worker_name: 'dev-node-7', state: 'busy' })
+  })
+
+  it('发送路径不做第二次校验、不截断：40 码点名字原样发出（校验只在配置解析）', async () => {
+    const name40 = 'n'.repeat(40)
+    const { calls, fetchImpl } = createFetch(() => new Response(null, { status: 204 }))
+    const client = createClient(heartbeatConfig, { fetchImpl })
+
+    await client.heartbeatV3({
+      worker_id: 'w_01',
+      state: 'idle',
+      kinds: ['dev'],
+      worker_name: name40,
+      metadata: {},
+    })
+
+    expect(bodyOf(calls[0]!.init)).toMatchObject({ worker_name: name40 })
+    // 反证单一校验点：同一个名字在配置解析处会被拒，心跳发送路径不会。
+    expect(() => resolveConfig({ worker: { name: name40 } })).toThrow(/32/)
+  })
+})
+
 function listTsFiles(dir: string): string[] {
   const out: string[] = []
   for (const entry of readdirSync(dir, { withFileTypes: true })) {

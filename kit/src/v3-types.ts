@@ -375,7 +375,9 @@ export interface V3Client {
     project_id?: string
     task_id?: string
   } & V3AttachmentInput): Promise<ApiResult<V3Attachment>>
-  heartbeatV3(input: { worker_id: string; state: "idle" | "busy"; kinds: readonly V3TaskKind[]; metadata: Record<string, unknown> }): Promise<ApiResult<unknown>>
+  // worker_name 与 metadata 平级（ADR-0005 §1.1）：可选入参，客户端恒发该键
+  // （省略按空串上报）；长度校验只在配置解析（resolveConfig）做一次，这里不校验。
+  heartbeatV3(input: { worker_id: string; state: "idle" | "busy"; kinds: readonly V3TaskKind[]; metadata: Record<string, unknown>; worker_name?: string }): Promise<ApiResult<unknown>>
   getV3Inbox(): Promise<ApiResult<V3List<V3Task>>>
   /** `GET /v1/flow`：当前流程的类型目录 + 阶段序列（配置 scheme 3 起的两段形状）。 */
   getV3Flow(): Promise<ApiResult<V3Flow>>

@@ -108,12 +108,35 @@ describe('心跳：204 空体 + worker_id 必填', () => {
     expect(result.message).toContain('HTTP 204')
     expect(calls).toHaveLength(1)
     expect(calls[0]!.url).toBe('http://127.0.0.1:8720/v1/workers/heartbeat')
+    // worker_name 恒发（未命名也发空串），不是缺键：ADR-0005 §1.4 把「清空名字」
+    // 定为显式空串，缺键是另一件事。
     expect(JSON.parse(calls[0]!.body)).toEqual({
       worker_id: 'w_lease',
       state: 'busy',
       kinds: ['dev'],
+      worker_name: '',
       metadata: { host: 'race-box' },
     })
+  })
+
+  it('入参带 worker_name 时原样上报（发送路径不校验、不截断）', async () => {
+    const calls: string[] = []
+    const fetchImpl: FetchLike = async (_input, init) => {
+      calls.push(String(init?.body ?? ''))
+      return new Response(null, { status: 204 })
+    }
+    const client = createWorkerClient(config, { fetchImpl })
+    const name40 = 'n'.repeat(40)
+
+    await client.heartbeat({
+      worker_id: 'w_lease',
+      state: 'idle',
+      kinds: ['dev'],
+      worker_name: name40,
+      metadata: {},
+    })
+
+    expect(JSON.parse(calls[0]!).worker_name).toBe(name40)
   })
 
   it('worker_id 为空在本地拒绝（服务端同口径：400 worker_id is required）', async () => {

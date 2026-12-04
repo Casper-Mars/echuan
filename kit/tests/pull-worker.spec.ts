@@ -139,6 +139,77 @@ describe('createPullWorkerLoop', () => {
     expect(deliver).not.toHaveBeenCalled()
     expect(loop.inflight).toHaveLength(0)
   })
+
+  it('心跳体恒带 worker_name：未配置名称时键在、值为空串（kinds / state / metadata 形状不变）', async () => {
+    const heartbeatV3 = vi.fn().mockResolvedValue({ kind: 'empty' })
+    const loop = createPullWorkerLoop({
+      config: config(),
+      client: {
+        heartbeatV3,
+        claimV3Task: vi.fn().mockResolvedValue({ kind: 'empty' }),
+        renewV3Task: vi.fn(),
+      } as any,
+      logger: { info: () => {}, warn: () => {} },
+    })
+
+    await loop.pollOnce()
+
+    // 整体相等而不是 objectContaining：键必须在（缺键与空串对旧平台不是一回事）。
+    expect(heartbeatV3).toHaveBeenLastCalledWith({
+      worker_id: loop.workerId,
+      state: 'idle',
+      kinds: ['dev'],
+      worker_name: '',
+      metadata: {},
+    })
+  })
+
+  it('配置了名称时心跳体里就是那个名称', async () => {
+    const heartbeatV3 = vi.fn().mockResolvedValue({ kind: 'empty' })
+    const loop = createPullWorkerLoop({
+      config: resolveConfig({
+        baseUrl: 'http://127.0.0.1:8721',
+        worker: {
+          poll: { enable: true },
+          name: '  dev-node-7  ',
+          presetByKind: { dev: 'dev-leader' },
+          metadata: { host: 'mac-01' },
+        },
+      }),
+      client: {
+        heartbeatV3,
+        claimV3Task: vi.fn().mockResolvedValue({ kind: 'empty' }),
+        renewV3Task: vi.fn(),
+      } as any,
+      logger: { info: () => {}, warn: () => {} },
+    })
+
+    await loop.pollOnce()
+
+    // name 已由配置解析 trim；心跳路径不再做第二次改写。
+    expect(heartbeatV3).toHaveBeenLastCalledWith(expect.objectContaining({ worker_name: 'dev-node-7' }))
+  })
+
+  it('发送路径不重复校验、不截断：绕过配置解析的 40 码点名字原样进心跳体', async () => {
+    const name40 = 'n'.repeat(40)
+    const heartbeatV3 = vi.fn().mockResolvedValue({ kind: 'empty' })
+    const base = config()
+    const loop = createPullWorkerLoop({
+      config: { ...base, worker: { ...base.worker, name: name40 } },
+      client: {
+        heartbeatV3,
+        claimV3Task: vi.fn().mockResolvedValue({ kind: 'empty' }),
+        renewV3Task: vi.fn(),
+      } as any,
+      logger: { info: () => {}, warn: () => {} },
+    })
+
+    await loop.pollOnce()
+
+    const body = heartbeatV3.mock.calls.at(-1)?.[0] as { worker_name?: string }
+    // 单一校验点在配置解析：同一名字在那里会被拒（见 config.spec.ts），这里不设第二道门。
+    expect(body.worker_name).toBe(name40)
+  })
 })
 
 describe('租约续期', () => {
