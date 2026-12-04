@@ -7,7 +7,8 @@
  * - 运行级：真实 curl 抓下来的详情响应体键集与之相等，且心跳仍是 204 空体
  *   （不返回 worker 对象、不下发指令），请求体必须带 `worker_id`。
  *
- * 期望值出处：`GET /v1/workers?id=w_lease` 在 d006569 上的实测响应（交付证据里贴了 curl 原文）。
+ * 期望值出处：`GET /v1/workers?id=w_lease` 在 d006569 上的实测响应（交付证据里贴了 curl 原文）；
+ * `worker_name` 一项来自第 3 张卡（节点名称出参）后的详情响应，未命名节点为 `""`。
  */
 import { describe, expect, it } from 'vitest'
 import {
@@ -32,6 +33,8 @@ const detailResponse = {
   presence: 'active',
   state: 'busy',
   worker_id: 'w_lease',
+  // 第 3 张卡（服务端 worker_name 出参）之后详情多出的键：未命名的节点是 ""。
+  worker_name: 'race-box-dev',
 } as const
 
 /** 类型级对齐：详情响应里有、`WorkerSnapshot` 里没有的键（应为 never）。 */
@@ -48,7 +51,7 @@ describe('WorkerSnapshot 与 GET /v1/workers?id= 详情响应字段逐个对齐'
     expect(noExtraField).toBe(true)
   })
 
-  it('运行级：实测详情响应恰好 12 个字段，且都在类型里', () => {
+  it('运行级：实测详情响应恰好 13 个字段，且都在类型里', () => {
     const keys = Object.keys(detailResponse).sort()
     expect(keys).toEqual([
       'current_lease_id',
@@ -63,6 +66,7 @@ describe('WorkerSnapshot 与 GET /v1/workers?id= 详情响应字段逐个对齐'
       'presence',
       'state',
       'worker_id',
+      'worker_name',
     ])
   })
 
@@ -108,12 +112,35 @@ describe('心跳：204 空体 + worker_id 必填', () => {
     expect(result.message).toContain('HTTP 204')
     expect(calls).toHaveLength(1)
     expect(calls[0]!.url).toBe('http://127.0.0.1:8720/v1/workers/heartbeat')
+    // worker_name 恒发（未命名也发空串），不是缺键：ADR-0005 §1.4 把「清空名字」
+    // 定为显式空串，缺键是另一件事。
     expect(JSON.parse(calls[0]!.body)).toEqual({
       worker_id: 'w_lease',
       state: 'busy',
       kinds: ['dev'],
+      worker_name: '',
       metadata: { host: 'race-box' },
     })
+  })
+
+  it('入参带 worker_name 时原样上报（发送路径不校验、不截断）', async () => {
+    const calls: string[] = []
+    const fetchImpl: FetchLike = async (_input, init) => {
+      calls.push(String(init?.body ?? ''))
+      return new Response(null, { status: 204 })
+    }
+    const client = createWorkerClient(config, { fetchImpl })
+    const name40 = 'n'.repeat(40)
+
+    await client.heartbeat({
+      worker_id: 'w_lease',
+      state: 'idle',
+      kinds: ['dev'],
+      worker_name: name40,
+      metadata: {},
+    })
+
+    expect(JSON.parse(calls[0]!).worker_name).toBe(name40)
   })
 
   it('worker_id 为空在本地拒绝（服务端同口径：400 worker_id is required）', async () => {

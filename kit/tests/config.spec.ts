@@ -21,8 +21,10 @@ describe('resolveConfig：默认值', () => {
     expect(resolved.requestTimeoutMs).toBe(35_000)
     // 默认不排除任何工具（全量 25 个）。
     expect(resolved.exclude).toEqual([])
-    // 嵌套：worker.poll.enable / worker.metadata
+    // 嵌套：worker.poll.enable / worker.name / worker.metadata
     expect(resolved.worker.poll.enable).toBe(false)
+    // 未配置名称 = 未命名：空串（心跳仍上报 worker_name: ''）
+    expect(resolved.worker.name).toBe('')
     expect(resolved.worker.metadata).toEqual({})
   })
 
@@ -36,6 +38,7 @@ describe('resolveConfig：默认值', () => {
     expect(DEFAULT_CONFIG.actor).toBe(DEFAULT_ACTOR)
     expect(DEFAULT_CONFIG.requestTimeoutMs).toBe(DEFAULT_REQUEST_TIMEOUT_MS)
     expect(DEFAULT_CONFIG.exclude).toEqual([])
+    expect(DEFAULT_CONFIG.worker.name).toBe('')
   })
 })
 
@@ -221,5 +224,79 @@ describe('worker.presetByKind：角色路由在 worker 侧', () => {
     const resolved = resolveConfig({ worker: { presetByKind: {} } })
     expect(resolved.worker.presetByKind).toEqual({})
     expect(resolved.worker.kinds).toEqual([])
+  })
+})
+
+describe('worker.name：节点名称（ADR-0005 §1.5，启动校验 32 码点）', () => {
+  it('不配置 / null 时是未命名（空串），不从 metadata 回落', () => {
+    expect(resolveConfig({}).worker.name).toBe('')
+    expect(resolveConfig({ worker: { name: null } }).worker.name).toBe('')
+    // ADR-0005 §2：名称为空时不回落到 metadata 里的任何同名字段。
+    expect(resolveConfig({ worker: { metadata: { name: 'from-metadata' } } }).worker.name).toBe('')
+  })
+
+  it('配了值就进结果：trim 首尾空白，其余字符原样保留（不折叠、不改写）', () => {
+    expect(resolveConfig({ worker: { name: '  dev-node-7  ' } }).worker.name).toBe('dev-node-7')
+    expect(resolveConfig({ worker: { name: 'Dev  Node  7' } }).worker.name).toBe('Dev  Node  7')
+  })
+
+  it('恰好 32 码点通过，33 个失败', () => {
+    expect(resolveConfig({ worker: { name: 'a'.repeat(32) } }).worker.name).toBe('a'.repeat(32))
+    expect(() => resolveConfig({ worker: { name: 'a'.repeat(33) } })).toThrow(TypeError)
+  })
+
+  it('40 个字符启动失败：报错点明 32 上限与收到的码点数，只回显前 32 码点', () => {
+    const name40 = 'n'.repeat(40)
+    let message = ''
+    try {
+      resolveConfig({ worker: { name: name40 } })
+    } catch (err) {
+      message = (err as Error).message
+    }
+    expect(message).toContain('worker.name')
+    expect(message).toContain('32')
+    expect(message).toContain('收到 40 个码点')
+    expect(message).toContain('n'.repeat(32))
+    // 整条名字不进 message：超长名字不该把日志刷屏。
+    expect(message).not.toContain(name40)
+    // 依旧是 TypeError（启动失败），不是静默截断后继续。
+    expect(() => resolveConfig({ worker: { name: name40 } })).toThrow(TypeError)
+  })
+
+  it('上千码点的名字也只回显前 32 码点，报错长度有界', () => {
+    const huge = '驿'.repeat(1000)
+    let message = ''
+    try {
+      resolveConfig({ worker: { name: huge } })
+    } catch (err) {
+      message = (err as Error).message
+    }
+    expect(message).toContain('收到 1000 个码点')
+    expect(message).toContain('驿'.repeat(32))
+    expect(message.length).toBeLessThan(400)
+  })
+
+  it('按码点计数、不按 UTF-16 长度：32 个 emoji 通过，33 个失败', () => {
+    const emoji32 = '🙂'.repeat(32)
+    // 32 个码点 = 64 个 UTF-16 码元：用 String#length 会把合法名字误判超限。
+    expect(emoji32).toHaveLength(64)
+    expect(resolveConfig({ worker: { name: emoji32 } }).worker.name).toBe(emoji32)
+    expect(() => resolveConfig({ worker: { name: '🙂'.repeat(33) } })).toThrow(/32/)
+  })
+
+  it('首尾空白先去掉再计数：34 个字符带两个前导空格仍通过', () => {
+    const padded = '  ' + 'x'.repeat(32)
+    expect(padded).toHaveLength(34)
+    expect(resolveConfig({ worker: { name: padded } }).worker.name).toBe('x'.repeat(32))
+  })
+
+  it('纯空白等同空串：通过且按未命名处理', () => {
+    expect(resolveConfig({ worker: { name: '   ' } }).worker.name).toBe('')
+    expect(resolveConfig({ worker: { name: '\t\n ' } }).worker.name).toBe('')
+  })
+
+  it('非法类型按 Schema 语义抛错，不静默兜底', () => {
+    // @ts-expect-error 故意传错类型：worker.name 必须是字符串
+    expect(() => resolveConfig({ worker: { name: 42 } })).toThrow(TypeError)
   })
 })

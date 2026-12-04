@@ -342,6 +342,26 @@ export interface V3TaskUpdateInput {
   priority?: number
 }
 
+/**
+ * `POST /v1/workers/heartbeat` 的请求体形状（`worker_id` 由客户端生成并持久化，必填）。
+ *
+ * **这是唯一一处声明**：{@link V3Client.heartbeatV3}、`client.ts` 的 `heartbeatV3` /
+ * `createWorkerClient.heartbeat`、以及 `pull-worker.ts` 的心跳循环都复用它——
+ * 新增请求字段只改这里，`worker_name` 的可选性也就只有一种说法（各处一致）。
+ *
+ * `worker_name` 与 `metadata` 平级、是独立字段（ADR-0005 §1.1）：省略按空串
+ * 上报（心跳**恒发该键**，不依赖服务端缺省）。32 码点的长度校验只在配置解析
+ * （`config.ts` 的 `resolveConfig`）做一次，发送路径不重复校验、也不截断。
+ */
+export interface WorkerHeartbeatRequest<Kind extends string = V3TaskKind> {
+  worker_id: string
+  state: 'idle' | 'busy'
+  /** 声明可执行的环节 name（必填；每次心跳整体覆盖）。 */
+  kinds: readonly Kind[]
+  worker_name?: string
+  metadata: Record<string, unknown>
+}
+
 /** V3 客户端扩展：工具层只依赖这些方法。 */
 export interface V3Client {
   createV3Project(input: V3ProjectCreateInput): Promise<ApiResult<V3Project>>
@@ -375,7 +395,7 @@ export interface V3Client {
     project_id?: string
     task_id?: string
   } & V3AttachmentInput): Promise<ApiResult<V3Attachment>>
-  heartbeatV3(input: { worker_id: string; state: "idle" | "busy"; kinds: readonly V3TaskKind[]; metadata: Record<string, unknown> }): Promise<ApiResult<unknown>>
+  heartbeatV3(input: WorkerHeartbeatRequest): Promise<ApiResult<unknown>>
   getV3Inbox(): Promise<ApiResult<V3List<V3Task>>>
   /** `GET /v1/flow`：当前流程的类型目录 + 阶段序列（配置 scheme 3 起的两段形状）。 */
   getV3Flow(): Promise<ApiResult<V3Flow>>

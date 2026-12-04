@@ -53,7 +53,14 @@ function config(pollEnable: boolean): ResolvedConfig {
     actor: 'agent:echuan',
     requestTimeoutMs: 35_000,
     exclude: [],
-    worker: { poll: { enable: pollEnable }, kinds: [], presetByKind: {}, sessionKey: 'project-preset', metadata: {} },
+    worker: {
+      poll: { enable: pollEnable },
+      name: '',
+      kinds: [],
+      presetByKind: {},
+      sessionKey: 'project-preset',
+      metadata: {},
+    },
   }
 }
 
