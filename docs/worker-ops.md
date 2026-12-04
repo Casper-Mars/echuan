@@ -509,7 +509,7 @@ host 上的 agent 插件（`@casper-mars/dsh-echuan`，下称 kit）在心跳里
 
 | 东西 | 位置 | 形态 |
 |---|---|---|
-| kit 版本 | `~/.dsh/profiles/<profile>/package.json` 的 `dependencies["@casper-mars/dsh-echuan"]` | **精确版本**（插件管理器用 `saveExact` 写入，形如 `"0.12.0"`，不是 `^0.12.0`）；同目录 `pnpm-lock.yaml` 是实际安装的副本 |
+| kit 版本 | `~/.dsh/profiles/<profile>/package.json` 的 `dependencies["@casper-mars/dsh-echuan"]` | **精确版本**（插件管理器用 `saveExact` 写入：形如 `"0.11.0"`，不是 `^0.11.0`）；同目录 `pnpm-lock.yaml` 是实际安装的副本 |
 | 名称 | `~/.dsh/cordis.patch.yml`（home 级 patch，在所有组合包层**之后**应用）里 `- id: echuan` 条目的 `config.worker.name` | 非空字符串，见 §7.2 |
 
 > ⚠️ home 级 patch 是 **tweak 层：替换该条目的整份 `config`，不是深合并**。写的时候要把**要保留的字段一起重述**
@@ -537,8 +537,13 @@ host 上的 agent 插件（`@casper-mars/dsh-echuan`，下称 kit）在心跳里
     worker:
       name: host-a            # 这台 host 自己的名字
     presetByKind:             # ← 重述现有配置：patch 替换整份 config，漏了会回落默认表
-      requirement: leader
-      # …这台 host 现有的其余键照抄过来（poll.enable / metadata / exclude …）
+      requirement: pm         # 下面是 kit 的默认表；这台 host 改过哪些就照它的现配置抄
+      design: cto
+      breakdown: cto
+      dev: dev-leader
+      orchestrate: orchestrator
+      settle: orchestrator
+    # …这台 host 现有的其余键照抄过来（worker.poll.enable / worker.metadata / exclude / baseUrl …）
 ```
 
 值形态四条（都是约定，平台一条都不校验）：
