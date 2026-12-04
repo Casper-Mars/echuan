@@ -85,10 +85,16 @@ type Task struct {
 	LeaseID       *string         `db:"lease_id"`
 	LeaseUntil    *string         `db:"lease_until"`
 	WorkerID      *string         `db:"worker_id"`
-	Reason        *string         `db:"reason"`
-	CreateTime    string          `db:"create_time"`
-	UpdateTime    string          `db:"update_time"`
-	ProjectCode   string          `db:"project_code"`
+	// WorkerName is the name of the worker holding the lease, read live through
+	// the LEFT JOIN of taskFrom (ADR-0005 §1.1) and never snapshot into tasks:
+	// nil means "no name to show" — no holder, or a holder whose registry row
+	// retention already removed — while a holder that reported nothing gives the
+	// empty string. The two states stay distinguishable on purpose.
+	WorkerName  *string `db:"worker_name"`
+	Reason      *string `db:"reason"`
+	CreateTime  string  `db:"create_time"`
+	UpdateTime  string  `db:"update_time"`
+	ProjectCode string  `db:"project_code"`
 
 	// ProjectStage is the stage this card belongs to (§4.2 tasks.project_stage_id).
 	// It is the stage's business id (`ps_...`), not the row id: clients hand it
@@ -225,9 +231,14 @@ type Event struct {
 
 // Worker is one row of workers.
 type Worker struct {
-	ID             int64            `db:"id"`
-	WorkerID       string           `db:"worker_id"`
-	MetadataJSON   string           `db:"metadata_json"`
+	ID           int64  `db:"id"`
+	WorkerID     string `db:"worker_id"`
+	MetadataJSON string `db:"metadata_json"`
+	// WorkerName is the name the node reported on its last heartbeat, a
+	// first-class attribute beside MetadataJSON and never a key inside it
+	// (ADR-0005 §1.1). The column is NOT NULL DEFAULT '', so "unnamed" is the
+	// empty string: consumers branch on empty once, never on NULL (§1.4).
+	WorkerName     string           `db:"worker_name"`
 	State          enum.WorkerState `db:"state"`
 	CurrentTaskID  *int64           `db:"current_task_id"`
 	CurrentLeaseID *string          `db:"current_lease_id"`

@@ -746,7 +746,7 @@ func (a *apiServer) seedBusyWorker(t *testing.T, projectID, workerID, taskID, no
 	if err != nil {
 		t.Fatalf("create task %s: %v", taskID, err)
 	}
-	if err := storev3.UpsertWorker(ctx, a.store, workerID, "{}", now); err != nil {
+	if err := storev3.UpsertWorker(ctx, a.store, workerID, "{}", "", now); err != nil {
 		t.Fatalf("upsert worker %s: %v", workerID, err)
 	}
 	if _, err := a.store.Write().ExecContext(ctx,

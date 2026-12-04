@@ -14,7 +14,7 @@ import (
 func seedWorker(t *testing.T, st *storedb.Store, workerID, lastSeen string) {
 	t.Helper()
 	ctx := context.Background()
-	if err := UpsertWorker(ctx, st, workerID, "{}", lastSeen); err != nil {
+	if err := UpsertWorker(ctx, st, workerID, "{}", "", lastSeen); err != nil {
 		t.Fatalf("upsert worker %s: %v", workerID, err)
 	}
 	if err := SetWorkerKinds(ctx, st, workerID, []enum.TaskKind{enum.Dev}); err != nil {
@@ -295,7 +295,7 @@ func TestClearStaleWorkerPointersKeepsLiveTaskRow(t *testing.T) {
 func seedWorkerKinds(t *testing.T, st *storedb.Store, workerID, lastSeen string, kinds ...enum.TaskKind) {
 	t.Helper()
 	ctx := context.Background()
-	if err := UpsertWorker(ctx, st, workerID, "{}", lastSeen); err != nil {
+	if err := UpsertWorker(ctx, st, workerID, "{}", "", lastSeen); err != nil {
 		t.Fatalf("upsert worker %s: %v", workerID, err)
 	}
 	if err := SetWorkerKinds(ctx, st, workerID, kinds); err != nil {

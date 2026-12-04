@@ -129,7 +129,7 @@ func seedWorker(t *testing.T, st *storedb.Store, workerID string, kinds ...enum.
 		kinds = append(enum.TaskKinds(), enum.PlatformTaskKinds()...)
 	}
 	ctx := context.Background()
-	if err := storev3.UpsertWorker(ctx, st, workerID, "{}", formatTime(testClock)); err != nil {
+	if err := storev3.UpsertWorker(ctx, st, workerID, "{}", "", formatTime(testClock)); err != nil {
 		t.Fatalf("UpsertWorker %s: %v", workerID, err)
 	}
 	if err := storev3.SetWorkerKinds(ctx, st, workerID, kinds); err != nil {
