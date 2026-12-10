@@ -23,7 +23,7 @@
 | [ops/im-detail](ops/im-detail.md) | 卡片链接逐行判定的 7 步、日志速查、im 三表与回滚 | `internal/platform/config.go#ECHUAN_IM_DOC_FOLDER` |
 | [ops/rollback-195](ops/rollback-195.md) | 回滚三件套、WAL 陷阱（readyz 200 却是空库）、不可回滚判据 | `scripts/restore.sh#compose` |
 | [ops/flow-config](ops/flow-config.md) | `flow` 段字段、R1–R18 启动校验、指纹 scheme 4、skipReview 与回滚陷阱 | `internal/platform/flow_yaml.go#R1` |
-| [decisions](decisions.md) | 四份 ADR 的结论与不可逆判定（正文在 git log）；任务状态迁移的执行点在 `internal/store/v3`，`taskstate` 只是规则副本、当前没有调用点 | `internal/domain/taskstate/taskstate.go#CanTransition` |
+| [decisions](decisions.md) | 四份 ADR 的结论与不可逆判定（正文在 git log）；任务状态迁移的执行点在 `internal/store/v3`，`taskstate` 只是规则副本（与执行点有已知差异）、当前没有调用点 | `internal/domain/taskstate/taskstate.go#CanTransition` |
 
 ## 陷阱
 

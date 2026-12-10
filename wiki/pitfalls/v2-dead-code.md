@@ -17,7 +17,7 @@
 
 ## 三个后果
 
-1. **九态项目状态机已经不在了，任务状态机也别照着 `taskstate` 认**：`internal/domain/project.go` 里那套 `requirement_review → spec_draft → spec_review → tasks_draft` 已在 issue 278 里整体删除，现役项目只有 `open`/`closed`。任务状态迁移的执行点在 `internal/store/v3` 的条件更新（`WHERE id = ? AND status = ?` 的 from-status 守卫）与 `ErrInvalidTransition`；`internal/domain/taskstate` 是同一套规则的纯函数副本，**当前没有调用点**——这是已登记的缺口（见 issue 278），不是你新发现的。历史提交里还会看到九态机，别照抄。
+1. **九态项目状态机已经不在了，任务状态机也别照着 `taskstate` 认**：`internal/domain/project.go` 里那套 `requirement_review → spec_draft → spec_review → tasks_draft` 已在 issue 278 里整体删除，现役项目只有 `open`/`closed`。任务状态迁移的执行点在 `internal/store/v3`：按当前 status 判定（条件更新 `WHERE id = ? AND status = ?` 或 `status IN (…)`，也有先读后判），判不过即 `ErrInvalidTransition`。`internal/domain/taskstate` 是规则副本、**当前没有调用点**，且与执行点不完全一致：`in_review → failed` 只在副本里成立（`FailTask` 的守卫只接受 pending/ready/in_progress），`in_progress → done`（免评审交付 / 结算任务）与 `in_progress → ready`（租约过期回收）只在 store/v3 里成立——这是已登记的缺口（见 issue 278），不是你新发现的。历史提交里还会看到九态机，别照抄。
 2. **改错文件不报错**：v2 的 `internal/app/project.go`、`internal/store/work_item.go` 仍在编译范围内，改完照样 build，运行时不走。
 3. **不能一把 `git rm`**：43 个全死文件里混着活代码在用的共享类型（`domain.Project`、`domain.Material`、IM 的 `CardStore`/`Messenger`/`DocProvider`/`CardRecord`）——死的是函数层、活的是类型层。
 
