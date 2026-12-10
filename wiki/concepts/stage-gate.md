@@ -16,7 +16,7 @@
 
 ## 状态由服务端推导
 
-客户端只提交意图（`claim`/`report`/`decide`/`renew`、项目 `close`/`reopen`、阶段 `settle`/`advance`/`rollback`），不写 `status`。任务侧的合法边集中在 `internal/domain/taskstate/taskstate.go#CanTransition`；项目只有 `open`/`closed` 两态，阶段三态由部分唯一索引与 app 层约束保证。表外组合一律 `409 invalid_state`。
+客户端只提交意图（`claim`/`report`/`decide`/`renew`、项目 `close`/`reopen`、阶段 `settle`/`advance`/`rollback`），不写 `status`。任务状态迁移的执行点在 `internal/store/v3` 的条件更新（from-status 守卫，如 `internal/store/v3/task.go#ClaimTask`）与 `internal/store/v3/models.go#ErrInvalidTransition`，`internal/domain/taskstate` 是同一套规则的纯函数副本、当前没有调用点（issue 278）；项目只有 `open`/`closed` 两态，阶段三态由部分唯一索引与 app 层约束保证。表外组合一律 `409 invalid_state`。
 
 - `decide` 是任务唯一决策入口；`approve` 不派生下游任务。
 - 结算任务不走评审：交付即 `done`，调 `decide` 是 `409 settle_no_review`。
