@@ -87,7 +87,7 @@ curl -s 127.0.0.1:18720/readyz    # 库可写 + 迁移版本匹配
 ./echuan -config configs/echuan.yaml
 ```
 
-前端热更新：`cd web && pnpm dev`。**没有 `make dev` 这个目标。** 注意 `web/vite.config.ts:15-18` 把 `/v1`、`/healthz`、`/readyz`、`/version` 的 proxy **硬编码**指向 `127.0.0.1:8721`：要么让后端/容器跑在 8721（v2 compose 默认），要么临时改 proxy 目标（不会自动跟随上面的 18720）。
+前端热更新：`cd web && pnpm dev`（没有 `make dev`）。`web/vite.config.ts` 把 `/v1`、`/healthz`、`/readyz`、`/version` 的 proxy 硬编码到 `127.0.0.1:8721`，不跟随上面的 18720。
 
 改完代码的验收顺序固定为：`make build && make test`，涉及路由改动再加 `make contract`；
 动了 `wiki/` 或改了被锚点引用的文件，再加 `make lint-wiki`（它只查锚点是否还活着，查不出"描述过时"。）
@@ -95,7 +95,7 @@ curl -s 127.0.0.1:18720/readyz    # 库可写 + 迁移版本匹配
 ## 4. 配置
 
 优先级：**环境变量 `ECHUAN_*` > 配置文件 > 内置默认值**。默认读 `./echuan.yaml`，文件不存在不报错。
-格式只支持 YAML（`.yaml`/`.yml`）：旧的 TOML 解析器已删除，传 `.toml` 会报错指路。
+格式只支持 YAML（`.yaml`/`.yml`），传 `.toml` 直接报错。
 配置非法（含 `flow` 段的 R1–R17）时启动直接失败，输出 `<路径>:<行号>: <原因>`；`flow` 子树对未知字段是严格的（顶层未知字段仍忽略）。
 任务流程、校验规则与派生卡描述取值顺序见 `docs/decisions/ADR-0003-workflow-config-stage-model.md`。
 
@@ -179,11 +179,8 @@ go test ./... -race -count=1                                        # 全量 + �
 go test ./... -coverprofile=/tmp/cover.out && go tool cover -func=/tmp/cover.out | tail -1
 ```
 
-**变异纪律**：断言必须能抓住实现退化——把 claim 的 `WHERE t.status = 1` 改坏、放宽状态机白名单、
-回收时忽略 `attempt_count >= max_attempts`、`seq_no` 恒返回 1，现有测试都必须变红。
-已复现第一条：把 `internal/store/task_claim.go:37` 的 `AND t.status = 1` 改成 `status = 2` 后，
-`go test ./internal/store -run TestClaimTaskConcurrentSingleCard -count=1` 报 `winners = 0, want exactly 1`。
-新增测试不得为了让实现通过而放宽断言。
+**变异纪律**：放宽选卡条件、放宽状态机白名单、忽略 `attempt_count >= max_attempts`、让 `seq_no` 恒返回 1，
+现有测试都必须变红。新增测试不得为了让实现通过而放宽断言。
 
 新增测试**禁止**联网、占用固定端口、真实 `sleep`；用 `t.TempDir()` 和注入时钟。
 
@@ -193,7 +190,7 @@ go test ./... -coverprofile=/tmp/cover.out && go tool cover -func=/tmp/cover.out
 
 | 项 | 事实 |
 |---|---|
-| 运行镜像 | 三阶段（node 构前端 → golang 编译 embed → alpine 运行）；UID/GID `10001`；内置 `sqlite3` CLI；体积基线 **23,680,349 bytes**（以 `623b8c5` 构建为准，本机现存镜像可能来自更早提交）；不含 go/node/pnpm |
+| 运行镜像 | 三阶段（node 构前端 → golang 编译 embed → alpine 运行）；UID/GID `10001`；内置 `sqlite3` CLI；不含 go/node/pnpm；体积基线 23.68 MB |
 | compose | `restart: unless-stopped`；项目/容器/镜像默认 `echuan-v2`；端口 `127.0.0.1:8721:8720`（容器内 `0.0.0.0:8720`）；`/data` bind mount 到宿主 `~/echuan-v2-data`；`configs/echuan.container.yaml` 只读挂到 `/etc/echuan/echuan.yaml`；json-file 日志 `max-size 10m / max-file 3`；healthcheck 打 `/readyz` |
 | 数据 | 全在宿主 `~/echuan-v2-data`：`state.db`、`objects/`、`workspaces/`；删容器不丢数据 |
 | 备份/恢复 | `scripts/backup.sh`（`VACUUM INTO` + rsync，同秒并发自动 `-N` 后缀、上限 99，全量 `integrity_check`）；`scripts/restore.sh`（down → 放回 → up → 等 `/readyz`） |
