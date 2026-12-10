@@ -105,7 +105,7 @@ func ListUpstreamOutputs(ctx context.Context, q storedb.Querier, taskPK int64) (
 
 // HasDownstream reports whether a downstream task of one kind depends on this
 // task. The claim envelope uses it to answer "is this the last card of the
-// stage": HasDownstreamDev is the built-in default flow's answer for dev.
+// stage" for one business kind.
 func HasDownstream(ctx context.Context, q storedb.Querier, taskPK int64, kind enum.TaskKind) (bool, error) {
 	if !kind.Valid() {
 		return false, fmt.Errorf("v3: has downstream: invalid kind %d", int(kind))
@@ -122,14 +122,6 @@ func HasDownstream(ctx context.Context, q storedb.Querier, taskPK int64, kind en
 	}
 	count = row.Count
 	return count > 0, nil
-}
-
-// HasDownstreamDev reports whether another dev task depends on this task; the
-// last dev task opens the project merge PR. The stage is parameterised
-// (HasDownstream) because a configured flow may move the closing stage off dev;
-// this wrapper keeps the built-in default flow's meaning at every call site.
-func HasDownstreamDev(ctx context.Context, q storedb.Querier, taskPK int64) (bool, error) {
-	return HasDownstream(ctx, q, taskPK, enum.Dev)
 }
 
 // ListTaskAttachmentRefs lists every attachment of one task with the material

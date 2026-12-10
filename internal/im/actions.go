@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"strconv"
 	"strings"
 	"time"
 
@@ -209,9 +208,4 @@ func (h *ActionHandler) allowed(chatID string) bool {
 
 func toast(kind, content string) feishu.CardActionResult {
 	return feishu.CardActionResult{Toast: content, ToastType: kind}
-}
-
-// idemKeyFor is exported for tests that need to seed the action log.
-func idemKeyFor(messageID, action string, version int) string {
-	return messageID + "|" + action + "|" + strconv.Itoa(version)
 }

@@ -65,14 +65,6 @@ func ActorFromContext(ctx context.Context) string {
 	return actor
 }
 
-// SubjectFromContext returns the business subject associated with the
-// request (for products, the product_id). Handlers set it through WithSubject;
-// the access log reads the same value through its middleware slot.
-func SubjectFromContext(ctx context.Context) string {
-	subject, _ := ctx.Value(subjectKey).(string)
-	return subject
-}
-
 // WithSubject returns a context carrying subject for access logging. When the
 // context was enriched by AccessLog, the value is also published to the log
 // middleware's slot.

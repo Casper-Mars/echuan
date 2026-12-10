@@ -11,10 +11,9 @@ var ErrPending = errors.New("pending")
 
 // HealthChecker is one named readiness aspect.
 //
-// Extension point for Task-02: replace PendingChecker with implementations
-// that verify the SQLite database is writable and that the applied migration
-// version matches the embedded one. Returning a non-ErrPending error makes
-// /readyz report 503 so the process stops receiving traffic.
+// Implementations verify that the SQLite database is writable and that the
+// applied migration version matches the embedded one. Returning a non-ErrPending
+// error makes /readyz report 503 so the process stops receiving traffic.
 type HealthChecker interface {
 	// Name is the key reported in the "checks" object.
 	Name() string
@@ -22,23 +21,6 @@ type HealthChecker interface {
 	// any other error when unhealthy.
 	Check(ctx context.Context) error
 }
-
-// PendingChecker reports ErrPending for every check. It is the placeholder
-// used until Task-02 wires the real database and migration probes.
-type PendingChecker struct {
-	name string
-}
-
-// NewPendingChecker returns a HealthChecker that always reports pending.
-func NewPendingChecker(name string) HealthChecker {
-	return PendingChecker{name: name}
-}
-
-// Name returns the check name.
-func (c PendingChecker) Name() string { return c.name }
-
-// Check always reports ErrPending.
-func (c PendingChecker) Check(context.Context) error { return ErrPending }
 
 type healthResponse struct {
 	Status string `json:"status"`

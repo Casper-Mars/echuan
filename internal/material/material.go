@@ -87,9 +87,6 @@ func NewWriter(dataDir string, maxBytes int64) (*Writer, error) {
 	return w, nil
 }
 
-// MaxBytes returns the configured per-material limit.
-func (w *Writer) MaxBytes() int64 { return w.maxBytes }
-
 // WriteInput describes one material version to store.
 //
 // PreviousMaterialID is the physical id of the current chain head; version is
