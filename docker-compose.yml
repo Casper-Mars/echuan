@@ -22,7 +22,7 @@ services:
       args:
         VERSION: ${ECHUAN_VERSION:-dev}
         COMMIT: ${ECHUAN_COMMIT:-none}
-        # 构建期依赖源（默认值即国内镜像；切回官方见 docs/deploy.md 第 3.5 节）。
+        # 构建期依赖源（默认值即国内镜像；切回官方见 wiki/ops/deploy.md 的构建源一节）。
         GOPROXY: ${DOCKER_BUILD_GOPROXY:-https://goproxy.cn,https://proxy.golang.org,direct}
         NPM_REGISTRY: ${DOCKER_BUILD_NPM_REGISTRY:-https://registry.npmmirror.com}
         APK_MIRROR: ${DOCKER_BUILD_APK_MIRROR:-mirrors.aliyun.com}

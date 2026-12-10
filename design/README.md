@@ -1,6 +1,6 @@
 # 驿传 Echuan · Web UI 设计实例（v0.3）
 
-内部管理台的界面设计契约。**技术选型与技术方案在 `docs/decisions/ADR-0001-web-ui-stack.md` 与 `docs/tech/web-ui-redo-v0.1.md`；本目录只管「长什么样、怎么交互」。**
+内部管理台的界面设计契约。**技术选型见 `wiki/decisions.md`（ADR-0001）、技术方案已归档在 git log；本目录只管「长什么样、怎么交互」。**
 
 ## 范围
 
@@ -105,7 +105,7 @@ design_ref 指 `design/` 物料入库的仓库 commit：`design/screens/*.md`、
 
 ### issue #122 任务卡片排版与文字裁切（2026-11-22）
 
-- 契约增量 commit：`e8d5f349b6b2e3ff4f1b8ba095d23e5f7599f41b`（`docs(design-122/design): 补 TaskCard 内距与状态条合成口径、换行与省略规则`）；源头方案 `docs/tech/task-card-typography-122-v0.1.md`。
+- 契约增量 commit：`e8d5f349b6b2e3ff4f1b8ba095d23e5f7599f41b`（`docs(design-122/design): 补 TaskCard 内距与状态条合成口径、换行与省略规则`）；源头方案 实现方案（已归档，见 git log）。
 - 范围：只改 `components.md` §ui/TaskCard —— 补「几何（内距与状态条合成口径）」「换行与省略」「已知偏差登记」三块文字。`tokens.json`、`mock/**`、`refs/**`、`screens/**`、`flows.md` 零变动。
 - 为什么不动数值、不重出截图：内距契约值一直是 `space.3`，`mock/styles.css`（`.task-card { padding: var(--space-3) }`）与 240 张 refs 都按它出图；#122 是实现侧没让这条内距生效（同特异性的 Mantine 规则更靠后，把 `padding` 覆盖成 0）。契约侧缺的只是「内距与 3px 状态条怎么合成」「不可断长串怎么断行」这两句口径，补完不产生新的像素目标。
 - refs：不重出（数量口径仍 240 张）；上一节既有的「42 张 refs 偏差」挂账继续挂。
@@ -115,7 +115,7 @@ design_ref 指 `design/` 物料入库的仓库 commit：`design/screens/*.md`、
 
 ### issue #128 附件预览改整页居中浮层（2026-11-23）
 
-- 契约增量 commit：`7f2e9b955f3f1e29830f507afb6c418ce265ca5b`（`docs(t_01M83J5JS99H91MA4B6RS0CZS8): 附件预览改为整页居中 80% 浮层契约，重出 36 张 refs`）；本条记录与本文件「重出某屏 refs 的完整命令」在紧随其后的 commit 里，不改变上面那条 sha 的判定。上游方案 `docs/tech/attachment-preview-overlay-128-v0.2.md`（由实现卡入库），issue #128。
+- 契约增量 commit：`7f2e9b955f3f1e29830f507afb6c418ce265ca5b`（`docs(t_01M83J5JS99H91MA4B6RS0CZS8): 附件预览改为整页居中 80% 浮层契约，重出 36 张 refs`）；本条记录与本文件「重出某屏 refs 的完整命令」在紧随其后的 commit 里，不改变上面那条 sha 的判定。上游方案 实现方案（已归档，见 git log）（由实现卡入库），issue #128。
 - 范围：`components.md`（总览表新增 `ui/ContentModal`（底座 `Modal`）与「22 个组件」口径、新增 §ui/ContentModal、§ui/DetailSheet 补 `closeLabel` / `concealed`、「21 个组件」表述改 22）、`screens/attachment-preview.md`（断点与结构改成 ≥1024 整页居中浮层 + 浮层头部）、`flows.md` F2（第 2 / 4 步）、`mock/shots/attachment-preview/{mock.js,styles.css}`（看板整页底图 + 居中 80% 浮层 + `@media (max-width:63.99em)` 回落抽屉）。`tokens.json` 零变动，`MANIFEST.sha256` 未重算。
 - refs 口径：总量仍是 8 屏 × 状态 × 三视口 × 双主题 = 240 张；本次**只重出 `attachment-preview` 的 36 张**（6 态 × 3 视口 × 2 主题），其余 7 屏 204 张未动。桌面 1440×900 与平板 1024×768 帧里是**视口居中的 80vw×80vh 浮层，画面里没有右侧 720 抽屉**（底图是看板整页）；移动 390×844 仍是全屏 sheet + 头部（徽标 / 标题 / 关闭）。
 - 截图可复现：完整命令见上文「重出某屏 refs 的完整命令」（dark / light 各一遍，每次 18 张，退出码 0）。
@@ -124,7 +124,7 @@ design_ref 指 `design/` 物料入库的仓库 commit：`design/screens/*.md`、
 
 ### issue #148 资料只留当前版本 + 评审区简化（2026-11-23）
 
-- 契约增量 commit：`9bdbcdb4e21344dcd65a3f9da8ae1a1e40e043b3`（`docs(design-148/design): 资料只留当前版本与评审区简化契约，重出 task-detail 12 张 refs`）——D1–D6 的契约文本、mock 与 `task-detail` 的 `default`/`rejected` 12 张 refs 在该 commit 下可逐字节检出。**本条记录与 `error`/`leased` 的另 12 张 refs 在紧随其后的 commit 里**（`docs(design-148/design): 补重出 task-detail error/leased 12 张 refs，回填契约增量 sha`，写法同 issue #128 条目），不改变上面那条 sha 的判定：`error`/`leased` 两态也渲染评审区，方案 §4.2 D6 原定「只出 12 张」漏了这两态，补出属同一条契约的收口、不是新契约。上游方案 `docs/tech/current-version-only-148-v0.2.md`（v0.2，§4.2 D1–D6，由开发卡随 PR 入库），issue #148。
+- 契约增量 commit：`9bdbcdb4e21344dcd65a3f9da8ae1a1e40e043b3`（`docs(design-148/design): 资料只留当前版本与评审区简化契约，重出 task-detail 12 张 refs`）——D1–D6 的契约文本、mock 与 `task-detail` 的 `default`/`rejected` 12 张 refs 在该 commit 下可逐字节检出。**本条记录与 `error`/`leased` 的另 12 张 refs 在紧随其后的 commit 里**（`docs(design-148/design): 补重出 task-detail error/leased 12 张 refs，回填契约增量 sha`，写法同 issue #128 条目），不改变上面那条 sha 的判定：`error`/`leased` 两态也渲染评审区，方案 §4.2 D6 原定「只出 12 张」漏了这两态，补出属同一条契约的收口、不是新契约。上游方案 实现方案（已归档，见 git log）（v0.2，§4.2 D1–D6，由开发卡随 PR 入库），issue #148。
 - 范围：`screens/task-detail.md`（结构行、组件表删 `ui/Segmented` / `ui/SelectField`、default 态、评审区口径、附件段口径、交互行）、`screens/projects.md`（资料区补版本口径 / 简报跟随 / 计数口径三条，折叠阈值改「作用于可见行」）、`flows.md`（F3 第 2 步）、`components.md`（总览表 `ui/Segmented` 用途改「暂保留（当前无使用方）」、§ui/Segmented 用途句与反例句改写；**导出面仍 22 个组件**）、`mock/**`（评审区删「通过/驳回」开关与附件下拉，label 改「驳回原因（驳回必填）」）。`tokens.json` 零变动；`MANIFEST.sha256` **沿用「保留旧值，不重算」**。
 - mock 副本：`mock.js` 与 `styles.css` 各 8 份同源（根目录 + `shots/{board,inbox,products,projects,queue,task-detail,workers}`），改一份后复制，`md5sum` 全等（`mock.js` = `c24f65360a51168b8122af99027573cf`，`styles.css` = `b7fa6a721f8cb10fe42a9609db1c1551`）；`shots/attachment-preview/{mock.js,styles.css}` 是独立变体（整页居中浮层），同样删掉评审区两控件与 `.segmented` 样式，与其它副本保持「无 `class="segmented"`」一致。`.segmented` 的 6 条样式在改后已无任何 mock 段落引用，按「不留死代码」删除。
 - refs 口径：总量仍是 8 屏 × 状态 × 三视口 × 双主题 = **240 张**；本次重出 `task-detail` 的 **24 张**——`{desktop,tablet,mobile}` × `{dark,light}` × `{default,rejected,error,leased}`（其中 `default`/`rejected` 12 张在 `9bdbcdb…`，`error`/`leased` 12 张在紧随其后的 commit），`task-detail` 仍是 36 张，其余 216 张未动。这 24 张里评审区只有「评审」标题 + 驳回原因框，**没有**结论开关、没有附件选择控件；底部仍是「取消 / 驳回 / 通过并关闭」；附件区行数 = 计数文案（3 个）。`loading` 与 `failed` 两态不渲染评审区（前者骨架屏提前返回、后者 `review=false`），维持原图、与契约无冲突。

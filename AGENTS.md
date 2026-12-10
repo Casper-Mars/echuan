@@ -40,7 +40,7 @@
 | `migrations/` | SQL 迁移，`//go:embed` 打包（README 不打包） |
 | `api/openapi.yaml` | 接口契约，与路由表强校验 |
 | `configs/echuan.yaml` | 配置样例（含 `flow` 段）；服务默认读 `./echuan.yaml`（`-config` 可指定），文件不存在则全部走默认值。容器用 `configs/echuan.container.yaml` |
-| `wiki/` | 面向 agent 的代码知识层：改哪儿 / 别碰哪儿 / 为什么。入口 `wiki/index.md`；不复制 `docs/` 的内容，只做导航与陷阱；锚点用 `路径 + # + 符号`，`make lint-wiki` 校验 |
+| `wiki/` | 代码知识层：改哪儿 / 别碰哪儿 / 为什么。入口 `wiki/index.md`；锚点用 `路径 + # + 符号`，`make lint-wiki` 校验 |
 | `kit/` | dsh 接入工具包：`dsh-echuan` 插件（TypeScript / Cordis 4，独立 pnpm 包，含自己的 `pnpm-lock.yaml`）。声明 `dsh.bundle.patch` 把自己插进 dsh profile；只依赖平台 HTTP 契约，**不 import 任何 Go 代码**，不参与 Go 构建 |
 
 ## 3. 常用命令
@@ -98,7 +98,7 @@ curl -s 127.0.0.1:18720/readyz    # 库可写 + 迁移版本匹配
 优先级：**环境变量 `ECHUAN_*` > 配置文件 > 内置默认值**。默认读 `./echuan.yaml`，文件不存在不报错。
 格式只支持 YAML（`.yaml`/`.yml`），传 `.toml` 直接报错。
 配置非法（含 `flow` 段的 R1–R17）时启动直接失败，输出 `<路径>:<行号>: <原因>`；`flow` 子树对未知字段是严格的（顶层未知字段仍忽略）。
-任务流程、校验规则与派生卡描述取值顺序见 `docs/decisions/ADR-0003-workflow-config-stage-model.md`。
+任务流程、校验规则与派生卡取值顺序见 `wiki/ops/flow-config.md`（决策背景见 `wiki/decisions.md`）。
 
 | 键 | 环境变量 | 默认 |
 |---|---|---|
@@ -122,7 +122,7 @@ curl -s 127.0.0.1:18720/readyz    # 库可写 + 迁移版本匹配
 4. **枚举落库一律存整数。** 名字只是代码别名（`taskStatusNames`），**永不持久化**。
 5. **SQLite 单写者。** 写池固定 1 连接，`BEGIN IMMEDIATE`；读池 `query_only=1`，只读。不要新开写连接，不要在事务外写库。
 6. **时间一律存文本；列集合按表型分三档。** 实体表（`products`/`projects`/`project_stages`/`tasks`/`materials`/`workers`）有 `id`+`create_time`+`update_time`；只追加的事件/日志表（`task_events`/`gate_decisions`/`im_action_log`/`attachments`）**没有** `update_time`；投影表用业务主键（`im_doc` 用 `material_id`，`im_action_log` 用 `idem_key`，`worker_kinds` 用复合主键）。新表按所属档位对齐，别硬套三件套。
-7. **状态迁移只有白名单。** 任务侧的合法边在 `internal/domain/taskstate`（`CanTransition` / `Validate` / `After*`），表外组合一律 `409 invalid_state`；项目只有 `open`/`closed` 两态，阶段三态由部分唯一索引与 app 层约束。**`internal/domain/project.go` 里的九态 `projectTransitions` 是 v2 死代码**（见 `docs/tech/v2-dead-code-2026-11-23.md`），不要照它改。
+7. **状态迁移只有白名单。** 任务侧的合法边在 `internal/domain/taskstate`（`CanTransition` / `Validate` / `After*`），表外组合一律 `409 invalid_state`；项目只有 `open`/`closed` 两态，阶段三态由部分唯一索引与 app 层约束。**`internal/domain/project.go` 里的九态 `projectTransitions` 是 v2 死代码**（见 `wiki/pitfalls/v2-dead-code.md`），不要照它改。
 8. **一个项目至多一个 open 阶段。** 由部分唯一索引 `ux_project_stages_open`（`WHERE status = 2`）保证；「当前阶段」一律查 `status = open` 那一条，**不存在**「当前阶段」字段或指针（两个真相必然打架）。
 9. **只派当前阶段的任务。** `POST /v1/tasks/claim` 的选卡 SQL 必须 join 阶段并要求 `project_stages.status = 2`（`internal/store/v3/task.go`）；阶段还是 `pending`（回退让其让位）或已 `done` 的任务不可领。
 10. **平台类型不可手建。** `orchestrate`（id 5）/ `settle`（id 6）只由平台在阶段转移时创建：`POST /v1/tasks` 必须答 `400 platform_kind`，它们不进任何阶段白名单，也不参与「阶段还有未完成业务任务」的判定；worker 只领自己心跳声明过的 kind（未声明 = `204`）。
@@ -241,7 +241,7 @@ scripts/backup.sh                  # 产物在 ~/echuan-backups/echuan-<时间�
 
 - 《驿传平台 详细技术方案 v0.19》：https://ecn3asgw8dff.feishu.cn/wiki/QdnowbpahiZKxKk7mROc83wfnEb
 - 《驿传平台 顶层设计 v0.6》：https://ecn3asgw8dff.feishu.cn/wiki/Jwc3wYQ0bi6DhBkrJITcesr5npd
-- 知识层（面向 agent 的导航与陷阱）：`wiki/index.md`。与 `docs/` 的分工：`docs/` 是给人看的设计与决策，`wiki/` 回答「改这儿要注意什么」，不复制前者
+- 知识层：`wiki/index.md`（模型、运维、陷阱、决策摘要）。设计文档已并入 wiki，历史正文在 git log
 - 接口契约：`api/openapi.yaml`（唯一权威，文档与本文件冲突时以它为准）
 - 迁移规则：`migrations/README.md`
 - 前端说明：`web/README.md`

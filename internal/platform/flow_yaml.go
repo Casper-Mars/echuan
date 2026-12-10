@@ -247,12 +247,12 @@ var v2FlowFields = []string{"auto", "default_description"}
 var v2StageFields = []string{"derive", "open_cards", "title", "task"}
 
 // v3MigrationHint is appended to every rejection of a v2 key. It is the short
-// form of the migration table in docs/tech/flow-config-v3-195.md (§5.4 of the
+// form of the migration table in wiki/ops/flow-config.md (§5.4 of the
 // tech design): the type fields move to flow.kinds[], the stages become
 // flow.stages[], and the derivation keys are deleted outright.
 const v3MigrationHint = "配置 v3 把「任务类型」与「阶段」拆成两个数组：把原 flow.stages[] 里的 id/name/label/material 搬进 flow.kinds[]，" +
 	"阶段改用 flow.stages[]（id/name/label/kinds/closing/description），derive/open_cards/title/task 与 flow.auto/flow.default_description 一律删除" +
-	"（对照说明见 docs/tech/flow-config-v3-195.md）"
+	"（对照说明见 wiki/ops/flow-config.md）"
 
 // parseFlowConfig parses and validates one flow document. path is used both as
 // the error path and as FlowConfig.Source, so a built-in flow passes its

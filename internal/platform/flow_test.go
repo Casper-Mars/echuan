@@ -465,7 +465,7 @@ stages:
 stages:
   - { id: 1, name: intake, kinds: [requirement], derive: { mode: none } }
 `,
-			wantMsgs: []string{"flow.stages[1].derive", "已删除 (R13)", "flow.kinds", "docs/tech/flow-config-v3-195.md"},
+			wantMsgs: []string{"flow.stages[1].derive", "已删除 (R13)", "flow.kinds", "wiki/ops/flow-config.md"},
 		},
 		{
 			name: "R13 open_cards is not a stage field any more",
@@ -486,7 +486,7 @@ kinds:
 stages:
   - { id: 1, name: intake, kinds: [requirement] }
 `,
-			wantMsgs: []string{"flow.auto", "已删除 (R14)", "docs/tech/flow-config-v3-195.md"},
+			wantMsgs: []string{"flow.auto", "已删除 (R14)", "wiki/ops/flow-config.md"},
 		},
 		{
 			name: "R14 unknown flow field",
@@ -557,7 +557,7 @@ func TestV2ConfigFailsOnDeriveWithMigrationHint(t *testing.T) {
 		"已删除 (R13)",
 		"flow.kinds",
 		"flow.stages",
-		"docs/tech/flow-config-v3-195.md",
+		"wiki/ops/flow-config.md",
 	} {
 		if !strings.Contains(msg, want) {
 			t.Errorf("startup error %q does not contain %q", msg, want)

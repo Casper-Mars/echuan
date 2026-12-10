@@ -202,7 +202,7 @@ echuan: configs/echuan.yaml:47: flow.kinds[2].id: 5 is reserved for the platform
 
 ### 任务流程（flow.kinds + flow.stages）
 
-流程是配置驱动的，配置 v3 把它拆成两个数组（完整说明见 `docs/tech/flow-config-v3-195.md`）：
+流程是配置驱动的，配置 v3 把它拆成两个数组（完整说明见 [`wiki/ops/flow-config.md`](wiki/ops/flow-config.md)）：
 
 - `flow.kinds[]`：业务任务类型目录。`id` 落库（`tasks.kind`，正整数且永不复用；1–4 是内置 id，
   **5、6 保留给平台类型**）、`name` 是对外标识（kit 配置键、HTTP `kind`、agent 心跳 `kinds`）、
@@ -225,7 +225,7 @@ v2 的 `derive`、`open_cards`、`title`、`task`、`flow.auto`、
 `scheme=3` + 按 id 排序的类型目录 + 按配置顺序的阶段序列）、`kinds` 与每阶段一行白名单；
 阶段与类型 name/label 重名只打一条 warning（R16），不挡启动。
 
-迁移检查单、R1–R17 与指纹语义见 [`docs/tech/flow-config-v3-195.md`](docs/tech/flow-config-v3-195.md)。
+迁移检查单、R1–R18 与指纹语义见 [`wiki/ops/flow-config.md`](wiki/ops/flow-config.md)。
 
 ## Agent 接入（kit）
 
@@ -327,7 +327,7 @@ make docker-down      # 停止（数据保留）
 ├── web/                 # React + Vite 前端源码
 ├── kit/                 # dsh Agent 插件（21 个工具）
 ├── api/openapi.yaml     # HTTP 接口契约
-├── docs/                # 部署、项目规格、Worker 运维
+├── wiki/                # 代码知识层：模型、运维、陷阱、决策摘要
 ├── migrations/          # SQLite schema 迁移
 └── scripts/             # 构建、备份、E2E 脚本
 ```

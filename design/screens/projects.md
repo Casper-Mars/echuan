@@ -14,7 +14,7 @@
 |---|---|---|
 | default | 3 个项目：2 open 1 closed | refs/projects__{desktop,tablet,mobile}__dark__default.png |
 | empty | 产品下无项目：空态 + 「新建项目」 | refs/projects__{desktop,tablet,mobile}__dark__empty.png |
-| 筛后为空 | 筛选（进行中 / 已关闭）命中 0 行：表格 `empty` 槽文案「没有符合筛选条件的项目」，页头筛选控件保留，**不加「清除筛选」按钮**（`docs/tech/projects-sort-filter-133-v0.2.md` §11 U5）；「全部状态」下 0 行仍走上面的 `empty` 空态（同方案 §8.3） | 本卡不重出：沿用 `empty` 形态（同方案 §11 U7）；design 后续若要重出，另开卡 |
+| 筛后为空 | 筛选（进行中 / 已关闭）命中 0 行：表格 `empty` 槽文案「没有符合筛选条件的项目」，页头筛选控件保留，**不加「清除筛选」按钮**（实现方案（已归档，见 git log） §11 U5）；「全部状态」下 0 行仍走上面的 `empty` 空态（同方案 §8.3） | 本卡不重出：沿用 `empty` 形态（同方案 §11 U7）；design 后续若要重出，另开卡 |
 | loading | 3 个 SkeletonCard | refs/projects__{desktop,tablet,mobile}__dark__loading.png |
 | error | 错误条（`GET /v1/projects`）+ 重试 | refs/projects__{desktop,tablet,mobile}__dark__error.png |
 
@@ -38,4 +38,4 @@
 - 点击材料行：打开既有附件预览面板（`features/task-detail/attachment-preview`，左列表 = 本项目资料），返回回到资料列表。
 - 状态：加载中 3 条骨架；空 → 「暂无资料」；失败 → 区块内错误条 + 重试（不影响上方字段）。
 - 口径：抽屉由「0 请求」改为「字段取当前行 + 资料按需拉取」；资料失败不阻塞字段展示。
-- 细节见 `docs/tech/project-materials-ui-v0.1.md`。
+- 细节见 实现方案（已归档，见 git log）。

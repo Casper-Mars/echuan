@@ -88,7 +88,7 @@ im:
 # 删掉整段 flow 会启用内置默认流程，效果与下面这份逐字段一致（R17）。
 # 启动校验 R1–R17 每条拒绝都会带 <路径>:<行号> 与规则号；旧 v2 配置（derive /
 # open_cards / title / task / flow.auto）会直接拒绝启动并给出迁移指引。
-# 迁法与对照表见 docs/tech/flow-config-v3-195.md。
+# 迁法与对照表见 wiki/ops/flow-config.md。
 flow:
   # 业务任务类型目录。id 1–4 沿用内置名（requirement / design / breakdown / dev），
   # 新增类型用 7 及以上。

@@ -68,7 +68,7 @@ im:
 # flow.kinds[] 是业务任务类型目录，flow.stages[] 是阶段序列（数组顺序 = 执行顺序，
 # kinds 是白名单，一个类型只能属于一个阶段）。平台类型 orchestrate(5) / settle(6)
 # 内置、不写进配置。删掉整段 flow 会启用内置默认流程，效果与下面这份逐字段一致。
-# 迁法与对照表见 docs/tech/flow-config-v3-195.md。
+# 迁法与对照表见 wiki/ops/flow-config.md。
 flow:
   # skipReview：不写 = false = 要审；true = 交付即 done（不进 in_review、不收件箱）。
   # 缺省：业务四类与 orchestrate 要审，settle 不审。5、6 是平台类型，只允许在这里
