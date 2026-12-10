@@ -24,14 +24,6 @@ func NewRequestID() string {
 	return randomHex(16)
 }
 
-// NewLeaseID returns a task lease identifier: the prefix "l_" followed by 16
-// hex characters (64 random bits), e.g. "l_7f3a9c1b2d4e6a80".
-//
-// A lease id must be unpredictable rather than merely unique: it is the only
-// proof a worker holds a card, so a guessable (timestamp-derived) value would
-// let any client heartbeat or report on someone else's task.
-func NewLeaseID() string { return "l_" + randomHex(8) }
-
 // randomHex returns n random bytes rendered as 2n hex characters.
 func randomHex(n int) string {
 	buf := make([]byte, n)

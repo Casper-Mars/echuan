@@ -94,14 +94,6 @@ func (v *StageStatus) Scan(src any) error {
 	return scanOf(src, v, stageStatusNames, "stage status")
 }
 
-// ParseStageStatus parses the JSON/database string name.
-func ParseStageStatus(s string) (StageStatus, error) {
-	return parseOf(stageStatusNames, "stage status", s)
-}
-
-// StageStatuses returns all values in numeric order.
-func StageStatuses() []StageStatus { return valuesOf(stageStatusNames) }
-
 // ── tasks.kind / worker_kinds.kind / gate_decisions.gate ─────────────────
 
 // TaskKind is the task type — the workflow stage id.

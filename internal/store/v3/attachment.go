@@ -166,18 +166,6 @@ func ListTaskAttachments(ctx context.Context, q storedb.Querier, taskID string, 
 	return storedb.All[Attachment](ctx, q, base+` AND a.role = ? ORDER BY a.id ASC`, taskID, *role)
 }
 
-// ListProjectAttachments lists attachments of one project, optionally by role.
-func ListProjectAttachments(ctx context.Context, q storedb.Querier, projectID string, role *enum.AttachmentRole) ([]Attachment, error) {
-	const columns = `a.id, a.project_id, a.task_id, a.material_id, a.role, a.sort_no, a.create_time`
-	base := `SELECT ` + columns + ` FROM attachments a
-	          JOIN projects p ON p.id = a.project_id
-	         WHERE p.project_id = ?`
-	if role == nil {
-		return storedb.All[Attachment](ctx, q, base+` ORDER BY a.id ASC`, projectID)
-	}
-	return storedb.All[Attachment](ctx, q, base+` AND a.role = ? ORDER BY a.id ASC`, projectID, *role)
-}
-
 // ProjectMaterialRef is one project material together with the identity of the
 // task that produced it. It is flat on purpose: the store's column planner skips
 // anonymous fields (internal/store/query.go), so MaterialRef cannot be embedded.
