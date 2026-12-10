@@ -187,7 +187,7 @@ go test ./... -coverprofile=/tmp/cover.out && go tool cover -func=/tmp/cover.out
 
 ## 10. 部署与运维
 
-**Docker 是唯一部署形态**：`make docker-build` → `make docker-up`；完整手册见 `docs/deploy.md`。
+**Docker 是唯一部署形态**：`make docker-build` → `make docker-up`；部署判据与排障见 `wiki/ops/deploy.md`。
 
 | 项 | 事实 |
 |---|---|

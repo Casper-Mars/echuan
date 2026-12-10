@@ -25,7 +25,7 @@
 
 - 每个键值对渲染为一行纯文本 `key: value`：键 `text.muted`、冒号与键同色、值 `text.primary`；两者同一等宽字号（`font-mono` + `text.caption` 12px，行距 1.5），行间隔 `space-1`。
 - 选「同格多行」而不是「同行分隔」：键名本身就长（`agent_version` 13 字符），横排两个键值对在 25% 的列宽里必然互相挤压；多行让每个值都拿到完整一行，扫读按行对齐。
-- 不把「前 N 个 + 更多」当默认形态：实测 metadata 是 4–8 个键（`docs/worker-ops.md` 的心跳示例为 `host` / `os` / `agent_version` 三键），4–6 键落在 6 行上限内、可以整份看到；只有超过 6 键才降级（见 §4）。
+- 不把「前 N 个 + 更多」当默认形态：实测 metadata 是 4–8 个键（`wiki/ops/worker.md` 的心跳示例为 `host` / `os` / `agent_version` 三键），4–6 键落在 6 行上限内、可以整份看到；只有超过 6 键才降级（见 §4）。
 - **键的排序：固定优先级 + 字典序兜底**。`host` → `os` → `agent_version` 依次在前，其余键按字典序（小写比较，仅大小写不同时按原串）排在后面；键与值都原样显示，不做大小写转换、不翻译。
   - 不整体按字典序：字典序会把 `agent_version` 排到 `host` 前面（a < h），最有辨识度的机器名被挤到第二行之后。
   - 不按上报顺序：服务端整体替换存的是**原始 JSON**，客户端序列化顺序各不相同（Go 的 map 序列化还会按字典序重排），同一节点两次心跳之间顺序可能变；单元格内容会随 15s 自动刷新跳位。
@@ -79,7 +79,7 @@
 
 ### 8. 数据来源与依赖（给实施卡）
 
-- 本列显示「最近一次心跳上报的 metadata」，整体替换、不合并（`docs/worker-ops.md` §2.1）。
+- 本列显示「最近一次心跳上报的 metadata」，整体替换、不合并（`wiki/ops/worker.md`）。
 - **现状**：`GET /v1/workers`（列表）不返回 metadata，只有 `GET /v1/workers?id=` 返回（字段 `metadata`，脏行退化为 `{}`，见 `internal/api/v3_handlers.go` 的 `workerMetadata`）。
 - 本卡的视觉契约以「列表响应能拿到 metadata」为前提；列表怎么带出这个字段属实施范围，本卡不定 API 形状，也不改过期判定。
 - 本列只显示 metadata 的键值，**不显示 `kinds`**（能力清单不在本期范围）。

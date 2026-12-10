@@ -80,7 +80,7 @@
 - **推进与回退只有人能点**（`POST /v1/stages/advance` / `rollback`），agent 侧没有对应工具；本期不做鉴权，`actor` 是自述字段。
 - **审批不再派生**：`POST /v1/tasks/decide` 的 `approve` 只把这张任务置 `done`，不再按 kind 自动派生下游任务——下一阶段干什么由编排 agent 在阶段进入时决定。
 - **一个项目至多一个 open 阶段**（唯一索引 `ux_project_stages_open` 保证），所以「当前阶段」是查出来的（`status = open`），不存指针。
-- 阶段动作进 `notes_json`（append-only 流水）；查询与对账 SQL 见 [`docs/worker-ops.md`](docs/worker-ops.md)。
+- 阶段动作进 `notes_json`（append-only 流水）；查询与对账 SQL 见 [`wiki/ops/worker-errors.md`](wiki/ops/worker-errors.md)。
 
 ## 任务与类型
 
@@ -102,9 +102,9 @@
 - 心跳同时承担「保活」与「接管」两个职责：保活 `worker_ttl`（默认 45s 判离线），领任务走 `POST /v1/tasks/claim`
 - 默认参数：租约 90s、心跳间隔 15s、Worker 离线判定 45s、单任务最多尝试 3 次
 - 超时未续租的任务自动回到 `ready`，尝试次数耗尽后进入 `failed`
-- **至少要有一个 worker 声明 `orchestrate` 与 `settle`**（编排 agent），否则阶段进入后没人安排任务、无法结算；判定与处置见 [`docs/worker-ops.md` §2.5](docs/worker-ops.md)
+- **至少要有一个 worker 声明 `orchestrate` 与 `settle`**（编排 agent），否则阶段进入后没人安排任务、无法结算；判定与处置见 [`wiki/ops/worker.md`](wiki/ops/worker.md)
 
-运维细节见 [`docs/worker-ops.md`](docs/worker-ops.md)。
+运维细节见 [`wiki/ops/worker.md`](wiki/ops/worker.md)。
 
 
 ## 架构
@@ -198,7 +198,7 @@ echuan: configs/echuan.yaml:47: flow.kinds[2].id: 5 is reserved for the platform
 | `poll_timeout` | `ECHUAN_POLL_TIMEOUT` | `25s` | `claim` 长轮询超时 |
 | `material_max_bytes` | `ECHUAN_MATERIAL_MAX_BYTES` | `20971520` | 单个物料最大字节数（20 MiB） |
 
-完整配置项、校验规则与调参建议见 [`docs/deploy.md`](docs/deploy.md)。
+完整配置项、校验规则与调参建议见 [`wiki/ops/deploy.md`](wiki/ops/deploy.md)。
 
 ### 任务流程（flow.kinds + flow.stages）
 
@@ -280,7 +280,7 @@ echuan:
 | `GET` | `/v1/materials?id=` | 下载资料正文 |
 
 首次上线的完整 curl 流程（建产品 → 建项目 → 建任务 → 领取 → 报告 → 验收）
-见 [`docs/deploy.md`](docs/deploy.md) 第 9 节。
+见 [`wiki/ops/deploy.md`](wiki/ops/deploy.md) 的排障一节。
 
 ## 开发与测试
 
@@ -307,7 +307,7 @@ make docker-down      # 停止（数据保留）
 
 - 备份：`scripts/backup.sh`
 - 恢复：`scripts/restore.sh --latest`
-- 升级、回滚、排障与镜像基线：见 [`docs/deploy.md`](docs/deploy.md)
+- 升级、排障与镜像基线：见 [`wiki/ops/deploy.md`](wiki/ops/deploy.md)；回滚见 [`wiki/ops/rollback-195.md`](wiki/ops/rollback-195.md)
 
 ## 项目结构
 
@@ -336,9 +336,9 @@ make docker-down      # 停止（数据保留）
 
 | 文档 | 内容 |
 | --- | --- |
-| [`docs/deploy.md`](docs/deploy.md) | 首次部署、配置、备份恢复、升级回滚、排障、curl 上线手册 |
+| [`wiki/ops/deploy.md`](wiki/ops/deploy.md) | 部署形态、构建源、配置、探针、备份恢复、升级、排障 |
 | [`wiki/index.md`](wiki/index.md) | 面向 agent 的代码知识层：模型、运维、陷阱；`make lint-wiki` 校验锚点 |
-| [`docs/worker-ops.md`](docs/worker-ops.md) | Worker 注册、心跳、错误码、清理与验收 |
+| [`wiki/ops/worker.md`](wiki/ops/worker.md) / [`worker-errors`](wiki/ops/worker-errors.md) | Worker 注册、心跳、领卡、错误码、巡检与验收 |
 | [`kit/README.md`](kit/README.md) | dsh 插件安装、配置、工具清单与故障对照 |
 | [`api/openapi.yaml`](api/openapi.yaml) | 完整 HTTP 契约 |
 

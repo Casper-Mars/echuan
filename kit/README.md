@@ -109,7 +109,7 @@
   不需要读平台代码。编排 agent 还要保留 `echuan_task_create` —— 裁工具时别把它裁掉。
 - **缺了它怎么发现**：`GET /v1/workers` 里没有任何 worker 的 kinds 含 `orchestrate`/`settle`，
   且 `tasks` 里 `kind IN (5,6)` 的 `ready` 只增不减。处置与对账 SQL 见
-  [`docs/worker-ops.md` 的「编排 agent 与阶段推进」](../docs/worker-ops.md)。
+  [`wiki/ops/worker.md`](../wiki/ops/worker.md)。
 
 ## 与平台的关系：同仓
 
