@@ -509,10 +509,12 @@ func WorkerStates() []WorkerState { return valuesOf(workerStateNames) }
 
 // SubjectKind is the IM card subject type.
 //
-// The IM layer keeps its own string vocabulary (internal/im/contract.go,
-// internal/store/im_card.go maps 1=project / 2=task by hand), so no running
-// code path goes through this type: only the value set below is live, as the Go
-// half of the im_card.subject_kind CHECK contract
+// The IM layer keeps its own string vocabulary (internal/im/contract.go) and
+// maps it to the stored integer by hand: internal/store/im_card.go:18-34 codes
+// 1=project / 2=work_item, with "task" and "" as aliases of 2 (the migration
+// comment migrations/0001_init.sql:180 calls that code task). No running code
+// path goes through this type: only the value set below is live, as the Go half
+// of the im_card.subject_kind CHECK contract
 // (internal/store/enum_contract_test.go).
 type SubjectKind int
 

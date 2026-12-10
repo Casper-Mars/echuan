@@ -16,7 +16,7 @@
 set -uo pipefail
 cd "$(dirname "$0")/.." || exit 1
 
-TOOL='golang.org/x/tools/cmd/deadcode@v0.54.0'   # 版本钉死：基线 55 条是该版本的实测值（唯一一处钉版本）
+TOOL='golang.org/x/tools/cmd/deadcode@v0.54.0'   # 版本钉死（唯一一处钉版本）；存量条数以 scripts/deadcode-baseline.txt 为准，不写在这行
 TARGET='./cmd/echuan'
 BASELINE='scripts/deadcode-baseline.txt'
 
