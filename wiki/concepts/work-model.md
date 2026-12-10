@@ -12,4 +12,4 @@
 
 `/v1/specs`、`/v1/projects/package`、`project_specs` 表都不存在：`api/openapi.yaml` 只有 28 个 path / 37 个 operation，`internal/store/v3_schema_test.go#project_specs` 断言该表必须不存在。要「需求 + 各方案」的合集，用 `api/openapi.yaml#/v1/tasks/attach` 挂附件。
 
-`docs/project-specs.md` 是 v2 历史留档；`AGENTS.md`、`README.md`、`web/README.md` 已按本页模型改过。
+v2 的说明文档已删除，历史只能从 `git log` 里翻；`AGENTS.md`、`README.md`、`web/README.md` 已按本页模型改过。
