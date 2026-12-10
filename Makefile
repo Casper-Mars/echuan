@@ -14,7 +14,7 @@ LDFLAGS := -s -w \
 	-X $(PKG)/internal/platform.Version=$(VERSION) \
 	-X $(PKG)/internal/platform.Commit=$(COMMIT)
 
-.PHONY: all build test lint fmt web contract e2e clean \
+.PHONY: all build test lint lint-wiki fmt web contract e2e clean \
 	docker-build docker-up docker-down docker-logs docker-size docker-clean
 
 all: build
@@ -40,6 +40,10 @@ lint:
 ## contract: 接口契约校验（31 个 operation + 校验器自测）
 contract:
 	go test ./internal/contract -count=1
+
+## lint-wiki: wiki 层自检（目录名小写 / 锚点存活 / index 双向一致）
+lint-wiki:
+	bash scripts/lint-wiki.sh
 
 ## e2e: Worker 全链路端到端验收（临时目录 + 随机端口，不污染既有数据）
 e2e:

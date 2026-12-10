@@ -39,6 +39,7 @@
 | `migrations/` | SQL 迁移，`//go:embed` 打包（README 不打包） |
 | `api/openapi.yaml` | 接口契约，与路由表强校验 |
 | `configs/echuan.yaml` | 配置样例（含 `flow` 段）；服务默认读 `./echuan.yaml`（`-config` 可指定），文件不存在则全部走默认值。容器用 `configs/echuan.container.yaml` |
+| `wiki/` | 面向 agent 的代码知识层：改哪儿 / 别碰哪儿 / 为什么。入口 `wiki/index.md`；不复制 `docs/` 的内容，只做导航与陷阱；锚点用 `路径 + # + 符号`，`make lint-wiki` 校验 |
 | `kit/` | dsh 接入工具包：`dsh-echuan` 插件（TypeScript / Cordis 4，独立 pnpm 包，含自己的 `pnpm-lock.yaml`）。声明 `dsh.bundle.patch` 把自己插进 dsh profile；只依赖平台 HTTP 契约，**不 import 任何 Go 代码**，不参与 Go 构建 |
 
 ## 3. 常用命令
@@ -88,7 +89,8 @@ curl -s 127.0.0.1:18720/readyz    # 库可写 + 迁移版本匹配
 
 前端热更新：`cd web && pnpm dev`。**没有 `make dev` 这个目标。** 注意 `web/vite.config.ts:15-18` 把 `/v1`、`/healthz`、`/readyz`、`/version` 的 proxy **硬编码**指向 `127.0.0.1:8721`：要么让后端/容器跑在 8721（v2 compose 默认），要么临时改 proxy 目标（不会自动跟随上面的 18720）。
 
-改完代码的验收顺序固定为：`make build && make test`，涉及路由改动再加 `make contract`。
+改完代码的验收顺序固定为：`make build && make test`，涉及路由改动再加 `make contract`；
+动了 `wiki/` 或改了被锚点引用的文件，再加 `make lint-wiki`（它只查锚点是否还活着，查不出"描述过时"。）
 
 ## 4. 配置
 
@@ -241,6 +243,7 @@ scripts/backup.sh                  # 产物在 ~/echuan-backups/echuan-<时间�
 
 - 《驿传平台 详细技术方案 v0.19》：https://ecn3asgw8dff.feishu.cn/wiki/QdnowbpahiZKxKk7mROc83wfnEb
 - 《驿传平台 顶层设计 v0.6》：https://ecn3asgw8dff.feishu.cn/wiki/Jwc3wYQ0bi6DhBkrJITcesr5npd
+- 知识层（面向 agent 的导航与陷阱）：`wiki/index.md`。与 `docs/` 的分工：`docs/` 是给人看的设计与决策，`wiki/` 回答「改这儿要注意什么」，不复制前者
 - 接口契约：`api/openapi.yaml`（唯一权威，文档与本文件冲突时以它为准）
 - 迁移规则：`migrations/README.md`
 - 前端说明：`web/README.md`
