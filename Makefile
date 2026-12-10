@@ -14,7 +14,7 @@ LDFLAGS := -s -w \
 	-X $(PKG)/internal/platform.Version=$(VERSION) \
 	-X $(PKG)/internal/platform.Commit=$(COMMIT)
 
-.PHONY: all build test lint lint-wiki fmt web contract e2e clean \
+.PHONY: all build test lint lint-deadcode lint-staticcheck lint-wiki fmt web contract e2e clean \
 	docker-build docker-up docker-down docker-logs docker-size docker-clean
 
 all: build
@@ -28,14 +28,21 @@ build:
 test:
 	go test ./... -race
 
-## lint: go vet，若存在 staticcheck 则一并执行（未安装时跳过，不失败）
+## lint: go vet + 死代码门禁 + 静态检查基线门禁；任一不过即非 0 退出（不用 || true 吞退出码）
 lint:
 	go vet ./...
-	@if command -v staticcheck >/dev/null 2>&1; then \
-		staticcheck ./...; \
-	else \
-		echo "staticcheck 未安装，跳过（安装：go install honnef.co/go/tools/cmd/staticcheck@latest）"; \
-	fi
+	@bash scripts/lint-deadcode.sh
+	@bash scripts/lint-staticcheck.sh
+
+## lint-deadcode: 死代码门禁（deadcode@v0.54.0 从 ./cmd/echuan 扫，比对 scripts/deadcode-baseline.txt）
+## 只降不升：当前输出里基线没有的条目 → 非 0 退出；基线里有、当前没有的条目 → 忽略
+lint-deadcode:
+	@bash scripts/lint-deadcode.sh
+
+## lint-staticcheck: 静态检查基线门禁（staticcheck v0.8.2，比对 scripts/staticcheck-baseline.txt）
+## 未安装或版本不符时显式「已跳过」且不失败；CI 固定装 v0.8.2，因此门禁在 CI 必然真跑
+lint-staticcheck:
+	@bash scripts/lint-staticcheck.sh
 
 ## contract: 接口契约校验（31 个 operation + 校验器自测）
 contract:

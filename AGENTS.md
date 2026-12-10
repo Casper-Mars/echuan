@@ -48,7 +48,7 @@
 ```bash
 make build      # CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" → ./echuan
 make test       # go test ./... -race（全量含竞态检测，首次约 15s）
-make lint       # go vet ./...；装了 staticcheck 会一并跑，没装则跳过
+make lint       # go vet + 死代码门禁（deadcode@v0.54.0）+ staticcheck v0.8.2 基线门禁（未安装/版本不符则已跳过）
 make contract   # 只跑契约校验：go test ./internal/contract -count=1
 make web        # pnpm --dir web build && 同步产物到 internal/web/dist
 make fmt        # gofmt -w .

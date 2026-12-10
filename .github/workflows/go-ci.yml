@@ -1,0 +1,73 @@
+name: go ci
+
+# Go 侧门禁：编译 / vet / 单测 / 死代码 / 静态检查，任一不过即失败。
+# 触发：所有 pull_request（刻意不按目标分支过滤 —— 任务 PR 的 base 是 feature/*，按 main 过滤会全漏），
+#       以及 push 到 main。
+# 两个检查工具都钉版本：deadcode@v0.54.0、staticcheck@v0.8.2；
+# 基线见 scripts/deadcode-baseline.txt 与 scripts/staticcheck-baseline.txt —— 换版本 = 换基线，别在这里升级。
+# 本流水线只碰 Go：前端（web/）与镜像发布分别由 npm-publish-kit.yml / dsh-compat-kit.yml / docker-publish.yml 负责。
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: go-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  GOPROXY: https://goproxy.cn,https://proxy.golang.org,direct
+
+jobs:
+  gate:
+    name: go gate (build / vet / test / deadcode / staticcheck)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: go build ./...
+        run: go build ./...
+
+      - name: go vet ./...
+        run: go vet ./...
+
+      - name: go test（CGO 关闭；-count=1 防命中测试缓存）
+        run: CGO_ENABLED=0 go test ./... -count=1
+
+      - name: 死代码门禁（deadcode@v0.54.0 + 基线）
+        run: make lint-deadcode
+
+      # 版本只有一处来源：scripts/lint-staticcheck.sh 的 WANT。两处钉版本一旦漂移，就可能
+      # 「装了一个版本、基线和断言按另一个版本」→ 静默跳过或误报，因此这里从脚本读。
+      - name: 安装 staticcheck（版本读自门禁脚本，单一来源）
+        run: |
+          set -euo pipefail
+          SC_VERSION=$(sed -n "s/^WANT='\([0-9.]*\)'$/\1/p" scripts/lint-staticcheck.sh)
+          if [ -z "$SC_VERSION" ]; then
+            echo "::error::无法从 scripts/lint-staticcheck.sh 解析 staticcheck 版本（WANT='...'）"
+            exit 1
+          fi
+          echo "staticcheck 版本：$SC_VERSION（来源 scripts/lint-staticcheck.sh）"
+          go install "honnef.co/go/tools/cmd/staticcheck@v$SC_VERSION"
+
+      # REQUIRE_TOOL=1：CI 里工具缺失或版本不符必须失败 —— 本地可以「已跳过」，CI 不行
+      - name: 静态检查门禁（staticcheck + 基线，CI 内不允许跳过）
+        env:
+          REQUIRE_TOOL: "1"
+        run: |
+          set -euo pipefail
+          export PATH="$(go env GOPATH)/bin:$PATH"
+          staticcheck -version
+          make lint-staticcheck
