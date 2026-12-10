@@ -16,7 +16,7 @@
 
 ## 状态由服务端推导
 
-客户端只提交意图（`claim`/`report`/`decide`/`renew`、项目 `close`/`reopen`、阶段 `settle`/`advance`/`rollback`），不写 `status`。合法边集中在 `internal/domain/project.go#projectTransitions`，表外组合一律 `409 invalid_state`。
+客户端只提交意图（`claim`/`report`/`decide`/`renew`、项目 `close`/`reopen`、阶段 `settle`/`advance`/`rollback`），不写 `status`。任务侧的合法边集中在 `internal/domain/taskstate/taskstate.go#CanTransition`；项目只有 `open`/`closed` 两态，阶段状态由 app 层约束（见上）。表外组合一律 `409 invalid_state`。
 
 - `decide` 是任务唯一决策入口；`approve` 不派生下游任务。
 - 结算任务不走评审：交付即 `done`，调 `decide` 是 `409 settle_no_review`。

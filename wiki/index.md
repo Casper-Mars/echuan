@@ -30,7 +30,7 @@
 | 页面 | 一句话 | 主锚点 |
 |---|---|---|
 | [pitfalls/host-side-effects](pitfalls/host-side-effects.md) | 默认端口/数据目录可能碰线上；docker prune 是全局的 | `web/vite.config.ts#8721` |
-| [pitfalls/v2-dead-code](pitfalls/v2-dead-code.md) | 仓库里还有整套 v2 死代码，看到九态项目状态机别当现役 | `internal/domain/project.go#projectTransitions` |
+| [pitfalls/v2-dead-code](pitfalls/v2-dead-code.md) | 仓库里仍有整套不可达函数，死函数与仍活着的类型常混在同一文件 | `internal/domain/project.go#Material` |
 
 ## 与历史的关系
 

@@ -17,7 +17,7 @@
 
 ## 三个后果
 
-1. **看到九态项目状态机会误判**：`internal/domain/project.go#projectTransitions` 里那套 `requirement_review → spec_draft → spec_review → tasks_draft` 是 v2 的；现役项目只有 `open`/`closed`，任务侧状态机在 `internal/domain/taskstate`。
+1. **九态项目状态机已经不在了**：`internal/domain/project.go` 里那套 `requirement_review → spec_draft → spec_review → tasks_draft` 已在 issue 278 里整体删除；现役项目只有 `open`/`closed`，任务侧状态机在 `internal/domain/taskstate`。历史提交里还会看到它，别照抄。
 2. **改错文件不报错**：v2 的 `internal/app/project.go`、`internal/store/work_item.go` 仍在编译范围内，改完照样 build，运行时不走。
 3. **不能一把 `git rm`**：43 个全死文件里混着活代码在用的共享类型（`domain.Project`、`domain.Material`、IM 的 `CardStore`/`Messenger`/`DocProvider`/`CardRecord`）——死的是函数层、活的是类型层。
 
