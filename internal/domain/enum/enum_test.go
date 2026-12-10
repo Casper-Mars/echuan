@@ -360,30 +360,6 @@ func TestWorkerStateContract(t *testing.T) {
 	})
 }
 
-func TestSubjectKindContract(t *testing.T) {
-	testEnumContract(t, enumSpec[SubjectKind]{
-		label:  "subject kind",
-		values: SubjectKinds(),
-		names:  []string{"project", "task"},
-		max:    2,
-		valid:  SubjectKind.Valid,
-		text:   SubjectKind.String,
-		parse:  ParseSubjectKind,
-		value:  SubjectKind.Value,
-		scan: func(src any) (SubjectKind, error) {
-			var v SubjectKind
-			err := v.Scan(src)
-			return v, err
-		},
-		toJSON: SubjectKind.MarshalJSON,
-		fromJSON: func(b []byte) (SubjectKind, error) {
-			var v SubjectKind
-			err := v.UnmarshalJSON(b)
-			return v, err
-		},
-	})
-}
-
 // TestEnumJSONRoundTripInStruct pins the wire shape: a struct field of an enum
 // type serialises to its name, not its integer.
 func TestEnumJSONRoundTripInStruct(t *testing.T) {

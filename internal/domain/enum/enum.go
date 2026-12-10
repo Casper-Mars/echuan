@@ -508,6 +508,12 @@ func WorkerStates() []WorkerState { return valuesOf(workerStateNames) }
 // ── im_card.subject_kind ────────────────────────────────────────────────
 
 // SubjectKind is the IM card subject type.
+//
+// The IM layer keeps its own string vocabulary (internal/im/contract.go,
+// internal/store/im_card.go maps 1=project / 2=task by hand), so no running
+// code path goes through this type: only the value set below is live, as the Go
+// half of the im_card.subject_kind CHECK contract
+// (internal/store/enum_contract_test.go).
 type SubjectKind int
 
 const (
@@ -518,26 +524,6 @@ const (
 var subjectKindNames = map[SubjectKind]string{
 	SubjectProject: "project",
 	SubjectTask:    "task",
-}
-
-func (v SubjectKind) String() string { return nameOf(subjectKindNames, v) }
-func (v SubjectKind) Valid() bool    { return validOf(subjectKindNames, v) }
-func (v SubjectKind) Value() (driver.Value, error) {
-	return valueOf(v, subjectKindNames, "subject kind")
-}
-func (v SubjectKind) MarshalJSON() ([]byte, error) {
-	return marshalOf(v, subjectKindNames, "subject kind")
-}
-func (v *SubjectKind) UnmarshalJSON(b []byte) error {
-	return unmarshalOf(b, v, subjectKindNames, "subject kind")
-}
-func (v *SubjectKind) Scan(src any) error {
-	return scanOf(src, v, subjectKindNames, "subject kind")
-}
-
-// ParseSubjectKind parses the JSON/database string name.
-func ParseSubjectKind(s string) (SubjectKind, error) {
-	return parseOf(subjectKindNames, "subject kind", s)
 }
 
 // SubjectKinds returns all values in numeric order.
