@@ -1,18 +1,19 @@
 # AGENTS.md
 
-> 本文档最近一次与代码核对：2026-10-27 @ `623b8c5`
+> 本文档最近一次与代码核对：2026-12-10 @ `2023c71`（核过：工作项模型、路由与 operation 数、表结构与不变式、目录结构）
 
 面向在本仓库工作的 AI 编码代理与开发者。**先读这一份**，再去翻设计文档。
 
 ## 1. 这是什么
 
-驿传平台（echuan）：单机协作平台，产品 → 项目 → 阶段 → 任务。一个项目 = 一条需求。
+驿传平台（echuan）：单机协作平台，产品 → 项目 → 阶段 → 任务。
 阶段是闸门（`pending`/`open`/`done`，一个项目同时只有一个 `open`），任务是它的内容；
 两个**平台任务类型**（`orchestrate` 编排 / `settle` 结算）由平台在阶段转移时创建，只派给声明了它们的编排 agent。
 形态是「带事务的队列 + 一份版本化的文档库」。
 
-每项目一份需求文档、多份独立技术方案；方案各自修订，项目统一评审当前方案集合。
-修改文档、方案评审或任务执行上下文前，读 [多方案能力与兼容约定](docs/project-specs.md)。
+**项目只是容器**：需求、方案、拆解、开发都是任务，产出物料（material），附件走 `POST /v1/tasks/attach`。
+物料本身不记归属，归属由持有方声明（`attachments` 行的 `role=input/output`）。
+旧的「项目携带需求 + 多份独立方案 + 资料包」模型（`/v1/specs`、`/v1/projects/package`、`project_specs` 表）已移除，不要再按它对接。
 
 技术栈（有意保持窄）：
 
@@ -27,7 +28,7 @@
 |---|---|
 | `cmd/echuan/` | `main.go`：配置 → 日志 → 建目录 → 开库并迁移 → 装配服务 → 监听 → 信号优雅退出（10s） |
 | `internal/api/` | HTTP 层：路由表、中间件链、错误契约、各端点的编解码 |
-| `internal/app/` | 用例编排与**事务边界**：product / project / task / claim / decide / inbox / material |
+| `internal/app/` | 用例编排与**事务边界**：顶层 product / material，其余在 `app/v3/`（service / project / stage / worker / gate / claim_envelope / notify / auto_settle） |
 | `internal/domain/` | 纯逻辑，无 IO：状态机、决策合法性、领域错误 |
 | `internal/store/` | SQLite：写池 1 连接、读池 N 连接、迁移执行、就绪检查 |
 | `internal/material/` | 内容寻址对象存储：`objects/<sha 前 2 位>/<sha256>` |
@@ -116,12 +117,12 @@ curl -s 127.0.0.1:18720/readyz    # 库可写 + 迁移版本匹配
 ## 5. 数据不变式（违反即视为 bug，不接受"先合并再修"）
 
 1. **版本链单向往回指。** `materials.previous_material_id` 指向前一版；`materials` 表**没有** `subject_type` / `subject_id`。
-2. **归属由持有方声明。** `projects.requirement_material_id` 指当前需求，`project_specs.material_id` 指各独立方案当前版，`projects.spec_material_id` 指最后提交的那份方案（兼容旧接口与 Worker；完整资料包由 `/v1/projects/package` 按需现拼，不落库），`tasks.report_material_id` 指报告。资料本身不记归属。
+2. **归属由持有方声明。** 资料本身不记归属，也没有 `subject_type`/`subject_id`：谁指向它谁就算持有方。唯一持有方是 `attachments` 行（`role=input|output`），它挂在**项目或任务之一**上（`CHECK ((project_id IS NULL) <> (task_id IS NULL))`）；`projects` / `tasks` 都没有 `*_material_id` 列。
 3. **表关联用自增 `id`，对外用业务编号。** `product_id`=`APP`、`project_id`=`APP-1`、`task_id`=`APP-1-T0001`、`material_id`=ULID 形态 26 位字符串。
 4. **枚举落库一律存整数。** 名字只是代码别名（`taskStatusNames`），**永不持久化**。
 5. **SQLite 单写者。** 写池固定 1 连接，`BEGIN IMMEDIATE`；读池 `query_only=1`，只读。不要新开写连接，不要在事务外写库。
-6. **每张表都有 `id` / `create_time` / `update_time`。** 时间存文本。
-7. **状态迁移只有白名单。** 合法边集中在 `internal/domain` 的 `projectTransitions` / `taskDecisionTransitions`，表外组合一律 `409 invalid_state`。
+6. **时间一律存文本；列集合按表型分三档。** 实体表（`products`/`projects`/`project_stages`/`tasks`/`materials`/`workers`）有 `id`+`create_time`+`update_time`；只追加的事件/日志表（`task_events`/`gate_decisions`/`im_action_log`/`attachments`）**没有** `update_time`；投影表用业务主键（`im_doc` 用 `material_id`，`im_action_log` 用 `idem_key`，`worker_kinds` 用复合主键）。新表按所属档位对齐，别硬套三件套。
+7. **状态迁移只有白名单。** 任务侧的合法边在 `internal/domain/taskstate`（`CanTransition` / `Validate` / `After*`），表外组合一律 `409 invalid_state`；项目只有 `open`/`closed` 两态，阶段三态由部分唯一索引与 app 层约束。**`internal/domain/project.go` 里的九态 `projectTransitions` 是 v2 死代码**（见 `docs/tech/v2-dead-code-2026-11-23.md`），不要照它改。
 8. **一个项目至多一个 open 阶段。** 由部分唯一索引 `ux_project_stages_open`（`WHERE status = 2`）保证；「当前阶段」一律查 `status = open` 那一条，**不存在**「当前阶段」字段或指针（两个真相必然打架）。
 9. **只派当前阶段的任务。** `POST /v1/tasks/claim` 的选卡 SQL 必须 join 阶段并要求 `project_stages.status = 2`（`internal/store/v3/task.go`）；阶段还是 `pending`（回退让其让位）或已 `done` 的任务不可领。
 10. **平台类型不可手建。** `orchestrate`（id 5）/ `settle`（id 6）只由平台在阶段转移时创建：`POST /v1/tasks` 必须答 `400 platform_kind`，它们不进任何阶段白名单，也不参与「阶段还有未完成业务任务」的判定；worker 只领自己心跳声明过的 kind（未声明 = `204`）。
@@ -143,13 +144,13 @@ curl -s 127.0.0.1:18720/readyz    # 库可写 + 迁移版本匹配
 
 ## 7. 接口约定
 
-- 列表与详情**共用同一路径**，`?id=` 选详情。所以一个 `method+path` 只算一个 operation，当前共 35 个（含独立方案的 GET/POST/PATCH `/v1/specs` 与资料包下载 `/v1/projects/package`）。
-- 路径只写资源名（`/v1/projects/specs`），语义参数走 JSON body，标识走 query。
+- 列表与详情**共用同一路径**，`?id=` 选详情。所以一个 `method+path` 只算一个 operation：当前 `api/openapi.yaml` 有 28 个 path / 37 个 operation（含 `/healthz`、`/readyz`、`/version`），与 `routeSpecsV3` 逐条对齐。
+- 路径只写资源名（`/v1/tasks/attach`），语义参数走 JSON body，标识走 query。
 - `X-Actor` 是**身份声明，不是认证**——没有鉴权，别把它当安全边界。
 - 响应带 `X-Request-Id`；错误体是四字段 `{code, message, details[], request_id}`。`details` **永远是数组**（无明细为 `[]`），元素形如 `{field?, reason?}`（两个字段都 omitempty）；响应体里的 `request_id` 与 `X-Request-Id` 响应头**是同一个值**，排障和前端错误提示都依赖它。
 - 评审类接口（`/decide`）用 `If-Match` 做乐观并发：缺失或格式错 → `400 invalid_argument`，版本已过期 → `409 invalid_version`。
 - 中间件顺序固定（外→内）：`Recover → RequestID → UnifiedErrors → AccessLog → Timeout(30s)`。
-- **新增端点必须同时改四处**：① `internal/api/router.go` 的 `routeSpecs`；② `api/openapi.yaml`；③ 对应 handler（并在 `NewRouter` 里挂到 `handlers[...]`）；④ 把依赖/handler 传给 `cmd/echuan/main.go:120` 的 `api.NewRouter(...)`。漏 ①↔② 任一侧 → `make contract` 变红；漏 ③（`routeSpecs` 有、`handlers` 无）→ 启动即 panic `api: route ... has no handler`，`make contract` 同样红；漏 ④ → **不 panic**，该路由被 `enabled[service]` 静默跳过、运行时 404，`make contract` 抓不到（它只比对 `routeSpecs` ↔ `openapi.yaml`，不读 `main.go`）。
+- **新增端点必须同时改四处**：① `internal/api/router_v3.go` 的 `routeSpecsV3`；② `api/openapi.yaml`；③ 对应 handler（并在 `NewRouter` 里挂到 `handlers[...]`）；④ 把依赖/handler 传给 `cmd/echuan/main.go` 的 `api.NewRouter(...)`。漏 ①↔② 任一侧 → `make contract` 变红；漏 ③（`routeSpecs` 有、`handlers` 无）→ 启动即 panic `api: route ... has no handler`，`make contract` 同样红；漏 ④ → **不 panic**，该路由被 `enabled[service]` 静默跳过、运行时 404，`make contract` 抓不到（它只比对 `routeSpecs` ↔ `openapi.yaml`，不读 `main.go`）。
 
 ## 8. 提交与变更
 
@@ -164,16 +165,16 @@ curl -s 127.0.0.1:18720/readyz    # 库可写 + 迁移版本匹配
 
 | 包 | 覆盖点 |
 |---|---|
-| `internal/domain` | 状态机、任务决策矩阵、typed errors（无 IO，覆盖率 100.0%） |
-| `internal/store` | SQL、迁移与 readyz、**20 goroutine 抢 1 张卡**、租约回收、编号并发（78.7%） |
-| `internal/app` | 用例编排与事务边界：claim / decide / plan / spec / inbox / material（74.1%） |
-| `internal/api` | handler、中间件、错误契约；`flow_test.go` 用 httptest 跑全链路（90.1%） |
-| `internal/contract` | 28 个 operation 与 `api/openapi.yaml` 双向一致 |
-| `internal/inbox` / `internal/material` / `internal/web` | 待办推导（100.0%）/ 内容寻址写入（66.4%）/ SPA fallback 与缺失静态 404（92.5%） |
-| `migrations` | 嵌入、排序、非法文件名/重复版本拒绝（85.7%） |
+| `internal/domain` | 状态机、任务决策矩阵、typed errors（无 IO） |
+| `internal/store` | SQL、迁移与 readyz、**并发抢同一张卡**、阶段闸门派卡、租约回收与丢失、编号并发 |
+| `internal/app` | 用例编排与事务边界：claim 信封、decide（含免审类型）、阶段推进/回退/结算、项目任务图、附件、material |
+| `internal/api` | handler、中间件、错误契约；`flow_test.go` 用 httptest 跑全链路 |
+| `internal/contract` | `routeSpecsV3` 与 `api/openapi.yaml` 的 37 个 operation 双向一致 |
+| `internal/inbox` / `internal/material` / `internal/web` | 待办推导 / 内容寻址写入 / SPA fallback 与缺失静态 404 |
+| `migrations` | 嵌入、排序、非法文件名/重复版本拒绝 |
 
 ```bash
-go test ./internal/store -run TestClaimTaskConcurrentSingleCard -v   # 单跑一个用例
+go test ./internal/store/v3 -run TestClaimConcurrent -v   # 单跑并发抢卡用例
 go test ./... -race -count=1                                        # 全量 + 竞态
 # 总覆盖率靠 coverprofile 汇总（go test ./... -cover 只逐包打印，没有总计）；当前 total: 78.1%
 go test ./... -coverprofile=/tmp/cover.out && go tool cover -func=/tmp/cover.out | tail -1

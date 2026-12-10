@@ -337,7 +337,8 @@ make docker-down      # 停止（数据保留）
 | 文档 | 内容 |
 | --- | --- |
 | [`docs/deploy.md`](docs/deploy.md) | 首次部署、配置、备份恢复、升级回滚、排障、curl 上线手册 |
-| [`docs/project-specs.md`](docs/project-specs.md) | 多技术方案、资料包、详情与正文分离 |
+| [`wiki/index.md`](wiki/index.md) | 面向 agent 的代码知识层：模型、运维、陷阱；`make lint-wiki` 校验锚点 |
+| [`docs/project-specs.md`](docs/project-specs.md) | v2 历史留档（多方案与资料包模型已移除，不要按它对接） |
 | [`docs/worker-ops.md`](docs/worker-ops.md) | Worker 注册、心跳、错误码、清理与验收 |
 | [`kit/README.md`](kit/README.md) | dsh 插件安装、配置、工具清单与故障对照 |
 | [`api/openapi.yaml`](api/openapi.yaml) | 完整 HTTP 契约 |
