@@ -49,10 +49,23 @@ jobs:
       - name: 死代码门禁（deadcode@v0.54.0 + 基线）
         run: make lint-deadcode
 
-      - name: 安装 staticcheck v0.8.2
-        run: go install honnef.co/go/tools/cmd/staticcheck@v0.8.2
+      # 版本只有一处来源：scripts/lint-staticcheck.sh 的 WANT。两处钉版本一旦漂移，就可能
+      # 「装了一个版本、基线和断言按另一个版本」→ 静默跳过或误报，因此这里从脚本读。
+      - name: 安装 staticcheck（版本读自门禁脚本，单一来源）
+        run: |
+          set -euo pipefail
+          SC_VERSION=$(sed -n "s/^WANT='\([0-9.]*\)'$/\1/p" scripts/lint-staticcheck.sh)
+          if [ -z "$SC_VERSION" ]; then
+            echo "::error::无法从 scripts/lint-staticcheck.sh 解析 staticcheck 版本（WANT='...'）"
+            exit 1
+          fi
+          echo "staticcheck 版本：$SC_VERSION（来源 scripts/lint-staticcheck.sh）"
+          go install "honnef.co/go/tools/cmd/staticcheck@v$SC_VERSION"
 
-      - name: 静态检查门禁（staticcheck v0.8.2 + 基线）
+      # REQUIRE_TOOL=1：CI 里工具缺失或版本不符必须失败 —— 本地可以「已跳过」，CI 不行
+      - name: 静态检查门禁（staticcheck + 基线，CI 内不允许跳过）
+        env:
+          REQUIRE_TOOL: "1"
         run: |
           set -euo pipefail
           export PATH="$(go env GOPATH)/bin:$PATH"
