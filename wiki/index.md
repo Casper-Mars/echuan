@@ -30,7 +30,7 @@
 | 页面 | 一句话 | 主锚点 |
 |---|---|---|
 | [pitfalls/host-side-effects](pitfalls/host-side-effects.md) | 默认端口/数据目录可能碰线上；docker prune 是全局的 | `web/vite.config.ts#8721` |
-| [pitfalls/v2-dead-code](pitfalls/v2-dead-code.md) | 仓库里仍有整套不可达函数；删死函数时同文件里还活着的类型要留（如 `domain.Material`） | `internal/domain/project.go#Material` |
+| [pitfalls/v2-dead-code](pitfalls/v2-dead-code.md) | 24 条不可达函数是逐条定性为「保留」的存量（实测 2026-12-11 @ `557b114`）；门禁只降不升，删前先 grep 测试引用 | `internal/domain/enum/enum.go#valuesOf` |
 
 ## 与历史的关系
 
