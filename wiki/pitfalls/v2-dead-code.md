@@ -32,9 +32,10 @@ v2 编排层早已不在仓库里：三片清理提交 `bf009d9`（api 路由与
 - **静态检查侧**：`make lint-staticcheck` → `scripts/lint-staticcheck.sh`（staticcheck v0.8.2，基线
   `scripts/staticcheck-baseline.txt`，当前 6 条保留项）。本地未安装或版本不符时显式「已跳过」且不失败；
   CI 用 `REQUIRE_TOOL=1` 强制真跑。
-- **CI**：workflow `go ci`（`.github/workflows/go-ci.yml`），四步：`go build ./...` → `go vet ./...` →
-  `CGO_ENABLED=0 go test ./... -count=1` → 死代码门禁（`make lint-deadcode`）+ 静态检查门禁
-  （`make lint-staticcheck`）。触发条件是**所有** pull_request 加 push 到 main。
+- **CI**：workflow `go ci`（`.github/workflows/go-ci.yml`）有**四道门禁**（build / vet / test / deadcode + staticcheck）：
+  `go build ./...` → `go vet ./...` → `CGO_ENABLED=0 go test ./... -count=1` → 死代码门禁（`make lint-deadcode`）
+  + 静态检查门禁（`make lint-staticcheck`）。workflow 里另有 checkout / setup-go / `go install staticcheck` 这类
+  准备 step，它们不算门禁（按 job step 数会数出 6）。触发条件是**所有** pull_request 加 push 到 main。
 - `make lint` = `go vet` + 上述两道门禁，本地一把跑完。
 
 ## 重扫（钉版本，别用 @latest）
@@ -66,8 +67,15 @@ GOPROXY=https://goproxy.cn,direct GOSUMDB=off \
 
 ## 改代码前的自检
 
-1. **「不可达」不是「可以删」**：动手前先 `grep -rn '<符号>(' --include='*_test.go' internal`。反例就在上面：
-   `CreateTask` 被 11 个测试文件、43 处调用当夹具入口，删掉等于重写一票现役断言。
+1. **「不可达」不是「可以删」**：动手前按**限定 vs 非限定**分开数调用点，别用 `grep -rn '<符号>('`——它是子串匹配，
+   会把别的包里的同名方法也算进去（`Service.CreateTask` 就散在 `internal/app/v3` 的用例里）。反例就在上面：
+   `CreateTask` 在测试里共 **43 处 / 11 个文件**，两段分开数：
+   · `internal/store/v3` 包内**非限定** 40 处 / 9 文件 ——
+     `git grep -cE '(^|[^.[:alnum:]_])CreateTask\(' -- 'internal/store/v3/*_test.go'`（逐文件打印计数，九个文件相加 = 40）；
+   · `internal/api` 里的**限定** `storev3.CreateTask(` 3 处 / 2 文件 ——
+     `git grep -c 'storev3.CreateTask(' -- 'internal/api/*_test.go'`（1 + 2）。
+   app 层 `Service.CreateTask`（`svc.CreateTask(` / `taskService.CreateTask(`）是**另一个符号**，不计入；
+   删掉这 43 处等于重写一票现役断言。
 2. **往不可达函数上加功能 = 写死代码**：生产装配链（`cmd/echuan`）走不到它，你加的代码永远不执行；要么先把调用点接上，
    要么别动它。v2 那批「build 过得去、运行时不走」的文件已在 2026-11-23 的三片清理里删掉，今天没有可改错的 v2 文件。
 3. **deadcode 门禁只报不可达函数**：它不看类型 / 字段 / 常量；staticcheck 的 U1000 会报未使用的常量与函数（基线里

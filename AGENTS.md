@@ -1,6 +1,6 @@
 # AGENTS.md
 
-> 本文档最近一次与代码核对：2026-12-11 @ `557b114`（核过：目录结构、§3 常用命令与 Makefile 目标、§9 测试地图与 CI 门禁；死代码与静态检查的实测条数写在 `wiki/pitfalls/v2-dead-code.md`）
+> 本文档最近一次与代码核对：2026-12-11 @ `557b114`（核过：目录结构、配置校验编号（R1–R18，依据 `internal/platform/flow_yaml.go` 的 R18）、§3 常用命令与 Makefile 目标、§9 测试地图与 CI 门禁；死代码与静态检查的实测条数写在 `wiki/pitfalls/v2-dead-code.md`）
 
 面向在本仓库工作的 AI 编码代理与开发者。**先读这一份**，再去翻设计文档。
 
@@ -174,7 +174,7 @@ curl -s 127.0.0.1:18720/readyz    # 库可写 + 迁移版本匹配
 | `internal/contract` | `routeSpecsV3` 与 `api/openapi.yaml` 的 37 个 operation 双向一致 |
 | `internal/inbox` / `internal/material` / `internal/web` | 待办推导 / 内容寻址写入 / SPA fallback 与缺失静态 404 |
 | `migrations` | 嵌入、排序、非法文件名/重复版本拒绝 |
-| CI 门禁（workflow `go ci`，`.github/workflows/go-ci.yml`） | 四步：`go build ./...` / `go vet ./...` / `CGO_ENABLED=0 go test ./... -count=1` / 死代码门禁（`make lint-deadcode`）+ 静态检查门禁（`make lint-staticcheck`，`REQUIRE_TOOL=1` 不许跳过）；触发=所有 pull_request + push 到 main |
+| CI 门禁（workflow `go ci`，`.github/workflows/go-ci.yml`） | 四道门禁（build / vet / test / deadcode + staticcheck）：`go build ./...` / `go vet ./...` / `CGO_ENABLED=0 go test ./... -count=1` / 死代码门禁（`make lint-deadcode`）+ 静态检查门禁（`make lint-staticcheck`，`REQUIRE_TOOL=1` 不许跳过）；workflow 另有 checkout / setup-go / go install staticcheck 等准备 step，不算门禁；触发=所有 pull_request + push 到 main |
 
 ```bash
 go test ./internal/store/v3 -run TestClaimConcurrent -v   # 单跑并发抢卡用例
