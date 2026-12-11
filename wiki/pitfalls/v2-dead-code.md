@@ -35,7 +35,7 @@ v2 编排层早已不在仓库里：三片清理提交 `bf009d9`（api 路由与
 - **CI**：workflow `go ci`（`.github/workflows/go-ci.yml`）有**四道门禁**（build / vet / test / deadcode + staticcheck）：
   `go build ./...` → `go vet ./...` → `CGO_ENABLED=0 go test ./... -count=1` → 死代码门禁（`make lint-deadcode`）
   + 静态检查门禁（`make lint-staticcheck`）。workflow 里另有 checkout / setup-go / `go install staticcheck` 这类
-  准备 step，它们不算门禁（按 job step 数会数出 6）。触发条件是**所有** pull_request 加 push 到 main。
+  准备 step，它们不算门禁（按 job step 数会数出 8）。触发条件是**所有** pull_request 加 push 到 main。
 - `make lint` = `go vet` + 上述两道门禁，本地一把跑完。
 
 ## 重扫（钉版本，别用 @latest）
