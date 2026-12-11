@@ -1,0 +1,56 @@
+# deadcode 基线 —— 门禁：make lint-deadcode（读取者 scripts/lint-deadcode.sh）
+#
+# 工具：golang.org/x/tools/cmd/deadcode@v0.54.0（版本钉死，本地与 CI 必须同版本；换版本 = 换基线）
+# 范围：go run …@v0.54.0 ./cmd/echuan —— 从生产入口扫，只报「装进 echuan 之后运行时走不到的函数」。
+#       不用 ./... 的口径：那会把只被测试引用的包（如 internal/contract）也算成死代码，而它们本就不进二进制。
+# 格式：一条一行，键为「文件:符号」两级（方法写成 类型.方法）；不含行号/列号 —— 行号必然随代码漂移，符号名不会。
+# 比较：单向 + 多重集（scripts/lint-deadcode.sh 按次数比，不去重）：
+#       · 当前输出里「基线中没有」的条目，含同一条目多出的一次 → 非 0 退出并点名 文件:符号；
+#       · 基线里有、当前已没有的条目 → 忽略，不要求同步下调（只降不升，清理后不必回头改基线）。
+# 维护：新增死代码二选一 —— 删掉，或在下面写清保留理由并入基线。重新生成基线：
+#       go run golang.org/x/tools/cmd/deadcode@v0.54.0 ./cmd/echuan \
+#         | sed -n 's/^\([^:]*\):[0-9]\{1,\}:[0-9]\{1,\}: unreachable func: \(.\+\)$/\1:\2/p' | LC_ALL=C sort
+#
+# 存量：55 条 / 14 文件（第 1 张卡实测）→ 33 条 / 9 文件（dev2、dev3 删除后）
+#       → **24 条 / 8 文件**（第 4 张卡 t_issue278_dev4 删除后，v0.54.0 实测值）。
+# 本卡的 24 条不是「没清完的债」，是逐条定性为「保留」的存量，每条都有调用点证据：
+#   仓内落点 = 本文件下面的三类归因 + wiki/pitfalls/v2-dead-code.md 的现状表；
+#   PR #285 描述里有 33 行完整定性表（含调用点 文件:行 与可复跑的 git grep），但 PR 描述可被编辑、grep 不到，
+#   引用时以仓库内这两处为准。按判定口径分三类：
+#   ① 测试的唯一入口：RoutesV3（internal/contract/v3_routes_test.go、internal/api/v3_api_test.go 靠它构造路由表）；
+#   ② 枚举值面契约断言的输入：ProjectStatuses / TaskKinds / TaskStatuses / MaterialKinds / AttachmentRoles /
+#      Decisions / Events / WorkerStates / SubjectKinds（9 个）由 internal/store/enum_contract_test.go 逐条比对 Go 值集
+#      与 migrations 的 CHECK 约束，删了断言行会变少；PlatformTaskKinds 不进那份契约（internal/domain/enum/enum_test.go
+#      与 internal/app/v3/helpers_test.go 用），3 个 Parse* 也只由 internal/domain/enum/enum_test.go 的通用契约与用例用；
+#      valuesOf 是上面 10 个 Xxxs() 的唯一实现
+#   ③ 被别的包的用例当夹具/校验器用，删了要改写现役断言：WorkerService.WithClock、Writer.Read、
+#      DecodeULIDMillis、decodeULID、millisFromBytes、CountMaterialsBySHA、ListTaskAttachments、
+#      CreateTask、ReportTask。
+# 第 4 张卡删掉的是 9 条：enum.SubjectKind 的 6 个接口方法 + ParseSubjectKind（IM 层用自己的字符串表，
+# 该类型只在测试里活）与 platform.RealClock.Now（全仓 0 引用）、platform.NewWorkerID（worker_id 由客户端
+# kit/src/client.ts 生成并持久化，服务端不铸号），连带删掉随它们才存在的 Clock 接口 / RealClock 类型 /
+# WorkerIDPrefix / WorkerIDLength 与两个专属用例 TestSubjectKindContract、TestNewWorkerID。
+internal/api/router_v3.go:RoutesV3
+internal/app/v3/worker.go:WorkerService.WithClock
+internal/domain/enum/enum.go:AttachmentRoles
+internal/domain/enum/enum.go:Decisions
+internal/domain/enum/enum.go:Events
+internal/domain/enum/enum.go:MaterialKinds
+internal/domain/enum/enum.go:ParseEvent
+internal/domain/enum/enum.go:ParseTaskKind
+internal/domain/enum/enum.go:ParseWorkerState
+internal/domain/enum/enum.go:PlatformTaskKinds
+internal/domain/enum/enum.go:ProjectStatuses
+internal/domain/enum/enum.go:SubjectKinds
+internal/domain/enum/enum.go:TaskKinds
+internal/domain/enum/enum.go:TaskStatuses
+internal/domain/enum/enum.go:WorkerStates
+internal/domain/enum/enum.go:valuesOf
+internal/material/material.go:Writer.Read
+internal/platform/ulid.go:DecodeULIDMillis
+internal/platform/ulid.go:decodeULID
+internal/platform/ulid.go:millisFromBytes
+internal/store/material.go:CountMaterialsBySHA
+internal/store/v3/attachment.go:ListTaskAttachments
+internal/store/v3/task.go:CreateTask
+internal/store/v3/task.go:ReportTask

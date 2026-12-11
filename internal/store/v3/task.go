@@ -756,12 +756,6 @@ func promoteDependents(ctx context.Context, tx *sql.Tx, upstreamPK int64, upstre
 	return nil
 }
 
-// AppendEventTx appends one task event inside a caller-owned transaction. The
-// flow engine uses it to mark automatically created tasks.
-func AppendEventTx(ctx context.Context, tx *sql.Tx, taskPK int64, event enum.Event, actor, detail, now string) error {
-	return appendEvent(ctx, tx, taskPK, event, actor, detail, now)
-}
-
 // ListDependencies returns the business ids a task depends on, sorted.
 func ListDependencies(ctx context.Context, q storedb.Querier, taskID string) ([]string, error) {
 	rows, err := storedb.All[struct {

@@ -16,7 +16,7 @@
 ## ADR-0003 工作流配置与阶段模型（YAML `flow.stages`）
 
 - 2026-11-25 已接受。把「加一个环节要改代码 + 发版 + 改 kit 白名单」变成配置驱动。
-- 落位包 `internal/platform`；派生引擎、`/v1/flow`、web 下拉与徽标、kit、`migrations/0003` 都以它为准。
+- 落位包 `internal/platform`；派生引擎、`/v1/flow`、web 下拉与徽标、kit、`migrations/0003_kind_from_config.sql` 都以它为准。
 - **当前实现细节见 [flow-config](ops/flow-config.md)**（字段表、R1–R18、指纹 scheme 4、skipReview）。
 
 ## ADR-0004 阶段 + 编排 agent

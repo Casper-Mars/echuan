@@ -94,14 +94,6 @@ func (v *StageStatus) Scan(src any) error {
 	return scanOf(src, v, stageStatusNames, "stage status")
 }
 
-// ParseStageStatus parses the JSON/database string name.
-func ParseStageStatus(s string) (StageStatus, error) {
-	return parseOf(stageStatusNames, "stage status", s)
-}
-
-// StageStatuses returns all values in numeric order.
-func StageStatuses() []StageStatus { return valuesOf(stageStatusNames) }
-
 // ── tasks.kind / worker_kinds.kind / gate_decisions.gate ─────────────────
 
 // TaskKind is the task type — the workflow stage id.
@@ -516,6 +508,14 @@ func WorkerStates() []WorkerState { return valuesOf(workerStateNames) }
 // ── im_card.subject_kind ────────────────────────────────────────────────
 
 // SubjectKind is the IM card subject type.
+//
+// The IM layer keeps its own string vocabulary (internal/im/contract.go) and
+// maps it to the stored integer by hand: internal/store/im_card.go:18-34 codes
+// 1=project / 2=work_item, with "task" and "" as aliases of 2 (the migration
+// comment migrations/0001_init.sql:180 calls that code task). No running code
+// path goes through this type: only the value set below is live, as the Go half
+// of the im_card.subject_kind CHECK contract
+// (internal/store/enum_contract_test.go).
 type SubjectKind int
 
 const (
@@ -526,26 +526,6 @@ const (
 var subjectKindNames = map[SubjectKind]string{
 	SubjectProject: "project",
 	SubjectTask:    "task",
-}
-
-func (v SubjectKind) String() string { return nameOf(subjectKindNames, v) }
-func (v SubjectKind) Valid() bool    { return validOf(subjectKindNames, v) }
-func (v SubjectKind) Value() (driver.Value, error) {
-	return valueOf(v, subjectKindNames, "subject kind")
-}
-func (v SubjectKind) MarshalJSON() ([]byte, error) {
-	return marshalOf(v, subjectKindNames, "subject kind")
-}
-func (v *SubjectKind) UnmarshalJSON(b []byte) error {
-	return unmarshalOf(b, v, subjectKindNames, "subject kind")
-}
-func (v *SubjectKind) Scan(src any) error {
-	return scanOf(src, v, subjectKindNames, "subject kind")
-}
-
-// ParseSubjectKind parses the JSON/database string name.
-func ParseSubjectKind(s string) (SubjectKind, error) {
-	return parseOf(subjectKindNames, "subject kind", s)
 }
 
 // SubjectKinds returns all values in numeric order.

@@ -1,6 +1,6 @@
 # AGENTS.md
 
-> 本文档最近一次与代码核对：2026-12-10 @ `2023c71`（核过：工作项模型、路由与 operation 数、表结构与不变式、目录结构）
+> 本文档最近一次与代码核对：2026-12-11 @ `557b114`（核过：目录结构、配置校验编号（R1–R18，依据 `internal/platform/flow_yaml.go` 的 R18）、§3 常用命令与 Makefile 目标、§9 测试地图与 CI 门禁；死代码与静态检查的实测条数写在 `wiki/pitfalls/v2-dead-code.md`）
 
 面向在本仓库工作的 AI 编码代理与开发者。**先读这一份**，再去翻设计文档。
 
@@ -34,7 +34,7 @@
 | `internal/material/` | 内容寻址对象存储：`objects/<sha 前 2 位>/<sha256>` |
 | `internal/inbox/` | 待办推导（待评审项目 + 待决策任务） |
 | `internal/contract/` | 契约校验：`routeSpecs` 与 `api/openapi.yaml` 的 operation 集合必须一致 |
-| `internal/platform/` | 配置加载（YAML + 环境变量）+ 任务流程定义（`flow` 段、R1–R17 启动校验、内置默认流程、派生卡描述三级解析）、日志、时钟、版本注入 |
+| `internal/platform/` | 配置加载（YAML + 环境变量）+ 任务流程定义（`flow` 段、R1–R18 启动校验、内置默认流程、派生卡描述三级解析）、日志、时钟、版本注入 |
 | `internal/web/` | 前端嵌入点（`//go:embed dist`） |
 | `web/` | 前端源码；`make web` 构建后同步到 `internal/web/dist` |
 | `migrations/` | SQL 迁移，`//go:embed` 打包（README 不打包） |
@@ -48,7 +48,9 @@
 ```bash
 make build      # CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" → ./echuan
 make test       # go test ./... -race（全量含竞态检测，首次约 15s）
-make lint       # go vet ./...；装了 staticcheck 会一并跑，没装则跳过
+make lint       # go vet + 死代码门禁（deadcode@v0.54.0）+ staticcheck v0.8.2 基线门禁（未安装/版本不符则已跳过）
+make lint-deadcode    # 只跑死代码门禁：deadcode@v0.54.0 扫 ./cmd/echuan，比对 scripts/deadcode-baseline.txt（只降不升）
+make lint-staticcheck # 只跑静态检查门禁：staticcheck v0.8.2，比对 scripts/staticcheck-baseline.txt（未安装/版本不符则已跳过）
 make contract   # 只跑契约校验：go test ./internal/contract -count=1
 make web        # pnpm --dir web build && 同步产物到 internal/web/dist
 make fmt        # gofmt -w .
@@ -97,7 +99,7 @@ curl -s 127.0.0.1:18720/readyz    # 库可写 + 迁移版本匹配
 
 优先级：**环境变量 `ECHUAN_*` > 配置文件 > 内置默认值**。默认读 `./echuan.yaml`，文件不存在不报错。
 格式只支持 YAML（`.yaml`/`.yml`），传 `.toml` 直接报错。
-配置非法（含 `flow` 段的 R1–R17）时启动直接失败，输出 `<路径>:<行号>: <原因>`；`flow` 子树对未知字段是严格的（顶层未知字段仍忽略）。
+配置非法（含 `flow` 段的 R1–R18）时启动直接失败，输出 `<路径>:<行号>: <原因>`；`flow` 子树对未知字段是严格的（顶层未知字段仍忽略）。
 任务流程、校验规则与派生卡取值顺序见 `wiki/ops/flow-config.md`（决策背景见 `wiki/decisions.md`）。
 
 | 键 | 环境变量 | 默认 |
@@ -122,7 +124,7 @@ curl -s 127.0.0.1:18720/readyz    # 库可写 + 迁移版本匹配
 4. **枚举落库一律存整数。** 名字只是代码别名（`taskStatusNames`），**永不持久化**。
 5. **SQLite 单写者。** 写池固定 1 连接，`BEGIN IMMEDIATE`；读池 `query_only=1`，只读。不要新开写连接，不要在事务外写库。
 6. **时间一律存文本；列集合按表型分三档。** 实体表（`products`/`projects`/`project_stages`/`tasks`/`materials`/`workers`）有 `id`+`create_time`+`update_time`；只追加的事件/日志表（`task_events`/`gate_decisions`/`im_action_log`/`attachments`）**没有** `update_time`；投影表用业务主键（`im_doc` 用 `material_id`，`im_action_log` 用 `idem_key`，`worker_kinds` 用复合主键）。新表按所属档位对齐，别硬套三件套。
-7. **状态迁移只有白名单。** 任务侧的合法边在 `internal/domain/taskstate`（`CanTransition` / `Validate` / `After*`），表外组合一律 `409 invalid_state`；项目只有 `open`/`closed` 两态，阶段三态由部分唯一索引与 app 层约束。**`internal/domain/project.go` 里的九态 `projectTransitions` 是 v2 死代码**（见 `wiki/pitfalls/v2-dead-code.md`），不要照它改。
+7. **状态迁移只有白名单。** 任务状态迁移的执行点在 `internal/store/v3`，都是按当前 status 判定：条件更新写成 `WHERE id = ? AND status = ?`（`ClaimTask`、`promoteDependents`）或 `status IN (…)`（`FailTask`、`CancelTask`），先读后判的是 `DecideTask`、`ResetTask`。表外组合一律 `409`，但 JSON 的 `code` 依错误类型而定：任务链路的非法迁移走 `storev3.ErrInvalidTransition` → `internal/app/v3/errors.go` 的 `conflict()`，`code` 是 `conflict`；`invalid_state` 只由 `domain.InvalidStateError` 产生（`internal/api/errors.go` 里单列的分支，当前生产者是 IM 卡片动作 `internal/im/actions.go`），两者状态码同为 409、`code` 不同。`internal/domain/taskstate` 是规则副本、**当前没有调用点**（缺口记录见 issue #278），且与执行点不完全一致：`in_review → failed` 只在副本里成立（`FailTask` 的守卫只接受 pending/ready/in_progress）；`in_progress → done`（免评审交付、结算任务转 done）与 `in_progress → ready`（租约过期回收）只在 store/v3 里成立。项目只有 `open`/`closed` 两态，阶段三态由部分唯一索引与 app 层约束。
 8. **一个项目至多一个 open 阶段。** 由部分唯一索引 `ux_project_stages_open`（`WHERE status = 2`）保证；「当前阶段」一律查 `status = open` 那一条，**不存在**「当前阶段」字段或指针（两个真相必然打架）。
 9. **只派当前阶段的任务。** `POST /v1/tasks/claim` 的选卡 SQL 必须 join 阶段并要求 `project_stages.status = 2`（`internal/store/v3/task.go`）；阶段还是 `pending`（回退让其让位）或已 `done` 的任务不可领。
 10. **平台类型不可手建。** `orchestrate`（id 5）/ `settle`（id 6）只由平台在阶段转移时创建：`POST /v1/tasks` 必须答 `400 platform_kind`，它们不进任何阶段白名单，也不参与「阶段还有未完成业务任务」的判定；worker 只领自己心跳声明过的 kind（未声明 = `204`）。
@@ -172,6 +174,7 @@ curl -s 127.0.0.1:18720/readyz    # 库可写 + 迁移版本匹配
 | `internal/contract` | `routeSpecsV3` 与 `api/openapi.yaml` 的 37 个 operation 双向一致 |
 | `internal/inbox` / `internal/material` / `internal/web` | 待办推导 / 内容寻址写入 / SPA fallback 与缺失静态 404 |
 | `migrations` | 嵌入、排序、非法文件名/重复版本拒绝 |
+| CI 门禁（workflow `go ci`，`.github/workflows/go-ci.yml`） | 四道门禁（build / vet / test / deadcode + staticcheck）：`go build ./...` / `go vet ./...` / `CGO_ENABLED=0 go test ./... -count=1` / 死代码门禁（`make lint-deadcode`）+ 静态检查门禁（`make lint-staticcheck`，`REQUIRE_TOOL=1` 不许跳过）；workflow 另有 checkout / setup-go / go install staticcheck 等准备 step，不算门禁；触发=所有 pull_request + push 到 main |
 
 ```bash
 go test ./internal/store/v3 -run TestClaimConcurrent -v   # 单跑并发抢卡用例

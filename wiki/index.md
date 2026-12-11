@@ -23,14 +23,14 @@
 | [ops/im-detail](ops/im-detail.md) | 卡片链接逐行判定的 7 步、日志速查、im 三表与回滚 | `internal/platform/config.go#ECHUAN_IM_DOC_FOLDER` |
 | [ops/rollback-195](ops/rollback-195.md) | 回滚三件套、WAL 陷阱（readyz 200 却是空库）、不可回滚判据 | `scripts/restore.sh#compose` |
 | [ops/flow-config](ops/flow-config.md) | `flow` 段字段、R1–R18 启动校验、指纹 scheme 4、skipReview 与回滚陷阱 | `internal/platform/flow_yaml.go#R1` |
-| [decisions](decisions.md) | 四份 ADR 的结论与不可逆判定（正文在 git log） | `internal/domain/taskstate/taskstate.go#CanTransition` |
+| [decisions](decisions.md) | 四份 ADR 的结论与不可逆判定（正文在 git log）；任务状态迁移的执行点在 `internal/store/v3`，`taskstate` 只是规则副本（与执行点有已知差异）、当前没有调用点 | `internal/domain/taskstate/taskstate.go#CanTransition` |
 
 ## 陷阱
 
 | 页面 | 一句话 | 主锚点 |
 |---|---|---|
 | [pitfalls/host-side-effects](pitfalls/host-side-effects.md) | 默认端口/数据目录可能碰线上；docker prune 是全局的 | `web/vite.config.ts#8721` |
-| [pitfalls/v2-dead-code](pitfalls/v2-dead-code.md) | 仓库里还有整套 v2 死代码，看到九态项目状态机别当现役 | `internal/domain/project.go#projectTransitions` |
+| [pitfalls/v2-dead-code](pitfalls/v2-dead-code.md) | 24 条不可达函数是逐条定性为「保留」的存量（实测 2026-12-11 @ `557b114`）；门禁只降不升，删前先 grep 测试引用 | `internal/domain/enum/enum.go#valuesOf` |
 
 ## 与历史的关系
 
