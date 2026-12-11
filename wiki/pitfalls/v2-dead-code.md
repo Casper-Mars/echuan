@@ -13,11 +13,11 @@ v2 编排层早已不在仓库里：三片清理提交 `bf009d9`（api 路由与
 
 | 文件 | 条数 | 不可达函数 | 为什么保留 |
 |---|---|---|---|
-| `internal/domain/enum/enum.go` | 14 | `ProjectStatuses` `TaskKinds` `PlatformTaskKinds` `TaskStatuses` `MaterialKinds` `AttachmentRoles` `Decisions` `Events` `WorkerStates` `SubjectKinds`，`ParseTaskKind` `ParseEvent` `ParseWorkerState`，`valuesOf` | `internal/store/enum_contract_test.go` 拿它们逐条比对 Go 值集与 migrations 的 CHECK 约束；`valuesOf` 是上面 10 个 `Xxxs()` 的唯一实现 |
+| `internal/domain/enum/enum.go` | 14 | `ProjectStatuses` `TaskKinds` `PlatformTaskKinds` `TaskStatuses` `MaterialKinds` `AttachmentRoles` `Decisions` `Events` `WorkerStates` `SubjectKinds`，`ParseTaskKind` `ParseEvent` `ParseWorkerState`，`valuesOf` | 这 10 个 `Xxxs()` 里 9 个由 `internal/store/enum_contract_test.go` 逐条比对 Go 值集与 migrations 的 CHECK 约束；`PlatformTaskKinds` 不进那份契约（由 `internal/domain/enum/enum_test.go` 与 `internal/app/v3/helpers_test.go` 用），3 个 `Parse*` 也只由 `internal/domain/enum/enum_test.go` 的通用契约与用例用；`valuesOf` 是这 10 个的唯一实现 |
 | `internal/platform/ulid.go` | 3 | `DecodeULIDMillis` `decodeULID` `millisFromBytes` | `internal/platform/ulid_test.go` 用它们断言 NewULID 的毫秒前缀与同毫秒下的严格递增 |
-| `internal/store/v3/task.go` | 2 | `CreateTask` `ReportTask` | 包内测试的夹具入口（生产侧走 `CreateTaskTx` / `ReportTaskWithOutput`） |
+| `internal/store/v3/task.go` | 2 | `CreateTask` `ReportTask` | 测试夹具入口（生产侧走 `CreateTaskTx` / `ReportTaskWithOutput`） |
 | `internal/api/router_v3.go` | 1 | `RoutesV3` | 契约测试的唯一入口：`internal/contract/v3_routes_test.go` 与 `internal/api/v3_api_test.go` 靠它枚举全部 method+path |
-| `internal/app/v3/worker.go` | 1 | `WorkerService.WithClock` | 唯一的时间注入缝，`internal/app/v3/worker_name_test.go` 与 `internal/app/v3/worker_test.go` 靠它 |
+| `internal/app/v3/worker.go` | 1 | `WorkerService.WithClock` | `WorkerService` 唯一的时间注入缝（同包 `Service.WithClock` 是另一个类型上的），`internal/app/v3/worker_name_test.go` 与 `internal/app/v3/worker_test.go` 靠它 |
 | `internal/material/material.go` | 1 | `Writer.Read` | `internal/material/material_test.go` 用它校验内容寻址去重与路径逃逸 |
 | `internal/store/material.go` | 1 | `CountMaterialsBySHA` | `internal/material/material_test.go` 用它断言「同内容写两次 = 2 个版本共用 1 个对象」 |
 | `internal/store/v3/attachment.go` | 1 | `ListTaskAttachments` | `internal/store/v3/project_task_test.go` 用它断言附件落到 attachments 且 `role=input` |
@@ -52,13 +52,17 @@ GOPROXY=https://goproxy.cn,direct GOSUMDB=off \
 
 ## 保留的判定去哪看
 
-- **24 条逐条依据在 PR #285 的描述里**：33 行结论表（保留 24 / 删除 9），每行带调用点 `文件:行` 与可复制复跑的
-  `git grep`。删掉的那 9 条同时带走了 `Clock` / `RealClock` / `WorkerIDPrefix` / `WorkerIDLength` 四个只服务它们的导出声明。
-- 理由分三类：① 测试的唯一入口（`RoutesV3`）；② 枚举契约断言的输入（`internal/store/enum_contract_test.go` 逐条比对
-  Go 值集与 migrations 的 CHECK 约束，删了断言行会变少）；③ 被别的包的用例当夹具 / 校验器（`WorkerService.WithClock`、
-  `Writer.Read`、`CreateTask`、`ReportTask` …）。
+- **仓内落点**：本页上面那张表的「为什么保留」列，加 `scripts/deadcode-baseline.txt` 头部的三类归因注释。
+- **更细的历史出处是 PR #285 的描述**：33 行结论表（保留 24 / 删除 9），每行带调用点 `文件:行` 与可复制复跑的
+  `git grep`。注意 PR 描述可以被编辑、也 grep 不到，引用时以仓库内这两处为准。删掉的那 9 条同时带走了
+  `Clock` / `RealClock` / `WorkerIDPrefix` / `WorkerIDLength` 四个只服务它们的导出声明。
+- 理由分三类：① 测试的唯一入口（`RoutesV3`）；② 枚举值面契约断言的输入（`internal/store/enum_contract_test.go` 对 9 个
+  `Xxxs()` 比对 Go 值集与 migrations 的 CHECK 约束，删了断言行会变少；`PlatformTaskKinds` 与 3 个 `Parse*` 走
+  `internal/domain/enum/enum_test.go`）；③ 被别的包的用例当夹具 / 校验器（`WorkerService.WithClock`、`Writer.Read`、
+  `CreateTask`、`ReportTask` …）。
 - **下次契约测试重构时要重新定性的候选**：`ParseEvent` / `ParseWorkerState` 这类「挂在通用契约 parse 缝上」的条目——
-  删它们不是丢断言，而是让通用契约对 parse 的强制性降为可选（PR #285「未覆盖 / 残留」第 3 条）。
+  删它们不是丢断言，而是让通用契约对 parse 的强制性降为可选（这条结论只在 PR #285 描述的「未覆盖 / 残留」第 3 条里，
+  仓库内暂无第二个落点）。
 
 ## 改代码前的自检
 
@@ -66,10 +70,13 @@ GOPROXY=https://goproxy.cn,direct GOSUMDB=off \
    `CreateTask` 被 11 个测试文件、43 处调用当夹具入口，删掉等于重写一票现役断言。
 2. **往不可达函数上加功能 = 写死代码**：生产装配链（`cmd/echuan`）走不到它，你加的代码永远不执行；要么先把调用点接上，
    要么别动它。v2 那批「build 过得去、运行时不走」的文件已在 2026-11-23 的三片清理里删掉，今天没有可改错的 v2 文件。
-3. **门禁只盯函数层**：deadcode 不报类型 / 字段 / 常量。`internal/domain/project.go` 里的 `domain.Project`、
+3. **deadcode 门禁只报不可达函数**：它不看类型 / 字段 / 常量；staticcheck 的 U1000 会报未使用的常量与函数（基线里
+   `seedProjectWithStages` / `workerColumns` 两条就是），但它按包内引用统计、不看从 `cmd/echuan` 出发的可达图。
+   `internal/domain/project.go` 里的 `domain.Project`、
    `ProjectDetail`、`WorkItemStats` 目前除自身外没有任何引用，但 `domain.Material` 仍是现役（`internal/app/material.go`、
    `internal/api/materials.go` 在用），`internal/im/contract.go` 的 `CardStore` / `Messenger` / `DocProvider` /
    `CardRecord` 也被 `internal/im/v3.go` 用着——「v2 时代留下的类型」不等于死，删前先 grep。
 4. **整包没人 import 的东西，门禁扫不到**：门禁从 `./cmd/echuan` 出发建可达图，进不了图的包不会被报。典型是
    `internal/domain/taskstate`——它只有包内测试引用、外部零 import，所以 `CanTransition` 那套规则副本不在 24 条里；
-   它与执行点（`internal/store/v3`）的已知差异见 `wiki/decisions.md` 与 AGENTS.md §5.7，别因为「门禁没报」就当它是死代码。
+   它与执行点（`internal/store/v3`）的已知差异（`in_review → failed` / `in_progress → done` / `in_progress → ready`）在
+   `AGENTS.md` 的 §5 不变式第 7 条与 `wiki/concepts/stage-gate.md#状态由服务端推导` 两处写全了，别因为「门禁没报」就当它是死代码。

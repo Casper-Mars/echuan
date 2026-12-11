@@ -1,6 +1,6 @@
 # AGENTS.md
 
-> 本文档最近一次与代码核对：2026-12-11 @ `557b114`（核过：目录结构、§3 常用命令与 Makefile 目标、§9 测试地图与 CI 门禁、死代码与静态检查两份基线的实测条数）
+> 本文档最近一次与代码核对：2026-12-11 @ `557b114`（核过：目录结构、§3 常用命令与 Makefile 目标、§9 测试地图与 CI 门禁；死代码与静态检查的实测条数写在 `wiki/pitfalls/v2-dead-code.md`）
 
 面向在本仓库工作的 AI 编码代理与开发者。**先读这一份**，再去翻设计文档。
 
@@ -34,7 +34,7 @@
 | `internal/material/` | 内容寻址对象存储：`objects/<sha 前 2 位>/<sha256>` |
 | `internal/inbox/` | 待办推导（待评审项目 + 待决策任务） |
 | `internal/contract/` | 契约校验：`routeSpecs` 与 `api/openapi.yaml` 的 operation 集合必须一致 |
-| `internal/platform/` | 配置加载（YAML + 环境变量）+ 任务流程定义（`flow` 段、R1–R17 启动校验、内置默认流程、派生卡描述三级解析）、日志、时钟、版本注入 |
+| `internal/platform/` | 配置加载（YAML + 环境变量）+ 任务流程定义（`flow` 段、R1–R18 启动校验、内置默认流程、派生卡描述三级解析）、日志、时钟、版本注入 |
 | `internal/web/` | 前端嵌入点（`//go:embed dist`） |
 | `web/` | 前端源码；`make web` 构建后同步到 `internal/web/dist` |
 | `migrations/` | SQL 迁移，`//go:embed` 打包（README 不打包） |
@@ -50,6 +50,7 @@ make build      # CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" → ./echuan
 make test       # go test ./... -race（全量含竞态检测，首次约 15s）
 make lint       # go vet + 死代码门禁（deadcode@v0.54.0）+ staticcheck v0.8.2 基线门禁（未安装/版本不符则已跳过）
 make lint-deadcode    # 只跑死代码门禁：deadcode@v0.54.0 扫 ./cmd/echuan，比对 scripts/deadcode-baseline.txt（只降不升）
+make lint-staticcheck # 只跑静态检查门禁：staticcheck v0.8.2，比对 scripts/staticcheck-baseline.txt（未安装/版本不符则已跳过）
 make contract   # 只跑契约校验：go test ./internal/contract -count=1
 make web        # pnpm --dir web build && 同步产物到 internal/web/dist
 make fmt        # gofmt -w .
@@ -98,7 +99,7 @@ curl -s 127.0.0.1:18720/readyz    # 库可写 + 迁移版本匹配
 
 优先级：**环境变量 `ECHUAN_*` > 配置文件 > 内置默认值**。默认读 `./echuan.yaml`，文件不存在不报错。
 格式只支持 YAML（`.yaml`/`.yml`），传 `.toml` 直接报错。
-配置非法（含 `flow` 段的 R1–R17）时启动直接失败，输出 `<路径>:<行号>: <原因>`；`flow` 子树对未知字段是严格的（顶层未知字段仍忽略）。
+配置非法（含 `flow` 段的 R1–R18）时启动直接失败，输出 `<路径>:<行号>: <原因>`；`flow` 子树对未知字段是严格的（顶层未知字段仍忽略）。
 任务流程、校验规则与派生卡取值顺序见 `wiki/ops/flow-config.md`（决策背景见 `wiki/decisions.md`）。
 
 | 键 | 环境变量 | 默认 |
