@@ -1,6 +1,6 @@
 # AGENTS.md
 
-> 本文档最近一次与代码核对：2026-12-10 @ `2023c71`（核过：工作项模型、路由与 operation 数、表结构与不变式、目录结构）
+> 本文档最近一次与代码核对：2026-12-11 @ `557b114`（核过：目录结构、§3 常用命令与 Makefile 目标、§9 测试地图与 CI 门禁、死代码与静态检查两份基线的实测条数）
 
 面向在本仓库工作的 AI 编码代理与开发者。**先读这一份**，再去翻设计文档。
 
@@ -49,6 +49,7 @@
 make build      # CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" → ./echuan
 make test       # go test ./... -race（全量含竞态检测，首次约 15s）
 make lint       # go vet + 死代码门禁（deadcode@v0.54.0）+ staticcheck v0.8.2 基线门禁（未安装/版本不符则已跳过）
+make lint-deadcode    # 只跑死代码门禁：deadcode@v0.54.0 扫 ./cmd/echuan，比对 scripts/deadcode-baseline.txt（只降不升）
 make contract   # 只跑契约校验：go test ./internal/contract -count=1
 make web        # pnpm --dir web build && 同步产物到 internal/web/dist
 make fmt        # gofmt -w .
@@ -172,6 +173,7 @@ curl -s 127.0.0.1:18720/readyz    # 库可写 + 迁移版本匹配
 | `internal/contract` | `routeSpecsV3` 与 `api/openapi.yaml` 的 37 个 operation 双向一致 |
 | `internal/inbox` / `internal/material` / `internal/web` | 待办推导 / 内容寻址写入 / SPA fallback 与缺失静态 404 |
 | `migrations` | 嵌入、排序、非法文件名/重复版本拒绝 |
+| CI 门禁（workflow `go ci`，`.github/workflows/go-ci.yml`） | 四步：`go build ./...` / `go vet ./...` / `CGO_ENABLED=0 go test ./... -count=1` / 死代码门禁（`make lint-deadcode`）+ 静态检查门禁（`make lint-staticcheck`，`REQUIRE_TOOL=1` 不许跳过）；触发=所有 pull_request + push 到 main |
 
 ```bash
 go test ./internal/store/v3 -run TestClaimConcurrent -v   # 单跑并发抢卡用例
