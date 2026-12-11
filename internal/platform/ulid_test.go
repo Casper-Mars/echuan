@@ -157,61 +157,6 @@ func TestNewULIDConcurrentUnique(t *testing.T) {
 	}
 }
 
-func TestNewWorkerID(t *testing.T) {
-	resetULIDState()
-
-	now := time.Date(2026, 3, 4, 5, 6, 7, 0, time.UTC)
-	id, err := NewWorkerID(now)
-	if err != nil {
-		t.Fatalf("NewWorkerID: %v", err)
-	}
-	if WorkerIDLength != 28 {
-		t.Fatalf("WorkerIDLength = %d, want 28", WorkerIDLength)
-	}
-	if len(id) != 28 {
-		t.Fatalf("len(id) = %d, want 28 (%q)", len(id), id)
-	}
-	if !strings.HasPrefix(id, "w_") {
-		t.Fatalf("id = %q, want prefix %q", id, WorkerIDPrefix)
-	}
-	suffix := strings.TrimPrefix(id, WorkerIDPrefix)
-	if got, err := DecodeULIDMillis(suffix); err != nil {
-		t.Fatalf("worker id suffix is not a valid ulid: %v", err)
-	} else if want := now.UnixMilli(); got != want {
-		t.Fatalf("worker id timestamp = %d, want %d", got, want)
-	}
-
-	const n = 10000
-	var (
-		wg  sync.WaitGroup
-		mu  sync.Mutex
-		ids = make(map[string]struct{}, n)
-	)
-	for i := 0; i < n; i++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			id, err := NewWorkerID(now)
-			if err != nil {
-				t.Errorf("NewWorkerID: %v", err)
-				return
-			}
-			if len(id) != 28 || !strings.HasPrefix(id, "w_") {
-				t.Errorf("malformed worker id %q", id)
-				return
-			}
-			mu.Lock()
-			ids[id] = struct{}{}
-			mu.Unlock()
-		}()
-	}
-	wg.Wait()
-
-	if len(ids) != n {
-		t.Fatalf("got %d unique worker ids, want %d", len(ids), n)
-	}
-}
-
 // TestNewULIDRoundTrip pins the encode/decode pair, including the 2-bit
 // left padding: the highest value the 48-bit timestamp can take still fits in
 // the first character.

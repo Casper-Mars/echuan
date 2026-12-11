@@ -7,17 +7,6 @@ import (
 	"time"
 )
 
-// Clock abstracts the wall clock so tests and lease logic can control time.
-type Clock interface {
-	Now() time.Time
-}
-
-// RealClock is the production Clock implementation.
-type RealClock struct{}
-
-// Now returns the current UTC time.
-func (RealClock) Now() time.Time { return time.Now().UTC() }
-
 // NewRequestID returns a random 128-bit identifier rendered as 32 hex
 // characters, suitable for the X-Request-Id header.
 func NewRequestID() string {

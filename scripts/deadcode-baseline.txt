@@ -11,12 +11,21 @@
 #       go run golang.org/x/tools/cmd/deadcode@v0.54.0 ./cmd/echuan \
 #         | sed -n 's/^\([^:]*\):[0-9]\{1,\}:[0-9]\{1,\}: unreachable func: \(.\+\)$/\1:\2/p' | LC_ALL=C sort
 #
-# 存量 55 条 / 14 文件 = 第 1 张卡（issue #278）在 v0.54.0 上的实测值，
-# 属第 2 / 4 张卡的清理范围；本卡只建门禁，不删不改业务代码。
-internal/api/errors.go:SubjectFromContext
-internal/api/health.go:NewPendingChecker
-internal/api/health.go:PendingChecker.Check
-internal/api/health.go:PendingChecker.Name
+# 存量：55 条 / 14 文件（第 1 张卡实测）→ 33 条 / 9 文件（dev2、dev3 删除后）
+#       → **24 条 / 8 文件**（第 4 张卡 t_issue278_dev4 删除后，v0.54.0 实测值）。
+# 本卡的 24 条不是「没清完的债」，是逐条定性为「保留」的存量，每条都有调用点证据
+# （详见 PR 描述里的定性表）。按判定口径分三类：
+#   ① 测试的唯一入口：RoutesV3（internal/contract/v3_routes_test.go、internal/api/v3_api_test.go 靠它构造路由表）；
+#   ② 枚举值面契约断言的输入：ProjectStatuses / TaskKinds / PlatformTaskKinds / TaskStatuses / MaterialKinds /
+#      AttachmentRoles / Decisions / Events / WorkerStates / SubjectKinds 及它们的唯一实现 valuesOf
+#      （internal/store/enum_contract_test.go 逐条比对 Go 值集与 migrations 的 CHECK 约束，删了断言行会变少）；
+#   ③ 被别的包的用例当夹具/校验器用，删了要改写现役断言：WorkerService.WithClock、Writer.Read、
+#      DecodeULIDMillis、decodeULID、millisFromBytes、CountMaterialsBySHA、ListTaskAttachments、
+#      CreateTask、ReportTask。
+# 第 4 张卡删掉的是 9 条：enum.SubjectKind 的 6 个接口方法 + ParseSubjectKind（IM 层用自己的字符串表，
+# 该类型只在测试里活）与 platform.RealClock.Now（全仓 0 引用）、platform.NewWorkerID（worker_id 由客户端
+# kit/src/client.ts 生成并持久化，服务端不铸号），连带删掉随它们才存在的 Clock 接口 / RealClock 类型 /
+# WorkerIDPrefix / WorkerIDLength 与两个专属用例 TestSubjectKindContract、TestNewWorkerID。
 internal/api/router_v3.go:RoutesV3
 internal/app/v3/worker.go:WorkerService.WithClock
 internal/domain/enum/enum.go:AttachmentRoles
@@ -24,47 +33,20 @@ internal/domain/enum/enum.go:Decisions
 internal/domain/enum/enum.go:Events
 internal/domain/enum/enum.go:MaterialKinds
 internal/domain/enum/enum.go:ParseEvent
-internal/domain/enum/enum.go:ParseStageStatus
-internal/domain/enum/enum.go:ParseSubjectKind
 internal/domain/enum/enum.go:ParseTaskKind
 internal/domain/enum/enum.go:ParseWorkerState
 internal/domain/enum/enum.go:PlatformTaskKinds
 internal/domain/enum/enum.go:ProjectStatuses
-internal/domain/enum/enum.go:StageStatuses
-internal/domain/enum/enum.go:SubjectKind.MarshalJSON
-internal/domain/enum/enum.go:SubjectKind.Scan
-internal/domain/enum/enum.go:SubjectKind.String
-internal/domain/enum/enum.go:SubjectKind.UnmarshalJSON
-internal/domain/enum/enum.go:SubjectKind.Valid
-internal/domain/enum/enum.go:SubjectKind.Value
 internal/domain/enum/enum.go:SubjectKinds
 internal/domain/enum/enum.go:TaskKinds
 internal/domain/enum/enum.go:TaskStatuses
 internal/domain/enum/enum.go:WorkerStates
 internal/domain/enum/enum.go:valuesOf
-internal/domain/project.go:Decision.Valid
-internal/domain/project.go:IsTerminalProjectStatus
-internal/domain/project.go:ParseDecision
-internal/domain/project.go:ProjectNextStatus
-internal/domain/project.go:StatusName
-internal/domain/project.go:ValidateProjectTransition
-internal/domain/project.go:describeAction
-internal/im/actions.go:idemKeyFor
-internal/material/material.go:Writer.MaxBytes
 internal/material/material.go:Writer.Read
-internal/platform/clock.go:NewLeaseID
-internal/platform/clock.go:RealClock.Now
 internal/platform/ulid.go:DecodeULIDMillis
-internal/platform/ulid.go:NewWorkID
-internal/platform/ulid.go:NewWorkerID
 internal/platform/ulid.go:decodeULID
 internal/platform/ulid.go:millisFromBytes
 internal/store/material.go:CountMaterialsBySHA
-internal/store/material.go:GetMaterialsByIDs
-internal/store/material.go:ListChainByHead
-internal/store/v3/attachment.go:ListProjectAttachments
 internal/store/v3/attachment.go:ListTaskAttachments
-internal/store/v3/context.go:HasDownstreamDev
-internal/store/v3/task.go:AppendEventTx
 internal/store/v3/task.go:CreateTask
 internal/store/v3/task.go:ReportTask

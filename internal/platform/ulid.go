@@ -19,7 +19,10 @@ import (
 // the 128-bit value is left-padded with two zero bits to 130 bits and then
 // split into 26 groups of five bits, most significant group first. Because of
 // the two leading zero bits the first character is always '0'-'7', which is
-// the shape of the ids in the design doc ("w_01JBC9Z3K4QW8V0M2X7Y5N6P8R").
+// the shape of the ids in the design doc ("01JBC9Z3K4QW8V0M2X7Y5N6P8R").
+// Worker ids are minted by the client (kit/src/client.ts) and only reach this
+// service through POST /v1/workers/heartbeat, so nothing here adds the "w_"
+// prefix any more.
 //
 // This is *not* how encoding/base32 lays bits out: StdEncoding pads at the
 // tail, which would put the two spare bits at the end instead of the front
@@ -49,10 +52,6 @@ const (
 	ulidTimeBytes = 6
 	// ULIDLength is the length of a rendered identifier: 130 bits / 5.
 	ULIDLength = 26
-	// WorkerIDPrefix is prepended to a ULID to form a worker id.
-	WorkerIDPrefix = "w_"
-	// WorkerIDLength is the length of a worker id: prefix + ULID.
-	WorkerIDLength = len(WorkerIDPrefix) + ULIDLength
 )
 
 // crockfordAlphabet is Crockford's base32 alphabet: 0-9 then A-Z without
@@ -128,15 +127,6 @@ func NewULIDBytes(now time.Time) ([16]byte, error) {
 	writeMillis(raw[:ulidTimeBytes], uint64(ms))
 	copy(raw[ulidTimeBytes:], ulidLast[:])
 	return raw, nil
-}
-
-// NewWorkerID returns "w_" followed by a ULID, i.e. a 28 character worker id.
-func NewWorkerID(now time.Time) (string, error) {
-	id, err := NewULID(now)
-	if err != nil {
-		return "", err
-	}
-	return WorkerIDPrefix + id, nil
 }
 
 // DecodeULIDMillis reports the 48-bit millisecond timestamp carried by a
