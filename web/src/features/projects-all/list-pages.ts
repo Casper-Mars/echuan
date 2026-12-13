@@ -11,7 +11,7 @@
 //     （后端对任何一页都会回一个 next_after_id）。
 //   技术方案 v1.1 §3.2（5 页重放上限；超过 5 页的部分不参与刷新）—— 上限是刻意取舍，本文件不取消它。
 //
-// ── 判定表（9 条）────────────────────────────────────────────────────────
+// ── 判定表（10 条）───────────────────────────────────────────────────────
 // 每行一个判据 + 一个反例。这段逻辑连续三轮出过缺陷，所以判据写在这里，不只在代码里。
 // 每条判据在交付里都对应一个在隔离实例上跑过的具体场景（见 PR「边界判定表 + 逐条实测」）。
 //
@@ -26,9 +26,10 @@
 // | 7 | 本页写成功的行由调用方定点收敛（api.getProject 一次），按代隔离、按 update_time 仲裁、多条并存 | 写之后这一行的新状态在这一刻是已知的，不必等重放覆盖到它；但重放可能已经带回更新的版本 | 单槽会丢前一次收敛；不比 update_time 会一直显示本页写入时的旧快照；不比代会把旧筛选的收敛作用到新筛选上（第二轮 m8） |
 // | 8 | 尾巴是**快照**：超过 5 页的部分永不进刷新窗口（技术方案 §3.2 的刻意取舍，**本卡不修**） | 封顶就是"这轮不读它们"；读不读得到只取决于用户点「加载更多」或重进本屏 | 把它当缺陷去"修"，等于取消上限。可见边界：本页自己写的行由判据 7 收敛（关掉即移除）；别人写的行长期陈旧，出口是「点它做一次写」或切筛选 / 重进本页 |
 // | 9 | 按条数切尾巴（slice(已取条数)） | —— | 新项目把前缀顶偏一行时静默丢一行（第一轮 m2），已由判据 2 取代 |
+// | 10 | **已终止的追加层只活到下一轮重放**：它记的「到头」只代表它那次请求的时刻，重放换了一份就整层让位 | 空页按判据 6 不增页数，`pages` 永远追不上 `fromPages`，靠页数比较无法让它退休 | 让终止层永久激活：它把判据 4 算出的「位移、可能还有」吞掉，末行从视图消失且按钮不回来（第四轮 M4） |
 //
 // 为什么这段只能靠黑盒观察兜住：本段明确不引入前端测试框架（硬边界），本文件没有单测。
-// 上面 9 条判据的可观察面都在「连点加载更多 + 等一轮刷新 + 关一行 + 顶入一个新项目」的时序里，
+// 上面 10 条判据的可观察面都在「连点加载更多 + 等一轮刷新 + 关一行 + 顶入一个新项目」的时序里，
 // 所以取证方式是隔离实例上数行数、看请求日志，而不是断言内部状态。
 import { api } from '../../api/client'
 import type { Project } from '../../api/types'
@@ -104,6 +105,14 @@ export interface MoreState {
   pages: number
   nextAfterId: number
   hasMore: boolean
+  /**
+   * 造出这一层时手上那一份重放结果（按身份比较，不是按内容）。
+   *
+   * 只对**已终止**（取回 0 条 / 短页）的追加层有意义：那一层记的「到头」是它那次请求时刻的结论，
+   * 一旦又跑过一轮重放（`source !== current`），真值就该交给本轮重放——否则它会把重放按
+   * 判据 4 算出的「窗口位移、可能还有」永久遮蔽掉（返工 M4）。
+   */
+  source: ListState | null
 }
 
 /** 取一页；afterId 为 0 / undefined = 第一页。 */
@@ -217,10 +226,20 @@ export interface ListView {
 
 export const EMPTY_VIEW: ListView = { rows: [], hasMore: false, nextAfterId: 0, pages: 1 }
 
-/** 追加层是否仍然有效：同一代、且重放结果还没覆盖到追加的页。 */
+/**
+ * 追加层是否仍然有效。四条，缺一条就让位给本轮重放：
+ *
+ * 1. 代要对得上；
+ * 2. 已终止（取回 0 条 / 短页）的层只在**造它的那一轮重放**上有效——重放换了一份就作废（返工 M4）。
+ *    这一条不能靠 `pages` 比较兜住：空页按判据 6 不增页数，`pages` 永远追不上 `fromPages`，
+ *    终止层会永久激活、把位移后的 `hasMore=true` 吞掉；
+ * 3. 重放还没覆盖到追加的页（覆盖到了就以重放为准，避免两份同样的行）；
+ * 4. 没终止的层照旧有效（它的游标/边界就是最新一次请求的结论）。
+ */
 function activeMore(current: ListState, more: MoreState | null): MoreState | null {
   if (more === null) return null
   if (more.key !== current.key) return null
+  if (!more.hasMore && more.source !== null && more.source !== current) return null
   if (current.pages > more.fromPages) return null
   return more
 }
@@ -302,6 +321,7 @@ export function appendPage(
   target: MoreTarget,
   page: { items: Project[]; nextAfterId: number },
   rendered: readonly Project[],
+  source: ListState,
 ): MoreState {
   const seen = new Set(rendered.map((project) => project.project_id))
   const fresh = page.items.filter((project) => !seen.has(project.project_id))
@@ -313,5 +333,6 @@ export function appendPage(
     pages: empty ? target.pages : target.pages + 1,
     nextAfterId: page.nextAfterId,
     hasMore: !empty && page.items.length >= PAGE_SIZE,
+    source,
   }
 }

@@ -221,7 +221,7 @@ export function ProjectsAllPage() {
     fetchPage(status, target.afterId).then(
       (page) => {
         setLoadingMore(false)
-        setMore(appendPage(status, target, page, view.rows))
+        setMore(appendPage(status, target, page, view.rows, current))
       },
       (err: unknown) => {
         setLoadingMore(false)
