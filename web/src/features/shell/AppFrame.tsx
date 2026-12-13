@@ -222,10 +222,11 @@ export function AppFrame() {
               </span>
             )
           }
-          // 折叠态（平板 64px 图标栏）不渲染版本备注：design/screens/projects-all.md「已知偏差与挂账」
-          // 写明本屏 refs 的折叠侧栏是「图标保留、版本备注收起」，而备注收在 shell.css（本卡不动那份样式），
-          // 所以在这里按形态决定渲不渲染——桌面仍是一行备注，折叠态不再挤出一列竖排文字。
-          footer={collapsed ? null : <span className="fx-sidebar-note">{BUILD_NOTE}</span>}
+          footer={
+            <span className="fx-sidebar-note" data-collapsed={collapsed || undefined}>
+              {BUILD_NOTE}
+            </span>
+          }
         />
       )}
 

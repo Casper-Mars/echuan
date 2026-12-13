@@ -53,7 +53,7 @@ import {
   replay,
   viewOf,
 } from './list-pages'
-import type { ListState, MoreState } from './list-pages'
+import type { ListState, MoreState, PreviousList } from './list-pages'
 import { asStatusFilter, STATUS_FILTERS, statusSearchOf } from './status-filter'
 import type { StatusFilter } from './status-filter'
 import './projects-all.css'
@@ -66,6 +66,9 @@ const SKELETON_ROWS = 3
 
 /** 稳定的空映射（产品名未取到 / 取失败）：chip 退化为产品编号，列表照常显示、不报错。 */
 const NO_PRODUCT_NAMES: ReadonlyMap<string, string> = new Map()
+
+/** 上一轮已加载的进度 + 它属于哪一代（key 用来拒绝上一代的进度，见 progressRef）。 */
+type Progress = PreviousList & { key: StatusFilter }
 
 export function ProjectsAllPage() {
   const { pathname, search } = useLocation()
@@ -88,21 +91,25 @@ export function ProjectsAllPage() {
    * 与 `useAutoRefresh` 的响应分开——重放结果覆盖到这些页时本层自动让位，不出现两份同样的行。
    */
   const [more, setMore] = useState<MoreState | null>(null)
-  /** 切筛选 = 列表回到第一页重新取（已加载的页丢弃，design「交互」最后一条）。 */
-  useEffect(() => {
-    setMore(null)
-  }, [status])
 
-  // 重放长度与"上一轮渲染出来的行"：`load` 回调在请求时刻读它们，所以用 ref（不因渲染换代而丢）。
-  const pagesRef = useRef<{ key: StatusFilter; pages: number }>({ key: status, pages: 1 })
-  const rowsRef = useRef<Project[]>([])
+  /**
+   * 上一轮已加载的进度（页数 / 行 / 游标 / 有没有更多），只给 `load` 在请求时刻读。
+   *
+   * 带 `key` 且**只在 effect 里写**（返工 m4）：渲染期写 ref 在 StrictMode 双渲染 / 并发渲染下，
+   * 被丢弃的那一次渲染也会落进去；而 `load` 必须拿到"已经提交给屏幕的那一版"。
+   * `key` 不是死字段：切筛选后上一代的进度仍在 ref 里，请求要靠它认出"这份不是当前代的"并从头取。
+   */
+  const progressRef = useRef<Progress>({ key: status, pages: 1, rows: [], nextAfterId: 0, hasMore: false })
 
   const { data, error, refresh } = useAutoRefresh<ListState>({
     intervalMs: REFRESH_INTERVALS.projects,
     scope: status,
-    // 刷新 = 按已加载页逐页重放（首屏 1 页；点过「加载更多」后 2 页…，上限 5 页）。
-    // 超过上限的已加载行由 replay() 原样承接：不缩回第一屏、不丢行、不把滚动位置拉回顶部。
-    load: () => replay(status, pagesRef.current.pages, rowsRef.current),
+    // 刷新 = 按已加载页逐页重放（首屏 1 页；点过「加载更多」后 2 页…，重放上限 5 页）。
+    // 超过上限的已加载行与它们的游标由 replay() 一起承接，所以第 6 页之后「加载更多」仍然有效。
+    load: () => {
+      const progress = progressRef.current
+      return replay(status, progress.key === status ? progress : undefined)
+    },
   })
 
   // 首屏两态：还没有任何一代数据时，loading = 无错误、error = 有错误。首屏两态下拉都不出现。
@@ -112,9 +119,18 @@ export function ProjectsAllPage() {
   const current = data?.key === status ? data : undefined
   const view = viewOf(current, more)
 
-  // 供下一轮重放读取：页数取"渲染出来的"页数（含追加层），行取"渲染出来的"行（只在前一代有效时更新）。
-  pagesRef.current = { key: status, pages: current === undefined ? 1 : view.pages }
-  if (current !== undefined) rowsRef.current = view.rows
+  // 把"渲染出来的这一版"（含追加层）记进进度，供下一轮重放读取。
+  // 只在这一代的数据到手后才写：重拉中（current === undefined）写进去会把 1 页的临时态当成已加载页数。
+  useEffect(() => {
+    if (current === undefined) return
+    progressRef.current = {
+      key: status,
+      pages: view.pages,
+      rows: view.rows,
+      nextAfterId: view.nextAfterId,
+      hasMore: view.hasMore,
+    }
+  }, [current, status, view.pages, view.rows, view.nextAfterId, view.hasMore])
 
   /** 切筛选 = 一次导航（方案 §3.1：多一条历史记录），地址栏先变、列表按新筛选重取。 */
   const selectStatus = (value: string | null) => {
@@ -127,10 +143,11 @@ export function ProjectsAllPage() {
   // 建 `product_id → name` 映射得到。**一次请求、只建一次映射**，映射缺失（取失败 / 产品已删 /
   // 不在返回里）→ chip 显示产品编号，不空白、不报错、不阻塞列表（design「列构成」）。
   //
-  // 关于「产品数超过一页」：本接口有 `limit`（缺省 50）与 `cursor`，但 api 面本卡只允许新增
-  // `listProjectPage`，没有游标式的产品列表方法，所以这里只映射**一次请求取到的第一页**（≤50 个产品）；
-  // 平台是单机单写者的产品 → 项目两层结构，产品数量级远小于 50，超出的产品名退化成编号并不影响
-  // 「列表照常显示」。真要取全得给 api 加一个 `listProductsPage`——那是 api 契约变更，不在本卡范围。
+  // **已知边界：只映射一次请求取到的第一页（≤50 个产品）**。本接口有 `limit`（缺省 50）与 `cursor`，
+  // 但 api 面本卡只允许新增 `listProjectPage`，没有游标式的产品列表方法，所以第 51 个及以后的产品不在这张
+  // 映射里。可见表现（设计认可的合法态）：那些行的 chip 显示产品编号（mono + title 兜全值），
+  // 列表照常显示、不报错、不阻塞，也不为它们补发请求。真要取全得给 api 加一个 `listProductsPage`——
+  // 那是 api 契约变更，不在本卡范围。
   const [productNames, setProductNames] = useState<ReadonlyMap<string, string>>(NO_PRODUCT_NAMES)
   useEffect(() => {
     let alive = true
@@ -159,7 +176,8 @@ export function ProjectsAllPage() {
 
   /**
    * 取下一页并追加。判据与去重都在 list-pages 的 `appendPage`：
-   * 取回 0 条 = 没有更多（分页区整块消失）；满页 = 可能还有；少于一页 = 到头；按 project_id 去重。
+   * 本页取回满页 = 可能还有；少于一页或 0 条 = 到头（0 条时分页区整块消失）。
+   * 判据只看本页取回几条，不看去重后剩几条——整页重复是游标错了，不该被当成空页把按钮藏掉（返工 M1）。
    * 请求期间按钮「加载中…」并禁用、同一页不会被追加两次；失败只让本区出现错误条，已加载的行不动。
    */
   const loadMore = () => {
@@ -189,6 +207,30 @@ export function ProjectsAllPage() {
     detailId === null ? undefined : view.rows.find((project) => project.project_id === detailId)
   const detailProductLabel =
     detailProject === undefined ? undefined : productNames.get(detailProject.product_id)
+
+  /**
+   * 切筛选 = 列表回到第一页重新取（已加载的页丢弃，design「交互」最后一条）。
+   *
+   * 三样按代的状态一起复位（返工 m3）：「加载更多」的追加层、这一区自己的错误条、开着的只读抽屉。
+   * 少复位哪一样都会把上一代的界面残留带进新筛选——新筛选下挂着上一条「加载更多失败」，
+   * 或者关掉抽屉切走再切回来抽屉自己又开。
+   */
+  useEffect(() => {
+    setMore(null)
+    setMoreError('')
+    setDetailId(null)
+  }, [status])
+
+  /**
+   * 抽屉的反查失败要清零（返工 m3 的后半条）：只是"这一帧查不到"还不够，
+   * 若不把 id 清掉，切走再切回同一筛选时抽屉会凭旧 id 自己重开。
+   * 重拉中（current === undefined）时 view.rows 为空，这里同样清零——那一帧本就没有可显示的行。
+   */
+  useEffect(() => {
+    if (detailId === null) return
+    if (view.rows.some((project) => project.project_id === detailId)) return
+    setDetailId(null)
+  }, [detailId, view.rows])
 
   // ── 关闭 / 重开（design/flows.md F5，与产品下列表同一套口径）─────────────
   const [flow, setFlow] = useState<WriteFlow | null>(null)

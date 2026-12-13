@@ -130,6 +130,11 @@ export const MORE_NAV: NavDescriptor[] = [
 // 「上次从项目点进来、这次从产品点进去却仍高亮项目」的串味；顺带满足可分享与刷新不变。
 // 看板自己只对 `kind` / `status` / `stage` / `view` 增删键（拷贝现有 params 后再改），
 // 所以多带这两个键不影响看板筛选，也不需要改看板。
+//
+// 已知偏差（待设计侧统一，本卡不改）：技术方案 v1.1 §3.1 把列表筛选叫 `listStatus`，
+// 这里用 `fromStatus`；两份设计契约（design/screens/projects-all.md 与 components.md §ui/SidebarNav）
+// 都只规定「跟随来源」的行为、没有规定参数名，`design/` 也不在本卡可改范围。
+// 参数名只是地址栏形态，改起来是一处常量 + 一处读取，等设计侧定名后一起改。
 
 /** 来源参数名：`from=projects` 表示从全局项目列表进入看板 */
 export const BOARD_FROM_KEY = 'from'
