@@ -53,7 +53,7 @@ import {
   replay,
   viewOf,
 } from './list-pages'
-import type { ListState, MoreState, PreviousList } from './list-pages'
+import type { ListState, MoreState, PreviousList, WrittenRow } from './list-pages'
 import { asStatusFilter, STATUS_FILTERS, statusSearchOf } from './status-filter'
 import type { StatusFilter } from './status-filter'
 import './projects-all.css'
@@ -91,6 +91,8 @@ export function ProjectsAllPage() {
    * 与 `useAutoRefresh` 的响应分开——重放结果覆盖到这些页时本层自动让位，不出现两份同样的行。
    */
   const [more, setMore] = useState<MoreState | null>(null)
+  /** 本页刚写成功的那一行（写后定点收敛，判据 7）：null = 没有；project 为 null = 它已不匹配当前筛选 */
+  const [written, setWritten] = useState<WrittenRow | null>(null)
 
   /**
    * 上一轮已加载的进度（页数 / 行 / 游标 / 有没有更多），只给 `load` 在请求时刻读。
@@ -99,7 +101,8 @@ export function ProjectsAllPage() {
    * 被丢弃的那一次渲染也会落进去；而 `load` 必须拿到"已经提交给屏幕的那一版"。
    * `key` 不是死字段：切筛选后上一代的进度仍在 ref 里，请求要靠它认出"这份不是当前代的"并从头取。
    */
-  const progressRef = useRef<Progress>({ key: status, pages: 1, rows: [], nextAfterId: 0, hasMore: false })
+  // hasMore 初值是 true：还没取过数据时，不能替服务端断言「到头」（首屏会因为继承一个 false 而不显示按钮）
+  const progressRef = useRef<Progress>({ key: status, pages: 1, rows: [], nextAfterId: 0, hasMore: true })
 
   const { data, error, refresh } = useAutoRefresh<ListState>({
     intervalMs: REFRESH_INTERVALS.projects,
@@ -107,8 +110,11 @@ export function ProjectsAllPage() {
     // 刷新 = 按已加载页逐页重放（首屏 1 页；点过「加载更多」后 2 页…，重放上限 5 页）。
     // 超过上限的已加载行与它们的游标由 replay() 一起承接，所以第 6 页之后「加载更多」仍然有效。
     load: () => {
+      // 只有「这一代已经渲染出行」才算有上一轮进度：首屏 / 切筛选后的首拉都从第一页开始，
+      // 也不能把初始进度里的 hasMore 当成服务端的边界结论。
       const progress = progressRef.current
-      return replay(status, progress.key === status ? progress : undefined)
+      const hasProgress = progress.key === status && progress.rows.length > 0
+      return replay(status, hasProgress ? progress : undefined)
     },
   })
 
@@ -117,7 +123,7 @@ export function ProjectsAllPage() {
   const firstLoadError = data === undefined && error !== ''
   // 当前代：响应 key 与当前筛选不一致 ⇒ 这一代还在路上（重拉中），不用旧代数据充数。
   const current = data?.key === status ? data : undefined
-  const view = viewOf(current, more)
+  const view = viewOf(current, more, written)
 
   // 把"渲染出来的这一版"（含追加层）记进进度，供下一轮重放读取。
   // 只在这一代的数据到手后才写：重拉中（current === undefined）写进去会把 1 页的临时态当成已加载页数。
@@ -219,6 +225,7 @@ export function ProjectsAllPage() {
     setMore(null)
     setMoreError('')
     setDetailId(null)
+    setWritten(null)
   }, [status])
 
   /**
@@ -238,6 +245,26 @@ export function ProjectsAllPage() {
   const [writeError, setWriteError] = useState<ProjectWriteError | null>(null)
 
   /**
+   * 写后定点收敛（判据 7）：自己刚写过的那一行，新状态是已知的，不必等重放覆盖到它。
+   *
+   * 只补一次 GET /v1/projects?id=（既有方法，不是新接口）：
+   *   * 回来的状态仍匹配当前筛选（例如在「全部状态」下关掉）→ 用它就地替换那一行（顺序不动）；
+   *   * 不匹配了（例如在「进行中」下关掉）→ 从视图里去掉，不再以旧状态留在列表里；
+   *   * 取不到 → 不动，交给下一轮重放（前缀内的行由锚点承接判据 2 处理）。
+   * 为什么必须有这一步：重放只覆盖前 5 页，刚关掉的行若排在第 6 页之后，重放根本碰不到它。
+   */
+  const convergeWritten = (projectId: string) => {
+    api.getProject(projectId).then(
+      (fresh) => {
+        const matches =
+          status === 'all' || (status === 'open' ? fresh.status === 'open' : fresh.status === 'closed')
+        setWritten({ key: status, projectId, project: matches ? fresh : null })
+      },
+      () => undefined,
+    )
+  }
+
+  /**
    * 关闭项目：先发不带 force 的请求（方案 §7.5 D4 选定 A，不做预检）。
    * - 成功 → 关弹窗 + `refresh('write')`（重放已加载页，行状态就地更新）；
    * - 409 且 message 能确认「有未完成任务」→ 同一个弹窗切第二态（不写数据、不刷列表）；
@@ -250,6 +277,7 @@ export function ProjectsAllPage() {
       () => {
         setBusy(false)
         setFlow(null)
+        convergeWritten(project.project_id)
         refresh('write')
       },
       (err: unknown) => {
@@ -276,6 +304,7 @@ export function ProjectsAllPage() {
       () => {
         setBusy(false)
         setFlow(null)
+        convergeWritten(project.project_id)
         refresh('write')
       },
       (err: unknown) => {
