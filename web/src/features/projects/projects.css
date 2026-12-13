@@ -106,6 +106,15 @@
   font-weight: var(--text-body-strong-weight);
 }
 
+/* 全局项目列表（design/screens/projects-all.md「列构成」）的项目格：项目名 + 所属产品 chip 同行。
+ * 产品下那个列表不渲染这一层（行契约的 withProductChip 缺省关闭），所以既有 DOM 不变。 */
+.pj-name__line {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-inline-size: 0;
+}
+
 .pj-name__id {
   color: var(--text-muted);
   font-family: var(--font-mono);

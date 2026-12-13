@@ -24,6 +24,10 @@
 //                                design/components.md §「屏内私有详情抽屉」——项目抽屉落在
 //                                features/projects/ProjectDetailSheet，键值网格复用 features/shell/DetailFields。
 //
+// 行契约：列构成与行内操作不写在本文件，在 features/projects/project-columns（两页共用一份，
+//   issue #289）；本文件只提供三枚动作回调，页面状态机（换代键 / 控件可见性 / 空态分层 / 抽屉反查 /
+//   写后刷新）全部留在这里。
+//
 // 分层：只 import ui / api / hooks / lib 与壳层骨架（ErrorBar），不直接 import Mantine（分层红线）；
 // 样式见 projects.css（只消费令牌）。关闭 / 重开的确认弹窗是本屏私有件 ProjectWriteModal，
 // 错误文案收敛在 projectWrite（与方案文本的一处实测偏差登记在 projectWrite.ts 头注释）。
@@ -37,10 +41,10 @@ import { api } from '../../api/client'
 import type { Project } from '../../api/types'
 import { useAutoRefresh } from '../../hooks/useAutoRefresh'
 import { REFRESH_INTERVALS } from '../../lib/refresh'
-import { Alert, Button, DataTable, EmptyState, SelectField, SkeletonCard, StatusPill } from '../../ui'
-import type { DataTableColumn } from '../../ui'
+import { Alert, Button, DataTable, EmptyState, SelectField, SkeletonCard } from '../../ui'
 import { ErrorBar } from '../shell/ErrorBar'
-import { ProjectDetailSheet, formatProjectTime } from './ProjectDetailSheet'
+import { ProjectDetailSheet } from './ProjectDetailSheet'
+import { projectColumns } from './project-columns'
 import { ProjectWriteModal } from './ProjectWriteModal'
 import type { WriteFlow } from './ProjectWriteModal'
 import {
@@ -250,88 +254,16 @@ export function ProjectsPage() {
     else attemptClose(writeError.project, false)
   }
 
-  const columns: Array<DataTableColumn<Project>> = [
-    {
-      key: 'seq_no',
-      header: '序号',
-      // design/refs 的序号是弱化的「#1」：ui/DataTable 会给首列加粗，这里按 ref 压回去
-      render: (project) => <span className="pj-seq">#{project.seq_no}</span>,
+  // 列构成与行内操作来自共用的行契约（features/projects/project-columns，两页共用一份）：
+  // 本页只提供三枚动作——导航到看板、开「关闭 / 重开」确认弹窗。弹窗内容、写请求与写后刷新
+  // 仍在本页持有（状态机一条没动：换代键、控件可见性、空态分层、抽屉反查、refresh('write') 都在上面）。
+  const columns = projectColumns({
+    actions: {
+      onOpenBoard: (project) => navigate(`/projects/${project.project_id}/tasks`),
+      onClose: (project) => setFlow({ kind: 'close', project, stage: { phase: 'confirm' } }),
+      onReopen: (project) => setFlow({ kind: 'reopen', project }),
     },
-    {
-      key: 'name',
-      header: '项目',
-      render: (project) => (
-        <div className="pj-name">
-          <span className="pj-name__title">{project.name}</span>
-          <span className="pj-name__id">{project.project_id}</span>
-        </div>
-      ),
-    },
-    {
-      key: 'status',
-      header: '状态',
-      // 状态是数据不是控件：圆点 + 中文文案（design/components.md §ui/StatusPill 反例=只用颜色）
-      render: (project) =>
-        project.status === 'open' ? (
-          <StatusPill status="in_progress" label="进行中" />
-        ) : (
-          <StatusPill status="cancelled" label="已关闭" />
-        ),
-    },
-    {
-      key: 'update_time',
-      header: '更新时间',
-      render: (project) => <span className="pj-time">{formatProjectTime(project.update_time)}</span>,
-    },
-    {
-      key: 'actions',
-      header: '操作',
-      // 不设 actions: true —— design/refs 移动端卡片里「操作」也带字段名（data-label）
-      //
-      // 入口位置（方案 §7.4 D3 选定 A）：关闭 / 重开**只**放在项目列表行操作列，
-      // 看板页头不放（AC5：同一屏主操作只出现一次）。两枚按钮的视觉权重：
-      // 「打开看板」= default 描边（行主操作），「关闭 / 重开」= ghost（弱化，不抢主操作）。
-      render: (project) => (
-        // 「一次点击一个结果」（docs/tech §7.8-1）：行内按钮必须阻断冒泡，否则 tr 的 onRowClick
-        // 会同时把抽屉打开——点行内任一动作都只做那一件事，不开抽屉。
-        <div className="pj-row-actions">
-          <Button
-            variant="default"
-            size="sm"
-            onClick={(event) => {
-              event.stopPropagation()
-              navigate(`/projects/${project.project_id}/tasks`)
-            }}
-          >
-            打开看板
-          </Button>
-          {project.status === 'open' ? (
-            <Button
-              variant="ghost"
-              size="sm"
-              onClick={(event) => {
-                event.stopPropagation()
-                setFlow({ kind: 'close', project, stage: { phase: 'confirm' } })
-              }}
-            >
-              关闭
-            </Button>
-          ) : (
-            <Button
-              variant="ghost"
-              size="sm"
-              onClick={(event) => {
-                event.stopPropagation()
-                setFlow({ kind: 'reopen', project })
-              }}
-            >
-              重开
-            </Button>
-          )}
-        </div>
-      ),
-    },
-  ]
+  })
 
   return (
     <section className="pj-page">
