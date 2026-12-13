@@ -61,6 +61,18 @@
   clip-path: inset(50%);
 }
 
+/* ===== 列表错误条里的「请求标识」=========================================
+ * 运维信息，不是设计稿里的视觉元素：只借技术细节的弱化口径（与 features/shell 的
+ * .fx-error-bar__detail 同一档：muted 色 + mono），行内跟在主文案之后，不改错误条版式。
+ * 取不到 request_id 时这一段不渲染，本类不出现。
+ */
+.pa-request-id {
+  margin-inline-start: var(--space-2);
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+  overflow-wrap: anywhere;
+}
+
 /* ===== 表格卡片 ========================================================= */
 .pa-card {
   flex: 0 0 auto;

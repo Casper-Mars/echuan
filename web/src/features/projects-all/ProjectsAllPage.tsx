@@ -14,7 +14,8 @@
 //                                    §ui/Button、§ui/Chip、§ui/ConfirmModal；§ui/SidebarNav「跟随来源」（看板的
 //                                    高亮与面包屑首段跟随进入路径，本屏进看板带来源参数，见 features/shell/nav）。
 //   技术方案 v1.1 §3.1（query 承载筛选）/ §3.2（按已加载页重放刷新）/ §3.3（列定义共用）/ §4（导航、路由、
-//                                    全局列表页与来源跟随）。
+//                                    全局列表页与来源跟随）；§8「观测」第 2 条（列表错误条带服务端 request_id，
+//                                    用户报错后可按 id 去服务端访问日志对账；取不到时错误条回到原样）。
 //
 // 行契约：列构成与行内操作**不写在本文件**，来自 features/projects/project-columns（两页共用一份）；
 //   本屏只提供三枚动作回调（打开看板 / 关闭 / 重开）与产品名映射，页面状态机（换代键 / 分页与重放 /
@@ -54,6 +55,7 @@ import {
   viewOf,
 } from './list-pages'
 import type { ListState, MoreState, PreviousList, WrittenRows } from './list-pages'
+import { requestIdOf } from './request-id'
 import { asStatusFilter, STATUS_FILTERS, statusSearchOf } from './status-filter'
 import type { StatusFilter } from './status-filter'
 import './projects-all.css'
@@ -107,6 +109,15 @@ export function ProjectsAllPage() {
   // hasMore 初值是 true：还没取过数据时，不能替服务端断言「到头」（首屏会因为继承一个 false 而不显示按钮）
   const progressRef = useRef<Progress>({ key: status, pages: 1, rows: [], nextAfterId: 0, hasMore: true })
 
+  /**
+   * 这一轮失败原因里的服务端 `request_id`（运维对账用；取不到就是空串）。
+   *
+   * 为什么是 ref 而不是 state：`useAutoRefresh` 的 `load` 契约是「只取数、不得 setState」，
+   * 而这份 id 只是同一个失败的附带信息——失败本身已由 hook 写进 `error` 并触发渲染，
+   * 所以在这里同步记下、渲染时直接读就够，不额外制造一轮 state 更新。
+   */
+  const failureRequestIdRef = useRef('')
+
   const { data, error, refresh } = useAutoRefresh<ListState>({
     intervalMs: REFRESH_INTERVALS.projects,
     scope: status,
@@ -117,7 +128,19 @@ export function ProjectsAllPage() {
       // 也不能把初始进度里的 hasMore 当成服务端的边界结论。
       const progress = progressRef.current
       const hasProgress = progress.key === status && progress.rows.length > 0
-      return replay(status, hasProgress ? progress : undefined)
+      return replay(status, hasProgress ? progress : undefined).then(
+        (value) => {
+          // 成功：上一次失败的标识立刻作废，不让旧 id 挂在新一轮上（失败时 hook 会清掉 error，
+          // 这里先清是为了「先失败后成功」的中间帧读到空值也不会显示过期 id）
+          failureRequestIdRef.current = ''
+          return value
+        },
+        (err: unknown) => {
+          // 先记 id 再抛出：hook 的失败分支随后写 error，那一帧渲染就能读到同一个值
+          failureRequestIdRef.current = requestIdOf(err)
+          throw err
+        },
+      )
     },
   })
 
@@ -383,6 +406,9 @@ export function ProjectsAllPage() {
     productNameOf: (project) => productNames.get(project.product_id),
   })
 
+  // 列表错误条里的请求标识：与上面这次失败同源（ref 在失败回调里同步写入），空串 = 不渲染这一段。
+  const errorRequestId = failureRequestIdRef.current
+
   return (
     <section className="pa-page">
       <header className="pa-head">
@@ -414,6 +440,10 @@ export function ProjectsAllPage() {
       {error === '' ? null : (
         <Alert tone="danger" actionLabel="重试" onAction={() => refresh()}>
           {error}（GET /v1/projects）
+          {/* 服务端 request_id（方案 §8「观测」第 2 条）：用户报错后按它去服务端访问日志逐字符对账。
+              它不是设计稿里的视觉元素，所以只作主文案之后的一处弱化行内文本（mono + muted），
+              不改错误条版式；取不到时整段不渲染，错误条与改动前完全一样。 */}
+          {errorRequestId === '' ? null : <span className="pa-request-id">请求标识 {errorRequestId}</span>}
         </Alert>
       )}
 
