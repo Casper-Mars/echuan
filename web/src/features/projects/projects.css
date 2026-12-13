@@ -106,6 +106,32 @@
   font-weight: var(--text-body-strong-weight);
 }
 
+/* 全局项目列表（design/screens/projects-all.md「列构成」）的项目格：项目名 + 所属产品 chip 同一行，
+ * 编号仍独占一行。产品下列表不渲染这一层（行契约 withProductChip 缺省关闭），DOM 与三档样式都不变。
+ * 列宽（8/38/12/16/26）与 table-layout: fixed 归接入页的表格容器，不在本文件。 */
+.pj-name__line {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: var(--space-2);
+  min-inline-size: 0;
+  /* 卡片式行里 .pj-name 有确定宽度（td 的 1fr），这里按容器宽度收住，长名才截断而不是把 chip 顶出格 */
+  max-inline-size: 100%;
+}
+
+/* 长项目名在行内截断、chip 不缩：projects-all.md 要求长名不顶出项目列，只作用于 chip 形态，
+ * 产品下列表的项目名展示（换行）保持原样。 */
+.pj-name--product .pj-name__title {
+  min-inline-size: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pj-name__product {
+  flex: 0 0 auto;
+}
+
 .pj-name__id {
   color: var(--text-muted);
   font-family: var(--font-mono);
@@ -195,6 +221,15 @@
     flex-wrap: wrap;
     align-items: baseline;
     gap: var(--space-2);
+  }
+
+  /* chip 形态例外：projects-all.md「项目单元格整体是一个子节点（项目名 + chip 一行、编号一行），
+   * 避免被 flex 拆成并排两列」。这里把上面那条行内排布收回成两行——否则短名会把「名 + chip + 编号」
+   * 挤进一行、长名才折行，行高与版位随项目名长度变化。产品下列表不渲染 .pj-name--product，不受影响。 */
+  .pj-name--product {
+    flex-direction: column;
+    align-items: stretch;
+    gap: var(--space-1);
   }
 }
 
