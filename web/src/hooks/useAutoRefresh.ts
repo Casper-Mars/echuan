@@ -51,6 +51,11 @@ interface AutoRefreshState {
  * `refresh()` 缺省按 `'manual'`（在飞则丢弃、不动计时）处理；
  * 写操作之后需要补拉一次请显式传 `'write'`（在飞则排队，本轮收口后立刻补跑 1 次）。
  *
+ * 失败时除了 `error`（一句可读文案）还会交回 **`errorCause`**：被提交的那一笔异常本身。
+ * 它是加性字段，既有调用方不读就没有任何影响；需要从错误体里取结构化信息（例如服务端
+ * `request_id`）的页面靠它，而不是自己再包一层 load——包装层看不到本 hook 的换代守卫，
+ * 旧代晚到的收尾会污染当前代已经提交的那一份。
+ *
  * 注意 `web/src/main.tsx` 开着 `<StrictMode>`：dev 下 effect 会 mount → cleanup → mount，
  * 第一个请求回来时 gen 已变 → 丢弃，第二次 mount 重新计时。所以 dev 每次进页会看到
  * 2 个请求、只有 1 个 commit，且不会有两条定时器并存 —— 这不是 bug，不要加防抖绕过。
@@ -59,11 +64,26 @@ export function useAutoRefresh<T>(options: {
   intervalMs: number
   load: () => Promise<T>
   scope?: string
-}): { data: T | undefined; error: string; refresh: (reason?: 'write' | 'manual') => void } {
+}): {
+  data: T | undefined
+  error: string
+  /** 被提交的那一笔失败原因（与 `error` 同一次失败、同一处写入；成功时为 undefined） */
+  errorCause: unknown
+  refresh: (reason?: 'write' | 'manual') => void
+} {
   const { intervalMs, load, scope } = options
 
   const [data, setData] = useState<T | undefined>(undefined)
   const [error, setError] = useState('')
+  /**
+   * 与 `error` 成对写入的异常对象（加性字段，既有调用方不读它）。
+   *
+   * 为什么不把结构化信息塞进 `error` 文案：同一句文案重试两次是两次不同的请求
+   * （服务端 `request_id` 不同），只看文案的调用方分不出「这一次」是谁；而 `setError` 写同值
+   * 会被 React 短路，页面根本不会重渲，从异常派生的信息也就永远停在上一笔。
+   * 这里每次提交都是新的异常对象，所以它变了必然带一次重新渲染。
+   */
+  const [errorCause, setErrorCause] = useState<unknown>(undefined)
 
   // 全局开关：全站唯一的一份状态在 lib/refresh，本 hook 只订阅、只读，不另立开关。
   // 关闭时定时器不启动（auto / visible 不取数），手动刷新与写后补拉保持不变。
@@ -156,6 +176,7 @@ export function useAutoRefresh<T>(options: {
         dataRef.current = value
         setData(value)
         setError('')
+        setErrorCause(undefined)
         // 成功后排基础间隔：写后补拉与手动刷新因此自动获得重置计时。
         schedule(intervalRef.current)
         drainQueued()
@@ -172,6 +193,8 @@ export function useAutoRefresh<T>(options: {
             ? `加载失败：${reasonText}`
             : `自动刷新失败，正在重试：${reasonText}`,
         )
+        // 与 error 同一个收口点、同一次批量更新：被丢弃的旧代响应走不到这里（上面的换代守卫已 return）
+        setErrorCause(err)
         schedule(nextDelay(intervalRef.current, current.failures))
         drainQueued()
       },
@@ -240,5 +263,5 @@ export function useAutoRefresh<T>(options: {
     runRef.current(reason)
   }, [])
 
-  return { data, error, refresh }
+  return { data, error, errorCause, refresh }
 }

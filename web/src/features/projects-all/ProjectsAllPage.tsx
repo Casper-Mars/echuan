@@ -32,6 +32,7 @@ import { api } from '../../api/client'
 import type { Project } from '../../api/types'
 import { useAutoRefresh } from '../../hooks/useAutoRefresh'
 import { REFRESH_INTERVALS, describeError } from '../../lib/refresh'
+import { requestIdOf } from '../../lib/request-id'
 import { Alert, Button, DataTable, EmptyState, SelectField, SkeletonCard } from '../../ui'
 import { ProjectDetailSheet } from '../projects/ProjectDetailSheet'
 import { projectColumns } from '../projects/project-columns'
@@ -55,7 +56,6 @@ import {
   viewOf,
 } from './list-pages'
 import type { ListState, MoreState, PreviousList, WrittenRows } from './list-pages'
-import { requestIdOf } from './request-id'
 import { asStatusFilter, STATUS_FILTERS, statusSearchOf } from './status-filter'
 import type { StatusFilter } from './status-filter'
 import './projects-all.css'
@@ -110,15 +110,11 @@ export function ProjectsAllPage() {
   const progressRef = useRef<Progress>({ key: status, pages: 1, rows: [], nextAfterId: 0, hasMore: true })
 
   /**
-   * 这一轮失败原因里的服务端 `request_id`（运维对账用；取不到就是空串）。
-   *
-   * 为什么是 ref 而不是 state：`useAutoRefresh` 的 `load` 契约是「只取数、不得 setState」，
-   * 而这份 id 只是同一个失败的附带信息——失败本身已由 hook 写进 `error` 并触发渲染，
-   * 所以在这里同步记下、渲染时直接读就够，不额外制造一轮 state 更新。
+   * `errorCause` 是被 hook **提交**的那一笔异常：换代守卫、成功清空、同值文案重试都在 hook 里
+   * 收口，页面只从它派生请求标识，不再自己记一份（包装 load 看不到换代守卫，旧代晚到的收尾
+   * 会把 id 写成另一次请求的）。取值口径见 lib/request-id。
    */
-  const failureRequestIdRef = useRef('')
-
-  const { data, error, refresh } = useAutoRefresh<ListState>({
+  const { data, error, errorCause, refresh } = useAutoRefresh<ListState>({
     intervalMs: REFRESH_INTERVALS.projects,
     scope: status,
     // 刷新 = 按已加载页逐页重放（首屏 1 页；点过「加载更多」后 2 页…，重放上限 5 页）。
@@ -128,19 +124,7 @@ export function ProjectsAllPage() {
       // 也不能把初始进度里的 hasMore 当成服务端的边界结论。
       const progress = progressRef.current
       const hasProgress = progress.key === status && progress.rows.length > 0
-      return replay(status, hasProgress ? progress : undefined).then(
-        (value) => {
-          // 成功：上一次失败的标识立刻作废，不让旧 id 挂在新一轮上（失败时 hook 会清掉 error，
-          // 这里先清是为了「先失败后成功」的中间帧读到空值也不会显示过期 id）
-          failureRequestIdRef.current = ''
-          return value
-        },
-        (err: unknown) => {
-          // 先记 id 再抛出：hook 的失败分支随后写 error，那一帧渲染就能读到同一个值
-          failureRequestIdRef.current = requestIdOf(err)
-          throw err
-        },
-      )
+      return replay(status, hasProgress ? progress : undefined)
     },
   })
 
@@ -406,8 +390,8 @@ export function ProjectsAllPage() {
     productNameOf: (project) => productNames.get(project.product_id),
   })
 
-  // 列表错误条里的请求标识：与上面这次失败同源（ref 在失败回调里同步写入），空串 = 不渲染这一段。
-  const errorRequestId = failureRequestIdRef.current
+  // 列表错误条里的请求标识：从 hook 提交的那一笔异常派生，空串 = 不渲染这一段。
+  const errorRequestId = requestIdOf(errorCause)
 
   return (
     <section className="pa-page">
