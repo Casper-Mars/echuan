@@ -6,17 +6,24 @@
 ## 改哪儿
 
 - **入口与路由**。路由挂载点是 `web/src/App.tsx#ProjectsAllPage`；侧栏与 TabBar 的第 3 项在 `web/src/features/shell/nav.tsx#SIDEBAR_NAV`；路径 → 高亮在 `web/src/features/shell/nav.tsx#activeKeyOf`。
-  这三处要一起改：静态段 /projects 必须排在 /projects/:projectId 之前，否则旧地址（hash 路由里的 /projects/项目号/tasks）会被新屏抢走；`activeKeyOf` 对 /projects 只判等、不判前缀——改成前缀匹配会让看板下钻一起跳到「项目」。
+  /projects 是静态段、与 /projects/:projectId 同前缀。v6 按路由特异性匹配，旧地址（hash 路由里的 /projects/项目号/tasks）落在看板与声明顺序无关；新增同级路由只要别再占用 /projects 这一段就不影响它。`activeKeyOf` 对 /projects 只判等、不判前缀——改成前缀匹配会让看板下钻一起跳到「项目」。
 - **取数**。唯一取数口是 `web/src/features/projects-all/list-pages.ts#fetchPage`，落到 `web/src/api/client.ts#listProjectPage`；游标方向与「下一页起点」的语义在 `web/src/api/types.ts#next_after_id`。本屏不带 product_id（= 不按产品筛），status 只认 open / closed，`all` 表示不传（口径在 `web/src/features/projects-all/status-filter.ts#serverStatusOf`）。
 - **分页与刷新重放**。纯逻辑在 `web/src/features/projects-all/list-pages.ts#replay` 与同文件的 `web/src/features/projects-all/list-pages.ts#appendPage`；页面的已加载进度（页数 / 行 / 游标 / 有没有更多）只存在一处 `web/src/features/projects-all/ProjectsAllPage.tsx#progressRef`，带当前筛选作代键，用来拒绝上一代的进度。定时刷新由 `web/src/hooks/useAutoRefresh.ts#useAutoRefresh` 的 scope（= 筛选值）驱动，间隔来自 `web/src/lib/refresh.ts#REFRESH_INTERVALS`。写后刷新不靠重放兜底：本页刚写过的那一行走 `web/src/features/projects-all/ProjectsAllPage.tsx#convergeWritten` 定点收敛。
 - **行契约共用**。列构成与行内动作只有一份 `web/src/features/projects/project-columns.tsx#projectColumns`，产品下那个列表也用它；全局列表多传 `withProductChip` 与 `productNameOf`，把「所属产品」chip 打开。列宽、表格布局与空态分层**不在**这份契约里。
 - **来源跟随**。从本屏进看板走 `web/src/features/shell/nav.tsx#boardPathFromList`，把来源与当时的筛选写进看板 URL 的 query（`from` / `fromStatus`）；看板据此判高亮与面包屑首段（`web/src/features/shell/nav.tsx#boardSourceOf`），面包屑「项目」的回程是 `web/src/features/shell/nav.tsx#projectsListPath`，带着当时的筛选回去。
-- **观测**。列表错误条上的请求标识只走一条链：服务端错误体里的 request_id 由 `web/src/api/client.ts#requestId` 带出，展示口径唯一一份在 `web/src/lib/request-id.ts#requestIdOf`，页面取它的是 `web/src/features/projects-all/ProjectsAllPage.tsx#errorRequestId`。值从 hook **提交**的那笔异常派生，不从包装过的 load 里取——包装层看不到换代守卫，旧代晚到的收尾会把 id 写成另一次请求的。同屏「加载更多失败」与「关闭 / 重开失败」两条错误条**不带** id。
+- **观测**。列表错误条上的请求标识只走一条链：服务端错误体里的 request_id 由 `web/src/api/client.ts#requestId` 带出，展示口径唯一一份在 `web/src/lib/request-id.ts#requestIdOf`，页面取它的是 `web/src/features/projects-all/ProjectsAllPage.tsx#errorRequestId`。值从 hook **提交**的那笔异常派生，不从包装过的 load 里取——包装层看不到换代守卫，旧代晚到的收尾会把 id 写成另一次请求的。同屏「加载更多失败」与「关闭 / 重开失败」两条错误条**不带** id。错误体四字段与 request_id 的处置顺序见 [worker-errors](../ops/worker-errors.md)。
 
 ## 一段话：改这里会连带什么
 
 列表这条链是「地址栏 → status-filter → fetchPage → replay → progressRef → viewOf → ui/DataTable」一根线，
-改其中任何一处都要顺着它检查 `hasMore` / `nextAfterId` / `pages` 这三个量还成不成立：改 `web/src/features/projects-all/list-pages.ts#PAGE_SIZE` 会同时改变「满页 = 可能还有」的判据与 5 页上限实际覆盖的行数；改 `web/src/features/projects-all/status-filter.ts#DEFAULT_STATUS` 会同时改地址栏归一、请求参数与下拉选项三处；改 `web/src/features/projects/project-columns.tsx#projectColumns` 等于同时改两屏的行；改 `web/src/features/shell/nav.tsx#boardPathFromList` 的参数名要同时改看板里的读取端与面包屑回程。动手前先读 `web/src/features/projects-all/list-pages.ts#判定表` 那 10 条——这段逻辑连续三轮出过缺陷，表里每条反例都是已经发生过的缺陷。
+改其中任何一处都要顺着它检查 `hasMore` / `nextAfterId` / `pages` 这三个量还成不成立：
+
+- 改 `web/src/features/projects-all/list-pages.ts#PAGE_SIZE`：同时改变「满页 = 可能还有」的判据与 5 页上限实际覆盖的行数。
+- 改 `web/src/features/projects-all/status-filter.ts#DEFAULT_STATUS`：它只决定「缺省值 / 非法值落回哪一档」（`asStatusFilter` 的返回值）。下拉选项是另一份字面量 `web/src/features/projects-all/status-filter.ts#STATUS_FILTERS`，服务端口径是 `web/src/features/projects-all/status-filter.ts#serverStatusOf` 的映射——三处分开定义：类型只能保证它落在 StatusFilter 的三个取值里，保证不了下拉选项里有这一项、也保证不了服务端还认它，改默认值时三处还对得上只靠人看。
+- 改 `web/src/features/projects/project-columns.tsx#projectColumns`：等于同时改两屏的行。
+- 改 `web/src/features/shell/nav.tsx#boardPathFromList` 的参数名：看板读取端 `web/src/features/shell/nav.tsx#boardSourceOf`（在 `web/src/features/shell/AppFrame.tsx#boardSourceOf` 被消费）与面包屑回程 `web/src/features/shell/nav.tsx#projectsListPath` 要一起改。
+
+动手前先读 `web/src/features/projects-all/list-pages.ts#判定表` 那 10 条：这段逻辑落地时是 1 个 feat 后面跟了 4 个 fix，四轮缺陷都出在承接与到头判定上，表里标着「第 N 轮」的那几条反例就是这四次（文件头那句概览注释写的是「三轮」，与 git log 不符，以 4 个 fix 为准）。
 
 ## 别碰哪儿
 
@@ -26,7 +33,7 @@
 
 ## 为什么
 
-**为什么筛选用 query 而不是路径段。** 地址栏是筛选的唯一真相：默认值与非法值都必须在刷新、分享后能复现，所以默认值也写进 URL、非法值归一后用 replace 纠正地址（`web/src/features/projects-all/status-filter.ts#statusSearchOf` 与同文件的 `web/src/features/projects-all/status-filter.ts#asStatusFilter`）。做成路径段（/projects/open）会把筛选提成路由层级：下钻段 /projects/:projectId 与它抢同一段，切筛选变成换路由而不是换 query，「刷新后仍停在同一筛选」还得再写一遍路径解析；query 方案下切筛选只是多一条历史记录，列表按新筛选重取，也不会串到产品下那个列表的记忆上。
+**为什么筛选用 query 而不是路径段。** 地址栏是筛选的唯一真相：默认值与非法值都必须在刷新、分享后能复现，所以默认值也写进 URL、非法值归一后用 replace 纠正地址（`web/src/features/projects-all/status-filter.ts#statusSearchOf` 与同文件的 `web/src/features/projects-all/status-filter.ts#asStatusFilter`）。做成路径段（/projects/open）会把筛选提成路由层级：筛选值和项目号都是 /projects/ 之后那一段，两种含义共用同一个路径位置，切筛选变成换路由而不是换 query，「刷新后仍停在同一筛选」还得再写一遍路径解析；query 方案下切筛选只是多一条历史记录，列表按新筛选重取，也不会串到产品下那个列表的记忆上。
 
 **为什么刷新按已加载页重放，而不是重取第一页。** 用户点过「加载更多」后，刷新不能缩回第一屏、不能把滚动拉回顶部，这就要求重放按已加载页数逐页取（`web/src/features/projects-all/list-pages.ts#replay`），已加载的行就地更新；只取第一页会把已看到的第 2、3 页整段抹掉。代价是请求条数与页数同阶，因此封了 5 页上限（`web/src/features/projects-all/list-pages.ts#REPLAY_MAX_PAGES`）：超出上限的行与游标由锚点承接一起带过去，所以第 6 页之后「加载更多」仍然有效，只是那部分不参与刷新。这个上限是刻意取舍，不是缺陷；把它「修掉」等于取消上限，成对的是游标与尾巴要一起承接。
 
@@ -45,11 +52,11 @@
 
 重放路径上的同一判据长在 `web/src/features/projects-all/list-pages.ts#replay` 的结束条件里（短页 / 空页即到头），两条路径都只认「本页取回几条」，不认游标有无。
 
-## 已知边界（不是缺陷）
+## 已知边界与实现细节（不是缺陷）
 
 - 刷新窗口是 5 页：第 6 页之后的行不参与自动刷新。本页自己写过的行由定点收敛兜住（关掉即从视图移除），别人写的行要等点「加载更多」或重进本屏才更新。
 - 产品名映射只建一次、只覆盖 `web/src/features/projects-all/ProjectsAllPage.tsx#listProducts` 那一页（≤50 个产品），超出部分的行按上表退化为产品编号；要取全得给 api 加游标式的产品列表方法，那是契约变更。
-- 空态分两层：首屏无数据（骨架 → 空态）与筛后为空（保留下拉，能切回「全部状态」，不给「清除筛选」按钮），实现在 `web/src/features/projects-all/ProjectsAllPage.tsx#ProjectsAllPage`。
+- 空态分四支：首屏加载中（`web/src/features/projects-all/ProjectsAllPage.tsx#firstLoadLoading`）→ 表位 3 个骨架卡片（`web/src/features/projects-all/ProjectsAllPage.tsx#SKELETON_CARDS`），下拉不出现；首屏失败（`web/src/features/projects-all/ProjectsAllPage.tsx#firstLoadError`）→ 只有错误条，正文不出现表体也不出现空态；已拿到过数据但当前筛选为空 → EmptyState「没有符合筛选条件的项目」，下拉保留、能切回「全部状态」，不给「清除筛选」按钮；换筛选重拉中 → 表体骨架行（`web/src/features/projects-all/ProjectsAllPage.tsx#SKELETON_ROWS`），下拉保留。
 
 ## 与其他页的关系
 
