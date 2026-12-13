@@ -23,12 +23,18 @@ const BASE = ''
  * 一个码（`settle_required` / `stage_has_open_cards` / `stage_not_open` / `stage_not_done` /
  * `no_open_stage`），界面据**码**决定行内落点与出口文案，不去解析中文 `message`。
  * 缺字段时为空串（旧后端窗口 / 非 JSON 错误体），调用方按「未知错误」处理。
+ *
+ * `requestId` 是后端 `ErrorBody.request_id`（`internal/api/errors.go` 的 `RequestID`）：
+ * 服务端访问日志每条都打同一个值（`internal/api/middleware.go` 的 AccessLog），所以它能把
+ * 「用户报错 → 按 id 去服务端日志对账」串起来。同样是**加性**字段：旧后端窗口 / 非 JSON 错误体 /
+ * 空串一律空串，既不改变上面 status / message / code 的取值语义，也不参与任何错误分支的判定。
  */
 export class ApiError extends Error {
   constructor(
     readonly status: number,
     message: string,
     readonly code = '',
+    readonly requestId = '',
   ) {
     super(message)
   }
@@ -46,7 +52,13 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const text = await response.text()
   const body = text === '' ? undefined : JSON.parse(text)
   if (!response.ok) {
-    throw new ApiError(response.status, body?.message ?? `HTTP ${response.status}`, body?.code ?? '')
+    throw new ApiError(
+      response.status,
+      body?.message ?? `HTTP ${response.status}`,
+      body?.code ?? '',
+      // 只有真的是字符串才带出来：字段缺失 / null / 非字符串一律空串，不往界面塞 "undefined"
+      typeof body?.request_id === 'string' ? body.request_id : '',
+    )
   }
   return body as T
 }

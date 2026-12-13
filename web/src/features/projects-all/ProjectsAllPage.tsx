@@ -14,7 +14,8 @@
 //                                    §ui/Button、§ui/Chip、§ui/ConfirmModal；§ui/SidebarNav「跟随来源」（看板的
 //                                    高亮与面包屑首段跟随进入路径，本屏进看板带来源参数，见 features/shell/nav）。
 //   技术方案 v1.1 §3.1（query 承载筛选）/ §3.2（按已加载页重放刷新）/ §3.3（列定义共用）/ §4（导航、路由、
-//                                    全局列表页与来源跟随）。
+//                                    全局列表页与来源跟随）；§8「观测」第 2 条（列表错误条带服务端 request_id，
+//                                    用户报错后可按 id 去服务端访问日志对账；取不到时错误条回到原样）。
 //
 // 行契约：列构成与行内操作**不写在本文件**，来自 features/projects/project-columns（两页共用一份）；
 //   本屏只提供三枚动作回调（打开看板 / 关闭 / 重开）与产品名映射，页面状态机（换代键 / 分页与重放 /
@@ -31,6 +32,7 @@ import { api } from '../../api/client'
 import type { Project } from '../../api/types'
 import { useAutoRefresh } from '../../hooks/useAutoRefresh'
 import { REFRESH_INTERVALS, describeError } from '../../lib/refresh'
+import { requestIdOf } from '../../lib/request-id'
 import { Alert, Button, DataTable, EmptyState, SelectField, SkeletonCard } from '../../ui'
 import { ProjectDetailSheet } from '../projects/ProjectDetailSheet'
 import { projectColumns } from '../projects/project-columns'
@@ -107,7 +109,12 @@ export function ProjectsAllPage() {
   // hasMore 初值是 true：还没取过数据时，不能替服务端断言「到头」（首屏会因为继承一个 false 而不显示按钮）
   const progressRef = useRef<Progress>({ key: status, pages: 1, rows: [], nextAfterId: 0, hasMore: true })
 
-  const { data, error, refresh } = useAutoRefresh<ListState>({
+  /**
+   * `errorCause` 是被 hook **提交**的那一笔异常：换代守卫、成功清空、同值文案重试都在 hook 里
+   * 收口，页面只从它派生请求标识，不再自己记一份（包装 load 看不到换代守卫，旧代晚到的收尾
+   * 会把 id 写成另一次请求的）。取值口径见 lib/request-id。
+   */
+  const { data, error, errorCause, refresh } = useAutoRefresh<ListState>({
     intervalMs: REFRESH_INTERVALS.projects,
     scope: status,
     // 刷新 = 按已加载页逐页重放（首屏 1 页；点过「加载更多」后 2 页…，重放上限 5 页）。
@@ -383,6 +390,9 @@ export function ProjectsAllPage() {
     productNameOf: (project) => productNames.get(project.product_id),
   })
 
+  // 列表错误条里的请求标识：从 hook 提交的那一笔异常派生，空串 = 不渲染这一段。
+  const errorRequestId = requestIdOf(errorCause)
+
   return (
     <section className="pa-page">
       <header className="pa-head">
@@ -414,6 +424,10 @@ export function ProjectsAllPage() {
       {error === '' ? null : (
         <Alert tone="danger" actionLabel="重试" onAction={() => refresh()}>
           {error}（GET /v1/projects）
+          {/* 服务端 request_id（方案 §8「观测」第 2 条）：用户报错后按它去服务端访问日志逐字符对账。
+              它不是设计稿里的视觉元素，所以只作主文案之后的一处弱化行内文本（mono + muted），
+              不改错误条版式；取不到时整段不渲染，错误条与改动前完全一样。 */}
+          {errorRequestId === '' ? null : <span className="pa-request-id">请求标识 {errorRequestId}</span>}
         </Alert>
       )}
 
