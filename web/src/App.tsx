@@ -7,6 +7,7 @@ import { HomeRoute } from './features/home/HomeRoute'
 import { BoardPage } from './features/board/BoardPage'
 import { InboxPage } from './features/inbox/InboxPage'
 import { ProductsPage } from './features/products/ProductsPage'
+import { ProjectsAllPage } from './features/projects-all/ProjectsAllPage'
 import { ProjectsPage } from './features/projects/ProjectsPage'
 import { QueuePage } from './features/queue/QueuePage'
 import { WorkersPage } from './features/workers/WorkersPage'
@@ -52,6 +53,8 @@ function BoardWithDetail() {
  *   `#/queue`                                   → 派单队列（features/queue，T8）
  *   `#/products`                                → 产品列表（features/products，T9）
  *   `#/products/:productId/projects`            → 该产品下的项目列表（features/projects，T9）
+ *   `#/projects`                               → 全局项目列表（features/projects-all，issue #289 一级入口；
+ *                                                筛选走 query `?status=open|closed|all`）
  *   `#/projects/:projectId`                     → 该项目看板（旧收藏缺段时归一，T4）
  *   `#/projects/:projectId/tasks/:taskId?`      → 看板（常驻）+ 详情抽屉（可选段，T6），关闭回看板
  *   `#/workers`                                 → 执行节点（features/workers，T9）
@@ -72,6 +75,9 @@ export function App() {
           <Route path="/queue" element={<QueuePage />} />
           <Route path="/products" element={<ProductsPage />} />
           <Route path="/products/:productId/projects" element={<ProjectsPage />} />
+          {/* 全局项目列表（issue #289）：静态段优先于 `/projects/:projectId`，
+              旧地址 `#/projects/<项目号>/tasks` 因此仍落在看板，不被新屏抢走。 */}
+          <Route path="/projects" element={<ProjectsAllPage />} />
           <Route path="/projects/:projectId" element={<BoardRedirect />} />
           <Route path="/projects/:projectId/tasks/:taskId?" element={<BoardWithDetail />} />
           <Route path="/workers" element={<WorkersPage />} />
