@@ -17,8 +17,13 @@
 //     动作由调用方以三枚回调注入（导航 / 确认弹窗 / 请求 / 刷新各页自己持有）；
 //   * `.pj-*` 类名沿用 projects.css，本件自己 import 那份样式（见文件末尾）：接入页漏 import 也不会丢样式。
 //
-// 已知状态（评审拍板保留）：`withProductChip` 分支**今天没有调用方**——全局项目列表屏（issue #289 的
-// projects-all）还没落地，它的真实页面验证责任在接入卡；本卡只保证它不动产品下列表的一根毫毛。
+// 调用方（issue #289）：产品下项目列表 `features/projects/ProjectsPage`（`withProductChip` 缺省关闭）与
+// 全局项目列表 `features/projects-all/ProjectsAllPage`（`withProductChip: true` + `productNameOf`）。
+//
+// chip 形态的**前置条件**：项目列的长名截断（本件里 `.pj-name--product .pj-name__title` 的
+// text-overflow）只在表格是 `table-layout: fixed` 时有确定列宽可用——那是消费页表格容器与其 CSS 的事，
+// 全局项目列表已按 design/screens/projects-all.md「列构成与列宽」落到 projects-all.css；产品下列表
+// 不带 chip、也不需要固定布局。
 import type { Project } from '../../api/types'
 import { Button, Chip, StatusPill } from '../../ui'
 import type { DataTableColumn } from '../../ui'

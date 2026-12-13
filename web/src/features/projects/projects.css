@@ -128,9 +128,9 @@
   white-space: nowrap;
 }
 
-.pj-name__product {
-  flex: 0 0 auto;
-}
+/* chip 不参与压缩 —— 这条**不在本文件**：`ui/Chip` 的根类 `.ui-chip.ui-chip` 已经给了
+ * `flex: 0 0 auto`（双类名提权），这里再写一条单类名声明既重复、权重又更低，实际不生效。
+ * 评审记录在案的那条「看着在生效实则无效」的声明已按接入卡要求删掉，意图就是上面这一句。 */
 
 .pj-name__id {
   color: var(--text-muted);
