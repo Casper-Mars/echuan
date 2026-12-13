@@ -53,7 +53,7 @@ import {
   replay,
   viewOf,
 } from './list-pages'
-import type { ListState, MoreState, PreviousList, WrittenRow } from './list-pages'
+import type { ListState, MoreState, PreviousList, WrittenRows } from './list-pages'
 import { asStatusFilter, STATUS_FILTERS, statusSearchOf } from './status-filter'
 import type { StatusFilter } from './status-filter'
 import './projects-all.css'
@@ -91,8 +91,11 @@ export function ProjectsAllPage() {
    * 与 `useAutoRefresh` 的响应分开——重放结果覆盖到这些页时本层自动让位，不出现两份同样的行。
    */
   const [more, setMore] = useState<MoreState | null>(null)
-  /** 本页刚写成功的那一行（写后定点收敛，判据 7）：null = 没有；project 为 null = 它已不匹配当前筛选 */
-  const [written, setWritten] = useState<WrittenRow | null>(null)
+  /**
+   * 本页刚写成功的行（写后定点收敛，判据 7）：按 project_id 存，连续写两行不会丢前一次；
+   * value 为 null = 它已不匹配当前筛选，渲染时去掉。key = 属于哪一代，切筛选整份换掉。
+   */
+  const [written, setWritten] = useState<WrittenRows | null>(null)
 
   /**
    * 上一轮已加载的进度（页数 / 行 / 游标 / 有没有更多），只给 `load` 在请求时刻读。
@@ -176,6 +179,29 @@ export function ProjectsAllPage() {
     }
   }, [])
 
+  /**
+   * 收敛条目的收口（判据 7）：这一行一旦重新出现在**本轮真的从服务端取回**的窗口里，
+   * 就以服务端为准，本页记的快照（含「已不匹配所以去掉」）作废。
+   * 只看 fetchedIds、不看承接来的尾巴——尾巴是上一轮的快照，会把已关掉的行再带回来。
+   */
+  useEffect(() => {
+    if (written === null || current === undefined || written.key !== current.key) return
+    const seen = new Set(current.fetchedIds)
+    let stale = false
+    for (const projectId of written.rows.keys()) {
+      if (seen.has(projectId)) {
+        stale = true
+        break
+      }
+    }
+    if (!stale) return
+    const rows = new Map(written.rows)
+    for (const projectId of [...rows.keys()]) {
+      if (seen.has(projectId)) rows.delete(projectId)
+    }
+    setWritten({ key: written.key, rows })
+  }, [current, written])
+
   // ── 加载更多 ──────────────────────────────────────────────────────────
   const [loadingMore, setLoadingMore] = useState(false)
   const [moreError, setMoreError] = useState('')
@@ -253,12 +279,25 @@ export function ProjectsAllPage() {
    *   * 取不到 → 不动，交给下一轮重放（前缀内的行由锚点承接判据 2 处理）。
    * 为什么必须有这一步：重放只覆盖前 5 页，刚关掉的行若排在第 6 页之后，重放根本碰不到它。
    */
+  // 当前筛选的最新值，只给「写后收敛」的异步回调判代（effect 同步，不在渲染期写 ref）
+  const statusRef = useRef(status)
+  useEffect(() => {
+    statusRef.current = status
+  }, [status])
+
   const convergeWritten = (projectId: string) => {
+    const generation = status
     api.getProject(projectId).then(
       (fresh) => {
         const matches =
-          status === 'all' || (status === 'open' ? fresh.status === 'open' : fresh.status === 'closed')
-        setWritten({ key: status, projectId, project: matches ? fresh : null })
+          generation === 'all' || (generation === 'open' ? fresh.status === 'open' : fresh.status === 'closed')
+        setWritten((previous) => {
+          // 写回来的这几十毫秒里用户可能已经切了筛选：只并进同一代，不跨代污染（m8①）
+          if (generation !== statusRef.current) return previous
+          const rows = new Map(previous !== null && previous.key === generation ? previous.rows : [])
+          rows.set(projectId, matches ? fresh : null)
+          return { key: generation, rows }
+        })
       },
       () => undefined,
     )

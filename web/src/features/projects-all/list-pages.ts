@@ -11,22 +11,24 @@
 //     （后端对任何一页都会回一个 next_after_id）。
 //   技术方案 v1.1 §3.2（5 页重放上限；超过 5 页的部分不参与刷新）—— 上限是刻意取舍，本文件不取消它。
 //
-// ── 判定表 ────────────────────────────────────────────────────────────────
-// 每行一个判据 + 一个反例。这段逻辑连续两轮出过缺陷，所以判据写在这里，不只在代码里。
+// ── 判定表（9 条）────────────────────────────────────────────────────────
+// 每行一个判据 + 一个反例。这段逻辑连续三轮出过缺陷，所以判据写在这里，不只在代码里。
+// 每条判据在交付里都对应一个在隔离实例上跑过的具体场景（见 PR「边界判定表 + 逐条实测」）。
 //
 // | # | 判据 | 依据 | 反例（那样写会错在哪） |
 // |---|------|------|------------------------|
 // | 1 | 「有没有更多」只看本页取回几条：满页 = 可能还有；少于一页 / 0 条 = 到头 | 设计正文「0 条才判定没有更多」，满页不能证明到头 | 用「去重后剩几条」判：整页重复被当成空页，分页区整块消失（第一轮 M1） |
 // | 2 | 重放的尾巴按锚点切：锚点 = 本轮取到的最后一行，尾巴 = 上一轮里排在锚点之后的行 | 服务端顺序是 id DESC 单调序，锚点之后的行本轮没有否定它们 | 按 project_id 并集承接：本轮结果里消失的行（已不匹配筛选）被补回尾部且永不消失（第二轮 M2） |
-// | 3 | 按条数切尾巴（slice(已取条数)） | —— | 新项目把前缀顶偏一行时静默丢一行（第一轮 m2），所以改成判据 2 |
-// | 4 | 本轮已到头（短页 / 空页）时，上一轮的尾巴整份作废，hasMore=false、nextAfterId=0 | 本轮服务端已给出全集：尾巴里的行要么已不匹配筛选、要么已不存在 | 到头仍沿用上一轮 hasMore=true：按钮常驻、旧行继续被补回 |
-// | 5 | 本轮没到头、且触到 5 页重放上限时，hasMore / 游标沿用上一轮结论 | 本轮没走到边界，它没有资格否定上一轮的边界结论 | 触上限时把游标换成第 5 页游标：点「加载更多」重取已显示过的窗口、整页重复（第一轮 M1） |
+// | 3 | 本轮已到头（短页 / 空页）时，上一轮的尾巴整份作废，hasMore=false、nextAfterId=0 | 本轮服务端已给出全集：尾巴里的行要么已不匹配筛选、要么已不存在 | 到头仍沿用上一轮 hasMore=true：按钮常驻、旧行继续被补回 |
+// | 4 | 本轮没走到边界时 hasMore 沿用上一轮结论，**但窗口位移即作废上一轮的到头结论**（本轮末行 ≠ 上一轮末行，或上一轮是空表而本轮有行） | 窗口位移意味着重放只覆盖了新窗口的前 wanted 页，上一轮的末行已被顶出窗口；只有本轮真的看到短页 / 空页才有权说到头 | 把「已到头」冻成不可撤销：新项目顶入一位后旧末行被顶出窗口，按钮不回来，那一行再也取不到（第三轮 M3） |
+// | 5 | 本轮没到头、且触到 5 页重放上限时，hasMore / 游标沿用上一轮结论（尾巴是快照） | 本轮没走到边界，它没有资格否定上一轮的边界结论；尾巴与游标必须成对承接 | 触上限时把游标换成第 5 页游标：点「加载更多」重取已显示过的窗口、整页重复（第一轮 M1）。实际后果：超过 5 页的尾巴与游标本轮不更新，见判据 8 |
 // | 6 | 空页不增加已加载页数 | 否则 wanted 恒大于实际取到的页数，每轮刷新都多打一条取空页的请求 | 第一轮 m6 |
-// | 7 | 本页写成功的行由调用方定点收敛（api.getProject 一次，落进 WrittenRow） | 写之后这一行的新状态是已知的，不必等重放覆盖到它 | 只靠重放：超过 5 页时刚关掉的行留在尾巴里、状态陈旧（第二轮 M2 的典型后果） |
-// | 8 | 本轮没走到边界（取满 wanted 页、页页皆满）时，hasMore 沿用上一轮结论 | 满页只能证明「可能还有」，不能证明「还有」；只有看到短页 / 空页的那一轮有权断言到头 | 按满页推断 hasMore=true：上一轮已点到 0 条，刷新一轮按钮自己回来、再点还是 0 条。代价：到头之后新出现的匹配数据不主动探，刷新不插新项目本来就是本屏口径 |
+// | 7 | 本页写成功的行由调用方定点收敛（api.getProject 一次），按代隔离、按 update_time 仲裁、多条并存 | 写之后这一行的新状态在这一刻是已知的，不必等重放覆盖到它；但重放可能已经带回更新的版本 | 单槽会丢前一次收敛；不比 update_time 会一直显示本页写入时的旧快照；不比代会把旧筛选的收敛作用到新筛选上（第二轮 m8） |
+// | 8 | 尾巴是**快照**：超过 5 页的部分永不进刷新窗口（技术方案 §3.2 的刻意取舍，**本卡不修**） | 封顶就是"这轮不读它们"；读不读得到只取决于用户点「加载更多」或重进本屏 | 把它当缺陷去"修"，等于取消上限。可见边界：本页自己写的行由判据 7 收敛（关掉即移除）；别人写的行长期陈旧，出口是「点它做一次写」或切筛选 / 重进本页 |
+// | 9 | 按条数切尾巴（slice(已取条数)） | —— | 新项目把前缀顶偏一行时静默丢一行（第一轮 m2），已由判据 2 取代 |
 //
 // 为什么这段只能靠黑盒观察兜住：本段明确不引入前端测试框架（硬边界），本文件没有单测。
-// 上面 7 条判据的可观察面都在「连点加载更多 + 等一轮刷新 + 关一行」的时序里，
+// 上面 9 条判据的可观察面都在「连点加载更多 + 等一轮刷新 + 关一行 + 顶入一个新项目」的时序里，
 // 所以取证方式是隔离实例上数行数、看请求日志，而不是断言内部状态。
 import { api } from '../../api/client'
 import type { Project } from '../../api/types'
@@ -55,6 +57,14 @@ export interface ListState {
   hasMore: boolean
   /** 已加载页数：下一轮刷新重放几页。**只记真实取到内容的页数**（判据 6） */
   pages: number
+  /**
+   * 本轮**真的从服务端取回**的行（不含按锚点承接的尾巴）。
+   *
+   * 用来给写后收敛（判据 7）收口：这一行一旦重新出现在服务端这一轮的窗口里，
+   * 就以服务端为准，本页记的快照（含「已不匹配所以去掉」）作废。承接来的尾巴不算数——
+   * 它本来就是上一轮的快照，会把已关掉的行再带回来。
+   */
+  fetchedIds: string[]
 }
 
 /** 上一轮已加载的状态（页面用 ref 存着，重放时读）。只给 replay 用，不含 key。 */
@@ -68,13 +78,14 @@ export interface PreviousList {
 /**
  * 本页写成功的行（写后定点收敛，判据 7）。
  *
- * project 为 null = 这一行已不再匹配当前筛选（例如在「进行中」下关掉了它），渲染时把它去掉。
- * 非 null = 用服务端回来的最新行替换掉列表里那一行（关到「全部状态」筛选下就只更新状态）。
+ * 一次性收敛多条（连续关两行也不会丢前一次），并按代隔离（返工 m8）：
+ *   * rows 的 value 为 null = 这一行已不再匹配当前筛选（例如在「进行中」下关掉了它），渲染时去掉；
+ *   * 非 null = 用服务端回来的最新行替换列表里那一行，**但只在它不旧于列表里那一行时**（比 update_time）；
+ *   * key = 记下它属于哪一代；key 与当前代不符时整份忽略，旧筛选的收敛不会作用到新筛选上。
  */
-export interface WrittenRow {
+export interface WrittenRows {
   key: StatusFilter
-  projectId: string
-  project: Project | null
+  rows: ReadonlyMap<string, Project | null>
 }
 
 /**
@@ -151,21 +162,30 @@ export async function replay(status: StatusFilter, previous?: PreviousList): Pro
       nextAfterId: 0,
       hasMore: false,
       pages: items.length === 0 ? 1 : Math.max(1, fetched),
+      fetchedIds: items.map((project) => project.project_id),
     }
   }
 
-  // 判据 5：本轮没走到边界（页都取满了、也没到头）⇒ 边界结论沿用上一轮。
-  // 这一条同时挡住「到头之后按钮复活」：上一轮点到了 0 条（hasMore=false），本轮只重放了已加载的两页、
-  // 两页都是满页，服务端并没有说「还有」，此时若按满页推断 hasMore=true，分页区会自己回来、再点还是 0 条。
-  // 代价（写进判定表 8）：上一轮到头之后新出现的匹配数据，不主动去探；刷新不插新项目本来就是本屏口径。
+  // 判据 4：本轮没走到边界（页都取满了、也没到头）⇒ 边界结论沿用上一轮，
+  // **但窗口位移即作废上一轮的「到头」结论**：
+  //   * 上一轮点到 0 条（hasMore=false、窗口 = P1..P20），这一轮有人新建了项目（新 id 最大、进窗口首位），
+  //     重放两页拿回 N + P1..P19 —— 两页都满、服务端没说"还有"，可 P20 已经被顶出窗口；
+  //   * 此时若继续沿用 false，按钮不回来，P20 在本会话内再也取不到（第三轮 M3）。
+  // 判据的依据：满页只能证明「可能还有」；只有真的看到短页 / 空页的那一轮才有权断言到头。
+  // 反方向的稳态由「末行 identity 相同」保证：窗口没动时结论照旧沿用，按钮不会自己回来。
   const capped = wanted > fetched && previous !== undefined
   if (!capped) {
+    const lastId = items.length === 0 ? '' : items[items.length - 1].project_id
+    const previousLastId = previous === undefined || previous.rows.length === 0 ? '' : previous.rows[previous.rows.length - 1].project_id
+    const shifted =
+      previous !== undefined && (previousLastId === '' ? items.length > 0 : lastId !== previousLastId)
     return {
       key: status,
       items,
       nextAfterId: cursor,
-      hasMore: previous === undefined ? true : previous.hasMore,
+      hasMore: previous === undefined ? true : previous.hasMore || shifted,
       pages: Math.max(1, fetched),
+      fetchedIds: items.map((project) => project.project_id),
     }
   }
 
@@ -182,6 +202,8 @@ export async function replay(status: StatusFilter, previous?: PreviousList): Pro
     nextAfterId: tail.length > 0 ? previous.nextAfterId : cursor,
     hasMore: previous.hasMore,
     pages: wanted,
+    // 尾巴不算「服务端这一轮说过的行」——它是上一轮的快照（判据 8）
+    fetchedIds: items.map((project) => project.project_id),
   }
 }
 
@@ -204,35 +226,48 @@ function activeMore(current: ListState, more: MoreState | null): MoreState | nul
 }
 
 /**
- * 判据 7：把「本页刚写成功的那一行」收敛进视图。
+ * 判据 7：把「本页刚写成功的那几行」收敛进视图。
  *
- * 只作用于该 project_id：project 为 null 时去掉它，非 null 时就地替换成最新行（顺序不动）。
+ * 三条约束都在这里落地：
+ *   * 代不符 → 整份忽略（旧筛选的收敛不能作用到新筛选上，m8①）；
+ *   * value 为 null → 去掉那一行；
+ *   * value 非 null → 就地替换，但只在它不旧于列表里那一行时（比 update_time，m8②）；
+ *     顺序不动。
  */
-function applyWritten(rows: Project[], written: WrittenRow | null): Project[] {
-  if (written === null) return rows
-  const at = rows.findIndex((project) => project.project_id === written.projectId)
-  if (written.project === null) {
-    return at < 0 ? rows : rows.filter((project) => project.project_id !== written.projectId)
+function applyWritten(rows: Project[], written: WrittenRows | null, key: StatusFilter): Project[] {
+  if (written === null || written.key !== key || written.rows.size === 0) return rows
+  const next: Project[] = []
+  for (const project of rows) {
+    const entry = written.rows.get(project.project_id)
+    if (entry === undefined) {
+      next.push(project)
+      continue
+    }
+    if (entry === null) continue
+    next.push(isNotOlder(entry, project) ? entry : project)
   }
-  if (at < 0) return rows
-  const next = rows.slice()
-  next[at] = written.project
   return next
 }
 
-export function viewOf(current: ListState | undefined, more: MoreState | null, written: WrittenRow | null = null): ListView {
+/** a 是否不旧于 b（ISO 文本时间可直接比较；任一方为空串时按「不知道」处理，不替换） */
+function isNotOlder(a: Project, b: Project): boolean {
+  if (a.update_time === '' || b.update_time === '') return false
+  return a.update_time >= b.update_time
+}
+
+export function viewOf(current: ListState | undefined, more: MoreState | null, written: WrittenRows | null = null): ListView {
   if (current === undefined) return EMPTY_VIEW
   const active = activeMore(current, more)
   if (active === null) {
     return {
-      rows: applyWritten(current.items, written),
+      rows: applyWritten(current.items, written, current.key),
       hasMore: current.hasMore,
       nextAfterId: current.nextAfterId,
       pages: current.pages,
     }
   }
   return {
-    rows: applyWritten(current.items.concat(active.rows), written),
+    rows: applyWritten(current.items.concat(active.rows), written, current.key),
     hasMore: active.hasMore,
     nextAfterId: active.nextAfterId,
     pages: active.pages,
