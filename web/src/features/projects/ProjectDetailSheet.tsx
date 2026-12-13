@@ -31,10 +31,17 @@ import { useProjectMaterials } from './use-project-materials'
 export interface ProjectDetailSheetProps {
   /** 当前行：页面按 project_id 从当前列表数据反查（undefined = 抽屉关闭，不保留快照） */
   project: Project | undefined
+  /**
+   * 所属产品名（**可选**）：全局项目列表（`#/projects`）跨产品混排时，抽屉里要能看出这行属于谁。
+   *
+   * 不传（产品下那个列表）= 与改动前完全一致（9 个字段、字段顺序不变）；
+   * 传了就在「产品编号」前多一个只读字段「所属产品」，产品编号本身仍保留（复制 / 排查要用）。
+   */
+  productLabel?: string
   onClose: () => void
 }
 
-export function ProjectDetailSheet({ project, onClose }: ProjectDetailSheetProps) {
+export function ProjectDetailSheet({ project, productLabel, onClose }: ProjectDetailSheetProps) {
   const materials = useProjectMaterials(project?.project_id)
   // 版本收敛只发生在呈现层：接口照旧返回全量，这里投影成「每个 (任务, kind) 的当前版本」。
   // 资料区、计数、预览左列表吃同一个数组，所以只在这里算一次（design/screens/projects.md「资料区」）。
@@ -79,7 +86,7 @@ export function ProjectDetailSheet({ project, onClose }: ProjectDetailSheetProps
           <>
             {/* <1024 的预览态由 task-detail.css 的同断点规则把这一块撤下（与任务详情同构） */}
             <div className="fx-preview-host" data-preview={preview === null ? 'closed' : 'open'}>
-              <DetailFields fields={fieldsOfProject(project)} />
+              <DetailFields fields={fieldsOfProject(project, productLabel)} />
               <MaterialsSection
                 materials={visibleMaterials}
                 loading={materials.loading}
@@ -111,9 +118,12 @@ export function ProjectDetailSheet({ project, onClose }: ProjectDetailSheetProps
  * 编号是长标识 → `mono` + 单行省略 + `title`；上下文走 `ui/MarkdownViewer` 只读渲染，
  * 空正文用它的 `emptyLabel` 兜住（不留空白）；时间统一 `MM-DD HH:mm`（与列表「更新时间」列同源）。
  */
-function fieldsOfProject(project: Project): DetailField[] {
+function fieldsOfProject(project: Project, productLabel?: string): DetailField[] {
+  const label = productLabel?.trim() ?? ''
   return [
     { label: '项目编号', value: project.project_id, mono: true, truncate: true },
+    // 全局项目列表传入产品名时才多这一行（产品页不传 → 字段集合与顺序与改动前一致）
+    ...(label === '' ? [] : [{ label: '所属产品', value: label }]),
     { label: '产品编号', value: project.product_id, mono: true, truncate: true },
     // 序号与列表行的「#1」写法一致：同一屏里同一个值不出现两种形态
     { label: '序号', value: `#${project.seq_no}` },

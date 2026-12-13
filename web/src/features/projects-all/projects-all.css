@@ -77,43 +77,71 @@
   gap: var(--space-2);
 }
 
-/* ===== 单元格 =========================================================== */
-/* 序号「#6」：弱化的等宽序号（首列默认加粗，这里按 ref 压回常规字重） */
-.pa-seq {
-  color: var(--text-muted);
-  font-weight: var(--text-small-weight);
-  font-variant-numeric: tabular-nums;
+/* ===== 表格列宽（design/screens/projects-all.md「列构成与列宽」）========================
+ * 序号 8% / 项目 38% / 状态 12% / 更新时间 16% / 操作 26%：桌面与平板同一套，一律百分比、无裸 px
+ * （表格宽度基数 1120 / 880 由卡片与壳层几何决定，本屏不写死）。
+ *
+ * `table-layout: fixed` 是本屏的**硬前提**：项目列长名截断（.pj-name--product .pj-name__title 的
+ * text-overflow: ellipsis）只有在固定布局下才有确定的列宽可用——auto 布局会先满足内容宽度，
+ * 长名把 chip 与整列顶宽，「长名不顶出项目列」就无从谈起。产品下列表不消费本文件，行为不变。
+ *
+ * 选择器写两遍类名是为了稳过组件层的 `.ui-data-table.ui-data-table`（组件层用双类名提权）；
+ * 本屏只在**自己的卡片容器下**改写布局，不碰 ui 层的组件契约。
+ */
+.pa-card .ui-data-table.ui-data-table {
+  table-layout: fixed;
 }
 
-/* 项目名 + project_id（mono 副标题，两行） */
-.pa-name {
+.pa-card .ui-data-table thead th:nth-child(1) {
+  inline-size: 8%;
+}
+
+.pa-card .ui-data-table thead th:nth-child(2) {
+  inline-size: 38%;
+}
+
+.pa-card .ui-data-table thead th:nth-child(3) {
+  inline-size: 12%;
+}
+
+.pa-card .ui-data-table thead th:nth-child(4) {
+  inline-size: 16%;
+}
+
+.pa-card .ui-data-table thead th:nth-child(5) {
+  inline-size: 26%;
+}
+
+/* ===== 分页区 ==========================================================
+ * 只在「还有下一页」时出现：一个居中按钮，距表格 space.2；不显示页码、不显示
+ * 「共 N 个 / 已加载 N 个」（页头口径一致）。加载更多失败时错误条落在按钮上方。
+ */
+.pa-body {
   display: flex;
+  flex: 0 0 auto;
   flex-direction: column;
-  gap: var(--space-1);
-  min-inline-size: 0;
+  /* 分页区与表格之间只隔 space.2（design 几何表）；页头与表格之间仍是页面级 space.5 段间距 */
+  gap: var(--space-2);
 }
 
-.pa-name__title {
-  color: var(--text-primary);
-  font-weight: var(--text-body-strong-weight);
+.pa-more {
+  display: flex;
+  flex: 0 0 auto;
+  flex-direction: column;
+  gap: var(--space-2);
 }
 
-.pa-name__id {
-  color: var(--text-muted);
-  font-family: var(--font-mono);
-  font-size: var(--text-caption-size);
-  line-height: var(--text-caption-line-height);
+.pa-more__actions {
+  display: flex;
+  justify-content: center;
 }
 
-/* 更新时间：`mono` + MM-DD HH:mm（design「列构成」），不换行 */
-.pa-time {
-  color: var(--text-muted);
-  font-family: var(--font-mono);
-  font-size: var(--text-caption-size);
-  line-height: var(--text-caption-line-height);
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-}
+/* ===== 单元格 ===========================================================
+ * 行内三格的样式（序号 / 项目名 + 所属产品 chip + 编号 / 更新时间）**不在这里**：列构成来自
+ * features/projects/project-columns（与产品下列表共用一份行契约），.pj-* 那一套在
+ * features/projects/projects.css。上一版这里的内联列定义（.pa-seq / .pa-name* / .pa-time）随之删除，
+ * 不留下两份互相打补丁的单元格样式。
+ */
 
 /* ===== 移动端（<768）：表格转卡片行 =====================================
  * 卡片行本体由 ui/DataTable 的媒体块负责（每格 data-label 字段名）；这里只补外层卡片让位与行底色。
@@ -162,11 +190,11 @@
     background-color: var(--surface-raised);
   }
 
-  /* 项目名与 project_id 在移动端同一行（ref：「全局项目列表入口（issue #289）  echuan-6」） */
-  .pa-name {
-    flex-direction: row;
-    flex-wrap: wrap;
-    align-items: baseline;
-    gap: var(--space-2);
+  /* 项目格在移动端的排布（名 + chip 一行、编号一行）由 projects.css 的 .pj-name--product 承担，
+   * 与产品下列表同一条媒体查询口径；本屏不再单独覆盖。 */
+
+  /* 移动档「加载更多」占满整行（design 几何表：高 44 且占满整行；高 44 由 ui/Button 的指针媒体规则给） */
+  .pa-more__button.ui-button {
+    inline-size: 100%;
   }
 }
