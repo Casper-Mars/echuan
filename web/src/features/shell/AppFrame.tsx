@@ -76,8 +76,10 @@ function crumbsOf(pathname: string, names: CrumbNames): Crumb[] {
 
   if (parts[0] === 'projects') {
     const projectId = parts[1]
+    // 全局项目列表 `#/projects`：本屏顶栏只有一个当前段「项目」
+    // （design/screens/projects-all.md「面包屑与返回」）。看板下钻仍按旧口径走「产品」。
+    if (!projectId) return [{ label: '项目' }]
     const crumbs: Crumb[] = [{ label: '产品', to: '/products' }]
-    if (!projectId) return crumbs
 
     const taskId = parts[2] === 'tasks' && parts[3] ? parts[3] : ''
 
@@ -147,6 +149,10 @@ export function AppFrame() {
   const go = (key: string) => {
     if (key === 'inbox') navigate('/inbox')
     else if (key === 'products') navigate('/products')
+    // 「项目」= 全局项目列表；默认筛选写进地址栏（方案 §3.1：默认值也要在 URL 里，A15 才能复现）。
+    // 直接带 `?status=open` 而不是先到裸 `/projects` 再由页面 replace：点一次就停在同一地址，
+    // 不出现「地址栏先空一帧」；非法值的归一仍由页面负责（本处只写合法值）。
+    else if (key === 'projects') navigate('/projects?status=open')
     else if (key === 'workers') navigate('/workers')
     else if (key === 'queue') navigate('/queue')
   }
