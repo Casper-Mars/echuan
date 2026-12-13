@@ -11,6 +11,7 @@
 | [concepts/stage-gate](concepts/stage-gate.md) | 至多一个 open 阶段靠索引保证 | `migrations/0004_stage_layer.sql#ux_project_stages_open` |
 | [modules/task-claim](modules/task-claim.md) | 选卡 join 阶段、单写者、只领声明过的 kind | `internal/store/v3/task.go#project_stages` |
 | [modules/router-contract](modules/router-contract.md) | 一次端点改动要落四处，缺第四处静默 404 | `internal/api/router_v3.go#routeSpecs` |
+| [modules/projects-all](modules/projects-all.md) | 一级入口「项目」的全局列表：query 承载筛选、按已加载页重放刷新、列契约两页共用、看板来源跟随 | `web/src/features/projects-all/list-pages.ts#replay` |
 
 ## 运维
 
