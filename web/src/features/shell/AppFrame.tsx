@@ -15,7 +15,15 @@ import { Link, Outlet, useLocation, useNavigate } from 'react-router-dom'
 import { Button, DetailSheet, TabBar, SidebarNav } from '../../ui'
 import { ErrorBoundary } from './ErrorBoundary'
 import { RouteLoading } from './RouteLoading'
-import { SIDEBAR_NAV, TAB_NAV, MORE_NAV, RefreshIcon, activeKeyOf } from './nav'
+import {
+  SIDEBAR_NAV,
+  TAB_NAV,
+  MORE_NAV,
+  RefreshIcon,
+  activeKeyOf,
+  boardSourceOf,
+  projectsListPath,
+} from './nav'
 import { useShellLayout } from './use-layout'
 import { useCrumbNames } from './use-crumb-names'
 import type { CrumbNames } from './use-crumb-names'
@@ -64,7 +72,7 @@ const isShortLabel = (label: string) => label.length <= SHORT_LABEL_MAX
  *     产品失败 → `产品 / <productId>`（该段仍链到项目列表）/ `<项目名>`。
  * 渲染不因取数失败而变：壳层把它当「可选装饰」，失败时保持 ID 形态（B2 想要的稳态）。
  */
-function crumbsOf(pathname: string, names: CrumbNames): Crumb[] {
+function crumbsOf(pathname: string, names: CrumbNames, search: string): Crumb[] {
   const parts = pathname.split('/').filter(Boolean)
   if (parts.length === 0) return [{ label: '产品' }]
 
@@ -76,10 +84,35 @@ function crumbsOf(pathname: string, names: CrumbNames): Crumb[] {
 
   if (parts[0] === 'projects') {
     const projectId = parts[1]
-    const crumbs: Crumb[] = [{ label: '产品', to: '/products' }]
-    if (!projectId) return crumbs
+    // 全局项目列表 `#/projects`：本屏顶栏只有一个当前段「项目」
+    // （design/screens/projects-all.md「面包屑与返回」）。看板下钻仍按旧口径走「产品」。
+    if (!projectId) return [{ label: '项目' }]
 
     const taskId = parts[2] === 'tasks' && parts[3] ? parts[3] : ''
+    const source = boardSourceOf(search)
+
+    // 跟随来源（design/components.md §ui/SidebarNav）：从全局项目列表进看板 = 「项目 / <项目名>」，
+    // 首段点回全局列表并保持当时的筛选（`?from=projects&fromStatus=closed` 两个键由 nav.tsx 定义）。
+    // 从产品下进看板 / 无来源可判（直接输 URL、旧书签、`#/` 记忆恢复）= 下面的既有三段式，兜底「产品」。
+    if (source.fromList) {
+      const listTo = projectsListPath(source.listStatus)
+      const crumbs: Crumb[] = [{ label: '项目', to: listTo }]
+      // 项目段：无 taskId 时是末段（文本），带 taskId 时变成回列表的链接（与产品来源同一口径）
+      crumbs.push({
+        label: names.projectName === '' ? projectId : names.projectName,
+        to: taskId ? listTo : undefined,
+        fallbackId: names.projectName === '' ? projectId : undefined,
+      })
+      if (taskId) crumbs.push({ label: taskId, token: true })
+      // 窄屏压缩规则与下面那段一致：只有同行确实存在长名字时，短名字才拒绝压缩
+      const nameCrumbs = crumbs.filter((crumb) => crumb !== crumbs[0] && !crumb.token)
+      if (nameCrumbs.some((crumb) => crumb.label.length > SHORT_LABEL_MAX)) {
+        for (const crumb of nameCrumbs) if (isShortLabel(crumb.label)) crumb.keep = true
+      }
+      return crumbs
+    }
+
+    const crumbs: Crumb[] = [{ label: '产品', to: '/products' }]
 
     if (names.productId === '') {
       // 项目反查失败（或首帧未回）：今天的形态，中间没有「项目列表」段
@@ -140,13 +173,18 @@ export function AppFrame() {
   // 名字反查只在 `/projects/*` 启用；其它路由 projectId 为 null，hook 内直接返回空态、不发请求。
   const crumbNames = useCrumbNames(projectId)
 
-  const activeKey = activeKeyOf(pathname)
+  // 高亮与面包屑首段都跟随来源：看板 URL 带 `from=projects` 时按「项目」，否则按「产品」兜底
+  const activeKey = activeKeyOf(pathname, search)
   const collapsed = layout === 'tablet'
-  const crumbs = crumbsOf(pathname, crumbNames)
+  const crumbs = crumbsOf(pathname, crumbNames, search)
 
   const go = (key: string) => {
     if (key === 'inbox') navigate('/inbox')
     else if (key === 'products') navigate('/products')
+    // 「项目」= 全局项目列表；默认筛选写进地址栏（方案 §3.1：默认值也要在 URL 里，A15 才能复现）。
+    // 直接带 `?status=open` 而不是先到裸 `/projects` 再由页面 replace：点一次就停在同一地址，
+    // 不出现「地址栏先空一帧」；非法值的归一仍由页面负责（本处只写合法值）。
+    else if (key === 'projects') navigate('/projects?status=open')
     else if (key === 'workers') navigate('/workers')
     else if (key === 'queue') navigate('/queue')
   }

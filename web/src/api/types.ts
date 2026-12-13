@@ -235,6 +235,19 @@ export interface ListResponse<T> {
 }
 
 /**
+ * `GET /v1/projects` 的一页（游标分页，issue #289 全局项目列表）。
+ *
+ * `next_after_id` 是**本页最后一行的自增 id**（页序是 `id DESC`，所以它是"下一页的起点"），
+ * 回传时作 `after_id`；取到空页时后端写 0。
+ *
+ * 前端**不用它判断"有没有下一页"**（design/screens/projects-all.md「自动刷新」：后端对任何一页
+ * 都回游标，空不空都能回一个数）——判据是"这一页取回几条"：满 `limit` 条才认为可能还有下一页。
+ */
+export interface ProjectPage extends ListResponse<Project> {
+  next_after_id: number
+}
+
+/**
  * `GET /v1/stages?project_id=` 的响应（issue #209 A-3）。
  *
  * `stage_total` 是**配置里的阶段总数 M**，不是 `items.length`：从第 N 段起步的项目只有

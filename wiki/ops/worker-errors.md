@@ -6,6 +6,8 @@
 
 所有错误响应统一 `{code, message, details[], request_id}`，并带 `X-Request-Id`。
 
+这个 `request_id` 会到界面上：全局项目列表（侧栏「项目」那一屏）的列表错误条在主文案之后显示「请求标识 <id>」。用户报错时按它 grep 该实例的 access log，同一行里还有 `method` / `path` / `status`，能对上就是那一次请求。错误体里没有 `request_id`（旧版本窗口 / 非 JSON 错误体 / 空串 / 不是可见 ASCII）时错误条回到原样，不显示这一段。这条链路在前端的落点见 [projects-all](../modules/projects-all.md)；「哪些值可以贴到界面上」的判定写在 `web/src/lib/request-id.ts#requestIdOf` 的注释里。
+
 | HTTP | code | 场景 | 处置 |
 |---|---|---|---|
 | 400 | `invalid_argument` | 字段缺失/类型错/未知字段、枚举非法、驳回不带 `reason`、心跳缺 `worker_id` | 改请求，别重试原 body |
