@@ -11,7 +11,7 @@
 - **分页与刷新重放**。纯逻辑在 `web/src/features/projects-all/list-pages.ts#replay` 与同文件的 `web/src/features/projects-all/list-pages.ts#appendPage`；页面的已加载进度（页数 / 行 / 游标 / 有没有更多）只存在一处 `web/src/features/projects-all/ProjectsAllPage.tsx#progressRef`，带当前筛选作代键，用来拒绝上一代的进度。定时刷新由 `web/src/hooks/useAutoRefresh.ts#useAutoRefresh` 的 scope（= 筛选值）驱动，间隔来自 `web/src/lib/refresh.ts#REFRESH_INTERVALS`。写后刷新不靠重放兜底：本页刚写过的那一行走 `web/src/features/projects-all/ProjectsAllPage.tsx#convergeWritten` 定点收敛。
 - **行契约共用**。列构成与行内动作只有一份 `web/src/features/projects/project-columns.tsx#projectColumns`，产品下那个列表也用它；全局列表多传 `withProductChip` 与 `productNameOf`，把「所属产品」chip 打开。列宽、表格布局与空态分层**不在**这份契约里。
 - **来源跟随**。从本屏进看板走 `web/src/features/shell/nav.tsx#boardPathFromList`，把来源与当时的筛选写进看板 URL 的 query（`from` / `fromStatus`）；看板据此判高亮与面包屑首段（`web/src/features/shell/nav.tsx#boardSourceOf`），面包屑「项目」的回程是 `web/src/features/shell/nav.tsx#projectsListPath`，带着当时的筛选回去。
-- **观测**。列表错误条上的请求标识只走一条链：服务端错误体里的 request_id 由 `web/src/api/client.ts#requestId` 带出，展示口径唯一一份在 `web/src/lib/request-id.ts#requestIdOf`，页面取它的是 `web/src/features/projects-all/ProjectsAllPage.tsx#errorRequestId`。值从 hook **提交**的那笔异常派生，不从包装过的 load 里取——包装层看不到换代守卫，旧代晚到的收尾会把 id 写成另一次请求的。同屏「加载更多失败」与「关闭 / 重开失败」两条错误条**不带** id。错误体四字段与 request_id 的处置顺序见 [worker-errors](../ops/worker-errors.md)。
+- **观测**。列表错误条上的请求标识只走一条链：服务端错误体里的 request_id 由 `web/src/api/client.ts#requestId` 带出，展示口径唯一一份在 `web/src/lib/request-id.ts#requestIdOf`，页面取它的是 `web/src/features/projects-all/ProjectsAllPage.tsx#errorRequestId`。值从 hook **提交**的那笔异常派生，不从包装过的 load 里取——包装层看不到换代守卫，旧代晚到的收尾会把 id 写成另一次请求的。同屏「加载更多失败」与「关闭 / 重开失败」两条错误条**不带** id。错误体四字段，以及拿到 id 后按它 grep access log 的处置顺序，见 [worker-errors](../ops/worker-errors.md)。
 
 ## 一段话：改这里会连带什么
 
@@ -23,12 +23,12 @@
 - 改 `web/src/features/projects/project-columns.tsx#projectColumns`：等于同时改两屏的行。
 - 改 `web/src/features/shell/nav.tsx#boardPathFromList` 的参数名：看板读取端 `web/src/features/shell/nav.tsx#boardSourceOf`（在 `web/src/features/shell/AppFrame.tsx#boardSourceOf` 被消费）与面包屑回程 `web/src/features/shell/nav.tsx#projectsListPath` 要一起改。
 
-动手前先读 `web/src/features/projects-all/list-pages.ts#判定表` 那 10 条：这段逻辑落地时是 1 个 feat 后面跟了 4 个 fix，四轮缺陷都出在承接与到头判定上，表里标着「第 N 轮」的那几条反例就是这四次（文件头那句概览注释写的是「三轮」，与 git log 不符，以 4 个 fix 为准）。
+动手前先读 `web/src/features/projects-all/list-pages.ts#判定表` 那 10 条：这段逻辑落地时是 1 个 feat 后面跟了 4 个 fix，四轮缺陷主要出在承接、到头判定与写后收敛上；表里带「第一轮 / 第二轮……」标注的反例就是这几轮真出过的缺陷——标注只到轮次为止，不与某一次 fix 一一对应（文件头那句概览注释写的是「三轮」，与 git log 不符，以 4 个 fix 为准）。
 
 ## 别碰哪儿
 
-- **后端接口契约与 `api/openapi.yaml#/v1/projects`**。GET /v1/projects 的参数集、`next_after_id` 的方向语义是 ADR-0002 之后的对外结论（见 [decisions](../decisions.md)），外部 agent 已在消费。前端为「刷新不缩回第一屏」要做的事全在本仓的 replay，不需要服务端配合；动它等于二次翻转：要么前端静默错序，要么外部消费端直接崩。
-- **产品下项目列表的状态机与默认筛选**（`web/src/features/projects/ProjectsPage.tsx#statusOwner`）。那里默认仍是「全部状态」、换代键是 productId|status、筛选留在组件 state 不落 URL、也没有「加载更多」。两屏默认不同是需求结论 5 的刻意取值：把两页状态机合并，必然让其中一屏的默认值与记忆串到另一屏，并改动产品下那个列表已验收过的行为。
+- **后端接口契约与 `api/openapi.yaml#/v1/projects`**。GET /v1/projects 的参数集、`next_after_id` 的方向语义是 ADR-0002 之后的对外结论（见 [decisions](../decisions.md)），外部 agent 已在消费。前端为「刷新不缩回第一屏」要做的事全在本仓的 replay，不需要服务端配合；动它等于二次翻转：ADR-0002 记的就是「语义不可逆」，回退要重新通知一遍外部消费方。风险在没跟上的消费方——`web/src/api/types.ts#next_after_id` 的注释写的是「本页最后一行的自增 id、页序 id DESC」，方向一翻这层含义就反了，仍按旧方向取数的消费方会静默错序。
+- **产品下项目列表的状态机与默认筛选**（`web/src/features/projects/ProjectsPage.tsx#statusOwner`）。那里默认仍是「全部状态」、换代键是 productId|status、筛选留在组件 state 不落 URL、也没有「加载更多」。两屏默认不同是需求结论 5 的刻意取值。把两页状态机合并的风险正在这里：上一句那几处（默认档、换代键、筛选是否落 URL、有没有加载更多）两页各不相同，合并后只能保留其中一套，另一屏就会丢掉自己的默认值或记忆方式。
 - **看板与任务页面**。看板挂载点与详情抽屉的嵌套关系在 `web/src/App.tsx#BoardWithDetail`；本屏进看板只经 boardPathFromList 多带两个 query 键，看板自己只增删自己那几个键。为「来源跟随」去改看板，会同时影响从产品下进来的那一路，还会让详情抽屉依赖的常驻看板上下文重新挂载。
 
 ## 为什么
