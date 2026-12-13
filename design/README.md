@@ -7,7 +7,7 @@
 | 项 | 内容 |
 |---|---|
 | 平台形态 | Web（桌面 ≥1280 / 平板 768–1279 / 移动 <768），内网单二进制 |
-| 屏 | 8 屏：`products` `projects` `board` `task-detail` `attachment-preview` `inbox` `workers` `queue` |
+| 屏 | 9 屏：`products` `projects` `projects-all` `board` `task-detail` `attachment-preview` `inbox` `workers` `queue`（`projects-all` = 全局项目列表，issue #289 新增） |
 | 技术底座 | Mantine 8（`@mantine/core` + `@mantine/hooks`），React 18.3.1，Vite 6，`HashRouter` |
 | 品牌 | accent `#2f5bea`（沿用现状），中性色 slate（冷灰蓝，沿用现有 `#f4f7fb` 一脉） |
 | 字体 | 系统字体栈，不自托管 webfont |
@@ -25,12 +25,12 @@
 |---|---|
 | `tokens.json` | DTCG 唯一令牌源：primitive（slate/brand/jade/amber/red/sky）+ 17 个 semantic 角色 + 字阶/间距/圆角/阴影/断点 |
 | `components.md` | 组件规格 + **Mantine 8 映射** + 状态矩阵 + 可访问性 + 分层红线 |
-| `flows.md` | 5 条流程：推进看板 / 读附件 / 评审 / 移动端三条 / 关闭/重开项目 |
-| `screens/*.md` | 8 屏规格：结构、token、组件、状态矩阵、交互、数据来源、不做 |
+| `flows.md` | 6 条流程：推进看板 / 读附件 / 评审 / 移动端三条 / 关闭/重开项目 / 全局项目列表 |
+| `screens/*.md` | 9 屏规格：结构、token、组件、状态矩阵、交互、数据来源、不做 |
 | `mock/` | 原型（`index.html?screen=&state=&theme=`），状态写入 `document.documentElement.dataset.state` |
-| `refs/` | 240 张截图（暗色 120 基准 + 亮色 120 对照）：8 屏 × 状态 × 三视口（desktop 1440×900 / tablet 1024×768 / mobile 390×844）× 双主题 |
+| `refs/` | 282 张截图（暗色 141 基准 + 亮色 141 对照）：9 屏 × 状态 × 三视口（desktop 1440×900 / tablet 1024×768 / mobile 390×844）× 双主题 |
 
-refs 数量口径：**240 张**（暗 120 + 亮 120）。issue #102 偏差登记 42 张，待补（认账：设计侧）。
+refs 数量口径：**282 张**（暗 141 + 亮 141）：既有 8 屏 240 张 + issue #289 新增 `projects-all` 42 张（7 态 × 三视口 × 双主题）。issue #102 偏差登记 42 张，待补（认账：设计侧）；issue #289 登记另一条挂账：既有 8 屏 refs 里的导航仍是旧原型（侧栏/底栏都含「看板」），与本轮的「四项不含看板」不一致，待摊平时重出（见本节末尾契约同步记录）。
 
 ## 复核方式
 
@@ -151,6 +151,22 @@ design_ref 指 `design/` 物料入库的仓库 commit：`design/screens/*.md`、
 - 截图可复现：唯一源是 `design/mock/shots/workers/`。本环境浏览器在独立容器里，跨容器 HTTP 取本容器的静态目录会被代理打成 `net::ERR_HTTP_RESPONSE_CODE_FAILURE`（实测），因此改由同一条 CDP 链路取图：把 `index.html` + `tokens.css` + `styles.css` + `mock.js` 内联成单文件 data URL，用 `Emulation.setDeviceMetricsOverride`（1440×900 / 1024×768 / 390×844，deviceScaleFactor 1，tablet / mobile 带 mobile 标志）+ `prefers-reduced-motion: reduce` + `Page.captureScreenshot{fromSurface:true}` 逐张取。同源判定：改动前用这条链路重出 `workers__desktop__dark__default.png`，与仓库既有文件**逐字节相同**（sha256 `196e18c3afd9512b108c925db92e59620cc68526cf95b999e7b7a5086240b7de`）；改动后连跑两遍 30 张，`diff -r` 无差异。
 - `design_ref`：既有 `032c2ca…` 仍是**物料入库 commit**；issue #249 的 dev 卡**取图按本条 commit 的 `workers` 30 张、取口径按 `screens/workers.md` 的元数据列契约**。
 - 随本次登记的已知状态：①**列表响应目前不返回 metadata**（只有 `GET /v1/workers?id=` 返回），本卡只定义「拿到 metadata 之后怎么显示」，列表怎么带出该字段属实施范围；②本列不给「查看全部」入口（本期不做节点详情，`+N` 是静态文本、不进 tab 序）；③不展示 `kinds`；④**error 态的渲染偏差**：refs 与 mock 是「错误条 + 保留上一次数据的表格」，而 `WorkersPage.tsx` 在 `error !== ''` 时用 `Alert` 整块替换表格（`useAutoRefresh` 明确「失败保留上一次的数据」）——按 refs 为准，实现侧偏差挂账，不在本卡修。
+
+### issue #289 全局项目入口：四项导航 + 全局项目列表屏（2026-12-13）
+
+- 契约增量 commit：本条记录所在 commit（消息 `docs(design-289/design): 四项导航与全局项目列表屏契约，出 projects-all 42 张 refs`）——`components.md` §ui/TabBar / §ui/SidebarNav 的改动、`flows.md` F1 / F5 / F12、新屏 `screens/projects-all.md`、`mock/shots/projects-all/` 与 `refs/projects-all__*` 42 张都在该 commit 下可逐字节检出。上游需求 v1.1（issue #289），任务卡 `t_issue289_uiux`（项目 echuan-6）。
+- 范围三处改动（需求第 8 章点名的，逐条 before/after 在正文与本节）：
+  1. 导航项 3 → 4：侧栏 收件箱 / 产品 / **项目** / 执行节点；手机底栏 收件箱 / 产品 / **项目** / 更多（执行节点与派单队列仍留「更多」二级层）。`components.md` §ui/TabBar 与 §ui/SidebarNav 的「用途」「项清单」两句改写，§ui/TabBar 补「四项等分的几何与 390 结论」，§ui/SidebarNav 补「项目项图标」。
+  2. 下钻高亮：旧句「`/projects/*` 下钻时高亮父域「产品」」删除，改为「跟随来源」四项子规则（从项目进 → 高亮项目 / 面包屑首段「项目」；从产品进 → 高亮产品；无来源兜底按产品；`/queue` 不高亮）。`flows.md` F1 第 1 步同步。
+  3. 新增 `screens/projects-all.md`：屏结构、五列构成与列宽、几何、**七态状态矩阵**（default / loading / error / filtered-empty / loading-more / load-more-error / no-more）、交互、自动刷新、数据来源、不做、窄屏卡片式行结论、已知偏差。
+- 附带同步（同一批必须一致，不改行为）：`flows.md` F5 入口补「全局项目列表 `#/projects` 同款行内动作」、步骤里「页头项目数」注明只有产品下那屏有；新增 F12 全局项目列表主路径 7 步；本文件「屏」「`flows.md`」「`screens/*.md`」「`refs/`」四处计数改 9 屏 / 6 条流程 / 282 张。
+- refs 口径：总量 **282 张**（暗 141 + 亮 141）。本次**只新增 `projects-all` 的 42 张**（7 态 × 3 视口 × 双主题），既有 240 张逐字节未动。
+- 截图可复现：唯一源是 `design/mock/shots/projects-all/`（与其它屏同构：`index.html` + `tokens.css` + `styles.css` + `mock.js`，状态由 URL 参数驱动）。命令与 README「重出某屏 refs 的完整命令」同款，`--mock design/mock/shots/projects-all --screen projects-all --states default,loading,error,filtered-empty,loading-more,load-more-error,no-more`，dark / light 各跑一遍（每遍 21 张、退出码 0）。同源判定：改动前先用同一条链路重出 `projects__mobile__dark__default.png`，与仓库既有文件 sha256 逐字节相同（`cc875beb1d1d76f0c26ebf36e15b6eda`，md5）。
+- `design_ref`：既有 `032c2ca…` 仍是**物料入库 commit**（未变形状态的对照基线）；issue #289 的 dev 卡**取图按本条 commit 的 `projects-all` 42 张、取口径按本条 commit 的契约文本**。
+- 随本次登记的两条已知状态（挂账，本卡不修）：
+  ①**既有 8 屏 refs 的导航是旧原型**——`design/mock/mock.js` 的侧栏画的是「看板 / 收件箱 / 产品 / 执行节点」、底栏画的是「看板 / 收件箱 / 产品 / 更多」，都与契约（3 项、不含看板）和实现（`web/src/features/shell/nav.tsx`）不一致；本轮把导航改成四项后，那 8 屏的图更对不上。按既有「42 张 refs 偏差」同一挂账口径登记，摊平时连同下表第二条一起重出。
+  ②**平板折叠态空方块**——既有 mock 的 `.nav-item span { display:none }` 把图标 span 一起隐掉，≤1024 的 refs 里折叠侧栏只剩空方块。`mock/shots/projects-all/styles.css` 已修（保留图标、收起版本备注），其余 8 屏随 ① 一并重出。
+- 不重出的部分：看板 / 详情屏的 refs。§ui/SidebarNav「跟随来源」是文字契约，其验证点在看板与面包屑，待 ① 摊平重出时一并覆盖；本卡不为此单造看板图。
 
 ## 视觉方向（已定：B 暗色仪表盘）
 
