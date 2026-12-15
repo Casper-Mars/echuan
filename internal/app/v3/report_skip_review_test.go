@@ -60,7 +60,7 @@ func TestReportSkipReviewClosesTheCard(t *testing.T) {
 		t.Fatalf("Claim: %v", err)
 	}
 
-	reported, err := svc.Report(context.Background(), "t_up", *task.LeaseID, materialID)
+	reported, err := svc.Report(context.Background(), "t_up", *task.LeaseID, materialID, "")
 	if err != nil {
 		t.Fatalf("Report: %v", err)
 	}
@@ -102,7 +102,7 @@ func TestReportSkipReviewClosesTheCard(t *testing.T) {
 
 	// The delivery released the lease, so a second report is a conflict on the same
 	// path as the reviewed one.
-	if _, err := svc.Report(context.Background(), "t_up", *task.LeaseID, materialID); StatusOf(err) != 409 {
+	if _, err := svc.Report(context.Background(), "t_up", *task.LeaseID, materialID, ""); StatusOf(err) != 409 {
 		t.Fatalf("second report = %d (%v), want 409", StatusOf(err), err)
 	}
 }
@@ -123,7 +123,7 @@ func TestReportSwitchIsReadFromTheFlow(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Claim: %v", err)
 	}
-	reported, err := svc.Report(context.Background(), "t_dev", *task.LeaseID, materialID)
+	reported, err := svc.Report(context.Background(), "t_dev", *task.LeaseID, materialID, "")
 	if err != nil {
 		t.Fatalf("Report: %v", err)
 	}

@@ -129,10 +129,19 @@ func DeleteTask(ctx context.Context, s *storedb.Store, taskID string) error {
 
 // ReportInput is the write model for ReportTaskWithOutput.
 type ReportInput struct {
-	TaskID     string
+	TaskID string
+	// LeaseID is the lease a delivery holds. A resubmission (a report on an
+	// in_review card) carries none: the transaction that reached in_review
+	// released it, and in_review never holds one.
 	LeaseID    string
 	MaterialID int64
 	Now        string
+	// Actor is the identity declared for this call (X-Actor). Only the
+	// resubmission writes it, into the reported event's actor column: a card
+	// waiting for review has no holder left, so the declaration is the only
+	// trace of who handed over the new version. A first delivery keeps the
+	// empty actor it has always had — the worker on the row is its author.
+	Actor string
 	// AfterDone runs inside the transaction of a delivery that closes the card
 	// without a review (ReportTaskWithoutReview), after the card is done. The
 	// automatic settlement dispatch of issue #250 §3.1 is its one user: the card
@@ -145,6 +154,21 @@ type ReportInput struct {
 // ReportTaskWithOutput writes the output attachment and moves the task to
 // in_review in one transaction. This is the only report path the V3 service
 // uses: a report without a deliverable is not a report.
+//
+// A card that is already in_review takes a **resubmission** instead of a
+// delivery (in_review design §4.1): the transaction that reached in_review
+// released the lease, so a report carrying no lease is how a new version of the
+// output is handed over while the card is under review. It appends one more
+// output row, leaves the status where it is, moves update_time and writes a
+// reported event marked resubmitted:true. Two things it deliberately does not
+// do: it does not add an event type (task_events.event has a CHECK constraint,
+// so a new value would be a migration — §6.3 reuses reported + detail_json), and
+// it does not touch attempt (attempt only moves on claim, which is the round of
+// re-claim/report this branch exists to remove).
+//
+// A lease on an in_review card stays a refused report, on purpose: an old client
+// retrying a delivery with the lease it used to hold must not silently turn into
+// a new version of the output.
 func ReportTaskWithOutput(ctx context.Context, s *storedb.Store, in ReportInput) error {
 	return s.Tx(ctx, func(tx *sql.Tx) error {
 		var (
@@ -161,7 +185,36 @@ func ReportTaskWithOutput(ctx context.Context, s *storedb.Store, in ReportInput)
 			}
 			return fmt.Errorf("v3: report task %s: %w", in.TaskID, err)
 		}
+		// The status decides which question the lease answers, and it is asked
+		// first: in in_review no lease exists, so an empty lease means "hand over
+		// the next version" while a non-empty one is the refusal below. An
+		// in_progress card with an empty lease is a lost lease, never a
+		// resubmission — the two branches must not be reachable from each other.
+		if status == enum.InReview && in.LeaseID == "" {
+			if _, err := tx.ExecContext(ctx, `
+				INSERT INTO attachments (task_id, material_id, role, sort_no, create_time)
+				VALUES (?, ?, ?, 0, ?)`, pk, in.MaterialID, enum.Output, in.Now); err != nil {
+				return fmt.Errorf("v3: attach output %s: %w", in.TaskID, err)
+			}
+			// Only update_time moves. The status is already in_review and the
+			// lease columns are already NULL (the delivery that got here cleared
+			// them), so writing them again would be a second opinion about a
+			// state this branch must not change (in_review design §4.3).
+			if _, err := tx.ExecContext(ctx,
+				`UPDATE tasks SET update_time = ? WHERE id = ?`, in.Now, pk); err != nil {
+				return fmt.Errorf("v3: resubmit task %s: %w", in.TaskID, err)
+			}
+			return appendEvent(ctx, tx, pk, enum.EventReported, in.Actor,
+				fmt.Sprintf(`{"material_id":%d,"resubmitted":true}`, in.MaterialID), in.Now)
+		}
 		if status != enum.InProgress || current == nil || *current != in.LeaseID {
+			if status == enum.InReview {
+				// The message names the in_review rule: the card holds no lease,
+				// so a report that carries one is refused rather than treated as
+				// a resubmission.
+				return fmt.Errorf("%w: task %s is in_review and holds no lease; a resubmission takes no lease_id (in_review never carries one)",
+					ErrLeaseLost, in.TaskID)
+			}
 			return fmt.Errorf("%w: %s", ErrLeaseLost, in.TaskID)
 		}
 

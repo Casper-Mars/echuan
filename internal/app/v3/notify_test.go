@@ -169,7 +169,7 @@ func deliverSettleCard(t *testing.T, svc *Service, st *storedb.Store, body strin
 		t.Fatalf("settlement card %s has no lease", card.TaskID)
 	}
 	materialID := createMaterial(t, svc, "m_"+card.TaskID)
-	delivered, err := svc.Report(ctx, card.TaskID, *card.LeaseID, materialID)
+	delivered, err := svc.Report(ctx, card.TaskID, *card.LeaseID, materialID, "")
 	if err != nil {
 		t.Fatalf("deliver the settlement: %v", err)
 	}

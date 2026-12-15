@@ -114,7 +114,7 @@ func TestCloseAfterAllTasksDone(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Claim: %v", err)
 	}
-	if _, err := tasks.Report(context.Background(), "t_dev", *claimed.LeaseID, materialID); err != nil {
+	if _, err := tasks.Report(context.Background(), "t_dev", *claimed.LeaseID, materialID, ""); err != nil {
 		t.Fatalf("Report: %v", err)
 	}
 	if _, err := tasks.Decide(context.Background(), DecideRequest{

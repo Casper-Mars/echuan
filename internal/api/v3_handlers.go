@@ -828,7 +828,12 @@ func (h *v3Handler) report(w http.ResponseWriter, r *http.Request) {
 		writeDomainError(w, r, h.logger, err)
 		return
 	}
-	task, err := h.tasks.Report(r.Context(), body.TaskID, body.LeaseID, body.MaterialID)
+	// The declared caller identity travels with the report: a resubmission on an
+	// in_review card has no lease holder left to attribute it to, so X-Actor is
+	// what the reported event records. It is a declaration, not a credential
+	// (AGENTS.md §7) — this endpoint has no authentication.
+	task, err := h.tasks.Report(r.Context(), body.TaskID, body.LeaseID, body.MaterialID,
+		ActorFromContext(r.Context()))
 	if err != nil {
 		h.fail(w, r, err)
 		return
