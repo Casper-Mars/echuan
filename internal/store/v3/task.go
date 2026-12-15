@@ -495,6 +495,19 @@ func DecideTask(ctx context.Context, s *storedb.Store, in DecideInput) (Task, er
 			return fmt.Errorf("%w: task %s is %s", ErrInvalidTransition, in.TaskID, status)
 		}
 
+		// An approval records the version the reviewer read (issue #297 §4.2), so
+		// the material it names has to be the card's current artifact output. The
+		// check sits inside this transaction: a resubmission committed before it
+		// makes the approval answer invalid_version, one arriving after it rolls
+		// back instead of silently changing what was approved. Reject is not
+		// guarded, and a historical in_review card without output keeps its old
+		// behaviour.
+		if in.Decision == enum.Approve {
+			if err := checkApprovedMaterial(ctx, tx, pk, in); err != nil {
+				return err
+			}
+		}
+
 		next := enum.Done
 		event := enum.EventApproved
 		if in.Decision == enum.Reject {
@@ -544,6 +557,46 @@ func DecideTask(ctx context.Context, s *storedb.Store, in DecideInput) (Task, er
 		return nil
 	})
 	return out, err
+}
+
+// checkApprovedMaterial enforces §4.2 of issue #297 inside the decide
+// transaction: an approval names the reviewed version, and that version has to
+// be the card's current artifact output.
+//
+// The criterion is the one LatestOutput answers for the gate (role=output,
+// material.kind in requirement/design/plan/report, newest attachments.id). It is
+// spelled out here instead of calling LatestOutput because the helper reports the
+// "no output" case as a plain error with no sentinel to test for, while the guard
+// has to treat it as "no guard"; and because the 409 names the current output's
+// business id, which the attachment row does not carry. Change one side and the
+// other must follow — TestApproveGuardFollowsLatestOutput pins the equivalence.
+func checkApprovedMaterial(ctx context.Context, tx *sql.Tx, pk int64, in DecideInput) error {
+	var currentPK int64
+	var currentMaterialID string
+	err := tx.QueryRowContext(ctx, `
+		SELECT a.material_id, m.material_id
+		  FROM attachments a
+		  JOIN tasks t ON t.id = a.task_id
+		  JOIN materials m ON m.id = a.material_id
+		 WHERE t.id = ? AND a.role = ? AND m.kind IN (1, 2, 3, 4)
+		 ORDER BY a.id DESC LIMIT 1`, pk, enum.Output).Scan(&currentPK, &currentMaterialID)
+	if errors.Is(err, sql.ErrNoRows) {
+		// A historical in_review card with no artifact output: no guard, so the
+		// approval behaves exactly as it did before the guard existed.
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("v3: decide task %s: current output: %w", in.TaskID, err)
+	}
+	if in.MaterialID == nil {
+		return fmt.Errorf("%w: task %s 有正文输出 %s，approve 必须带 material_id 指明评审的那一版",
+			ErrReviewMaterialRequired, in.TaskID, currentMaterialID)
+	}
+	if *in.MaterialID != currentPK {
+		return fmt.Errorf("%w: task %s 的当前正文输出是 %s，不是所带的 material_id；请刷新后按当前版本重新通过",
+			ErrReviewMaterialStale, in.TaskID, currentMaterialID)
+	}
+	return nil
 }
 
 // FailTask marks a task failed and releases its lease.

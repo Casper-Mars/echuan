@@ -48,6 +48,17 @@ var (
 	// actually available to lease: a busy worker facing an empty queue keeps the
 	// ordinary 204 "no work".
 	ErrWorkerBusy = errors.New("v3: worker already holds a task")
+	// ErrReviewMaterialRequired reports an approve on a card that has an output
+	// artifact but names no material_id (issue #297 §4.2): the reviewer has to say
+	// which version they read. The application layer answers 400 invalid_argument
+	// with details.field=material_id. Reject never raises it.
+	ErrReviewMaterialRequired = errors.New("v3: approve requires material_id")
+	// ErrReviewMaterialStale reports an approve whose material_id is not the
+	// card's current artifact output (issue #297 §4.2): the artifact was replaced
+	// after the reviewer read it. The message carries the current material_id so
+	// the reviewer can refresh and approve that version; the application layer
+	// answers 409 invalid_version.
+	ErrReviewMaterialStale = errors.New("v3: approve material is not the current output")
 )
 
 // Project is one row of projects.

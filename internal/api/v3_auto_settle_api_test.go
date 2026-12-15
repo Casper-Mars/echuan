@@ -334,7 +334,7 @@ func TestAutoSettleFailureAnswerIsItsOwnCode(t *testing.T) {
 	off.StageAutoSettle = false
 	recovered := newAPIServerOnStore(t, a.store, off)
 	resp, payload = recovered.do(t, http.MethodPost, "/v1/tasks/decide", map[string]any{
-		"task_id": card.TaskID, "decision": "approve", "decided_by": "zhang",
+		"task_id": card.TaskID, "decision": "approve", "material_id": materialID, "decided_by": "zhang",
 	})
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("approve with the switch off = %d (%s), want 200", resp.StatusCode, payload)
