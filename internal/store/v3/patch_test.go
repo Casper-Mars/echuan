@@ -143,8 +143,9 @@ func TestUpdateProjectContextPartial(t *testing.T) {
 }
 
 // seedPatchTask creates one APP project plus one requirement card with all four
-// mutable columns non-zero, so a partial patch has something to lose.
-func seedPatchTask(t *testing.T, st *storedb.Store) {
+// mutable columns non-zero, so a partial patch has something to lose. It returns
+// the project id for tests that need a second card in the same project.
+func seedPatchTask(t *testing.T, st *storedb.Store) string {
 	t.Helper()
 	ctx := context.Background()
 	seedProduct(t, st, "APP")
@@ -158,6 +159,7 @@ func seedPatchTask(t *testing.T, st *storedb.Store) {
 	}); err != nil {
 		t.Fatalf("CreateTask: %v", err)
 	}
+	return project.ProjectID
 }
 
 // TestUpdateTaskContentInReviewIsEditable is issue #297 at the store layer: a
@@ -274,5 +276,57 @@ func TestUpdateTaskContentRefusesStartedAndTerminal(t *testing.T) {
 				t.Fatalf("status = %s, want %s untouched", task.Status, tc.status)
 			}
 		})
+	}
+}
+
+// TestUpdateTaskContentPendingStaysEditable pins the other end of the widened
+// gate: pending was editable before issue #297 and the new whitelist entry must
+// not have displaced it. The card waits on an unfinished dependency, so it is
+// pending rather than ready.
+func TestUpdateTaskContentPendingStaysEditable(t *testing.T) {
+	st := testStore(t)
+	ctx := context.Background()
+	projectID := seedPatchTask(t, st)
+	if _, err := CreateTask(ctx, st, CreateTaskInput{
+		ProjectID: projectID, TaskID: "t_b", Kind: enum.Requirement, Title: "等上游",
+		DescriptionMD: "原描述", ContextMD: "原上下文", Priority: 7,
+		DependsOn: []string{"t_a"}, Now: testNow,
+	}); err != nil {
+		t.Fatalf("CreateTask t_b: %v", err)
+	}
+	waiting, err := GetTask(ctx, st.Read(), "t_b")
+	if err != nil {
+		t.Fatalf("GetTask t_b: %v", err)
+	}
+	if waiting.Status != enum.Pending {
+		t.Fatalf("t_b status = %s, want pending (its dependency is not done yet)", waiting.Status)
+	}
+
+	partial, err := UpdateTaskContent(ctx, st, UpdateTaskContentInput{
+		TaskID: "t_b", Title: strPtr("改"), Now: testNow,
+	})
+	if err != nil {
+		t.Fatalf("UpdateTaskContent pending (title only): %v", err)
+	}
+	if partial.Title != "改" || partial.Status != enum.Pending {
+		t.Fatalf("task = %+v, want title 改 and status pending", partial)
+	}
+	if partial.DescriptionMD != "原描述" || partial.ContextMD != "原上下文" || partial.Priority != 7 {
+		t.Fatalf("description_md=%q context_md=%q priority=%d, want the stored values",
+			partial.DescriptionMD, partial.ContextMD, partial.Priority)
+	}
+
+	cleared, err := UpdateTaskContent(ctx, st, UpdateTaskContentInput{
+		TaskID: "t_b", DescriptionMD: strPtr(""), Priority: intPtr(0), Now: testNow,
+	})
+	if err != nil {
+		t.Fatalf("UpdateTaskContent pending (clear): %v", err)
+	}
+	if cleared.DescriptionMD != "" || cleared.Priority != 0 {
+		t.Fatalf("cleared fields did not take: description_md=%q priority=%d",
+			cleared.DescriptionMD, cleared.Priority)
+	}
+	if cleared.Title != "改" || cleared.ContextMD != "原上下文" || cleared.Status != enum.Pending {
+		t.Fatalf("task = %+v, want title 改 / context_md kept / status pending", cleared)
 	}
 }

@@ -17,6 +17,10 @@ import (
 // priority to 0. TestPatchExplicitClearStillWorks is the other half of the
 // contract — an explicit ""/0 must still clear a field, otherwise the fix just
 // trades one defect for another.
+//
+// Since issue #297 the file also carries the PATCH status gate: in_review is
+// editable (200, fields written, status untouched) while in_progress and the
+// terminal statuses stay 409 conflict.
 
 // patchFixture is one product + one project + one dev card whose four mutable
 // fields all carry non-zero values, so a partial PATCH has something to lose.
@@ -302,59 +306,28 @@ func TestPatchStartedTaskStillConflicts(t *testing.T) {
 	}
 }
 
-// driveToReview moves the fixture card through the real lifecycle into in_review:
-// claim by a registered dev worker, then report one delivered material. It
-// returns the material id so a caller can drive the same card on to done.
-func driveToReview(t *testing.T, f *patchFixture) string {
-	t.Helper()
+// TestPatchInReviewTaskSucceeds is issue #297 at the HTTP boundary: a card in
+// review answers 200 and the two halves of the B4 contract still hold on that
+// status — an unsupplied field keeps its stored value, a supplied ""/0 clears
+// its column — and the status itself stays in_review. The card is driven into
+// review through the suite's shared gate helpers (claimCard / reportCard).
+func TestPatchInReviewTaskSucceeds(t *testing.T) {
+	f := newPatchFixture(t)
 	f.server.registerWorker(t, "w_patch")
-	resp, payload := f.server.do(t, http.MethodPost, "/v1/tasks/claim", map[string]any{
-		"worker_id": "w_patch", "kind": "dev",
-	})
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("claim = %d (%s)", resp.StatusCode, payload)
-	}
-	leaseID := decodeBody[v3ClaimResponse](t, payload).Task.LeaseID
-	if leaseID == nil {
-		t.Fatal("claim returned no lease")
+	claimed := claimCard(t, f.server, "w_patch", "dev")
+	if claimed.TaskID != f.task.TaskID {
+		t.Fatalf("claimed %s, want the fixture card %s", claimed.TaskID, f.task.TaskID)
 	}
 	materialID := deliverMaterial(t, f.server, "# 交付\n\n正文")
-	resp, payload = f.server.do(t, http.MethodPost, "/v1/tasks/report", map[string]any{
-		"task_id": f.task.TaskID, "lease_id": *leaseID, "material_id": materialID,
-	})
+	resp, payload := reportCard(t, f.server, claimed.TaskID, claimed.LeaseID, materialID)
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("report = %d (%s)", resp.StatusCode, payload)
 	}
 	if got := decodeBody[v3TaskResponse](t, payload).Status; got != enum.InReview {
 		t.Fatalf("status after report = %s, want in_review", got)
 	}
-	return materialID
-}
 
-// driveToDone finishes the fixture card: claim, report, approve.
-func driveToDone(t *testing.T, f *patchFixture) {
-	t.Helper()
-	materialID := driveToReview(t, f)
-	resp, payload := f.server.do(t, http.MethodPost, "/v1/tasks/decide", map[string]any{
-		"task_id": f.task.TaskID, "decision": "approve", "material_id": materialID, "decided_by": "cto",
-	})
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("decide = %d (%s)", resp.StatusCode, payload)
-	}
-	if got := decodeBody[v3TaskResponse](t, payload).Status; got != enum.Done {
-		t.Fatalf("status after approve = %s, want done", got)
-	}
-}
-
-// TestPatchInReviewTaskSucceeds is issue #297 at the HTTP boundary: a card in
-// review answers 200 and the two halves of the B4 contract still hold on that
-// status — an unsupplied field keeps its stored value, a supplied ""/0 clears
-// its column — and the status itself stays in_review.
-func TestPatchInReviewTaskSucceeds(t *testing.T) {
-	f := newPatchFixture(t)
-	driveToReview(t, f)
-
-	resp, payload := f.patchTask(t, map[string]any{"title": "评审中改标题"})
+	resp, payload = f.patchTask(t, map[string]any{"title": "评审中改标题"})
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("patch in_review title only = %d (%s), want 200", resp.StatusCode, payload)
 	}
@@ -400,14 +373,17 @@ func TestPatchRefusesStartedAndTerminalCards(t *testing.T) {
 	}{
 		{enum.InProgress, func(t *testing.T, f *patchFixture) {
 			f.server.registerWorker(t, "w_patch")
-			resp, payload := f.server.do(t, http.MethodPost, "/v1/tasks/claim", map[string]any{
-				"worker_id": "w_patch", "kind": "dev",
-			})
-			if resp.StatusCode != http.StatusOK {
-				t.Fatalf("claim = %d (%s)", resp.StatusCode, payload)
+			claimCard(t, f.server, "w_patch", "dev")
+		}},
+		{enum.Done, func(t *testing.T, f *patchFixture) {
+			// finishBusinessCard drives claim → report → approve for the one dev
+			// card the fixture created and returns it done; the worker still has
+			// to enter the registry before it can claim.
+			f.server.registerWorker(t, "w_patch")
+			if got := finishBusinessCard(t, f.server, "w_patch", "dev"); got.Status != enum.Done {
+				t.Fatalf("status = %s, want done", got.Status)
 			}
 		}},
-		{enum.Done, func(t *testing.T, f *patchFixture) { driveToDone(t, f) }},
 		{enum.Failed, func(t *testing.T, f *patchFixture) {
 			if err := storev3.FailTask(context.Background(), f.server.store,
 				f.task.TaskID, "boom", failNow); err != nil {

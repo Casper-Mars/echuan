@@ -14,7 +14,9 @@ import (
 // ErrTaskHasDependents blocks deleting a task another task still depends on.
 var ErrTaskHasDependents = errors.New("v3: task has dependents")
 
-// UpdateTaskContentInput is the write model for editing an unclaimed task.
+// UpdateTaskContentInput is the write model for editing a task that has not been
+// started: pending, ready or in review (a card under review carries no lease
+// either).
 // Every mutable field is a pointer: nil means "the caller did not send it" and
 // the stored column is left alone, so a one-field patch cannot blank the other
 // three (B4). A supplied zero value ("", 0) is a real value and does clear the
