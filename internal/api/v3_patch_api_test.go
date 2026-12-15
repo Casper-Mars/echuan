@@ -1,8 +1,13 @@
 package api
 
 import (
+	"context"
 	"net/http"
+	"strings"
 	"testing"
+
+	"github.com/Casper-Mars/echuan/internal/domain/enum"
+	storev3 "github.com/Casper-Mars/echuan/internal/store/v3"
 )
 
 // This file is the B4 regression suite: PATCH /v1/tasks and PATCH /v1/projects
@@ -294,5 +299,147 @@ func TestPatchStartedTaskStillConflicts(t *testing.T) {
 	}
 	if stored := f.getTask(t); stored.Title != fixtureTitle {
 		t.Fatalf("409 patch wrote title = %q, want %q", stored.Title, fixtureTitle)
+	}
+}
+
+// driveToReview moves the fixture card through the real lifecycle into in_review:
+// claim by a registered dev worker, then report one delivered material. It
+// returns the material id so a caller can drive the same card on to done.
+func driveToReview(t *testing.T, f *patchFixture) string {
+	t.Helper()
+	f.server.registerWorker(t, "w_patch")
+	resp, payload := f.server.do(t, http.MethodPost, "/v1/tasks/claim", map[string]any{
+		"worker_id": "w_patch", "kind": "dev",
+	})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("claim = %d (%s)", resp.StatusCode, payload)
+	}
+	leaseID := decodeBody[v3ClaimResponse](t, payload).Task.LeaseID
+	if leaseID == nil {
+		t.Fatal("claim returned no lease")
+	}
+	materialID := deliverMaterial(t, f.server, "# 交付\n\n正文")
+	resp, payload = f.server.do(t, http.MethodPost, "/v1/tasks/report", map[string]any{
+		"task_id": f.task.TaskID, "lease_id": *leaseID, "material_id": materialID,
+	})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("report = %d (%s)", resp.StatusCode, payload)
+	}
+	if got := decodeBody[v3TaskResponse](t, payload).Status; got != enum.InReview {
+		t.Fatalf("status after report = %s, want in_review", got)
+	}
+	return materialID
+}
+
+// driveToDone finishes the fixture card: claim, report, approve.
+func driveToDone(t *testing.T, f *patchFixture) {
+	t.Helper()
+	materialID := driveToReview(t, f)
+	resp, payload := f.server.do(t, http.MethodPost, "/v1/tasks/decide", map[string]any{
+		"task_id": f.task.TaskID, "decision": "approve", "material_id": materialID, "decided_by": "cto",
+	})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("decide = %d (%s)", resp.StatusCode, payload)
+	}
+	if got := decodeBody[v3TaskResponse](t, payload).Status; got != enum.Done {
+		t.Fatalf("status after approve = %s, want done", got)
+	}
+}
+
+// TestPatchInReviewTaskSucceeds is issue #297 at the HTTP boundary: a card in
+// review answers 200 and the two halves of the B4 contract still hold on that
+// status — an unsupplied field keeps its stored value, a supplied ""/0 clears
+// its column — and the status itself stays in_review.
+func TestPatchInReviewTaskSucceeds(t *testing.T) {
+	f := newPatchFixture(t)
+	driveToReview(t, f)
+
+	resp, payload := f.patchTask(t, map[string]any{"title": "评审中改标题"})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("patch in_review title only = %d (%s), want 200", resp.StatusCode, payload)
+	}
+	updated := decodeBody[v3TaskResponse](t, payload)
+	if updated.Title != "评审中改标题" {
+		t.Fatalf("title = %q, want 评审中改标题", updated.Title)
+	}
+	assertTaskFieldsUntouched(t, updated)
+	if updated.Status != enum.InReview {
+		t.Fatalf("status = %s, want in_review (a patch is not a transition)", updated.Status)
+	}
+	assertTaskFieldsUntouched(t, f.getTask(t))
+
+	// Explicit clear on the same status: "" and 0 are values, and the title
+	// written by the previous request survives.
+	resp, payload = f.patchTask(t, map[string]any{"description_md": "", "context_md": "", "priority": 0})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("patch in_review clear = %d (%s), want 200", resp.StatusCode, payload)
+	}
+	cleared := decodeBody[v3TaskResponse](t, payload)
+	if cleared.DescriptionMD != "" || cleared.ContextMD != "" || cleared.Priority != 0 {
+		t.Fatalf("explicit clear did not take: description_md=%q context_md=%q priority=%d",
+			cleared.DescriptionMD, cleared.ContextMD, cleared.Priority)
+	}
+	if cleared.Title != "评审中改标题" || cleared.Status != enum.InReview {
+		t.Fatalf("task = %+v, want title 评审中改标题 kept and status in_review", cleared)
+	}
+	stored := f.getTask(t)
+	if stored.Title != "评审中改标题" || stored.DescriptionMD != "" || stored.ContextMD != "" ||
+		stored.Priority != 0 || stored.Status != enum.InReview {
+		t.Fatalf("stored task = %+v, want the cleared row under review", stored)
+	}
+}
+
+// TestPatchRefusesStartedAndTerminalCards keeps the rest of the status gate at
+// 409 conflict, one case per status (issue #297 §7.1): widening the gate for
+// in_review must not open in_progress, done, failed or cancelled.
+func TestPatchRefusesStartedAndTerminalCards(t *testing.T) {
+	const failNow = "2026-11-18T00:01:00.000Z"
+	cases := []struct {
+		status enum.TaskStatus
+		drive  func(t *testing.T, f *patchFixture)
+	}{
+		{enum.InProgress, func(t *testing.T, f *patchFixture) {
+			f.server.registerWorker(t, "w_patch")
+			resp, payload := f.server.do(t, http.MethodPost, "/v1/tasks/claim", map[string]any{
+				"worker_id": "w_patch", "kind": "dev",
+			})
+			if resp.StatusCode != http.StatusOK {
+				t.Fatalf("claim = %d (%s)", resp.StatusCode, payload)
+			}
+		}},
+		{enum.Done, func(t *testing.T, f *patchFixture) { driveToDone(t, f) }},
+		{enum.Failed, func(t *testing.T, f *patchFixture) {
+			if err := storev3.FailTask(context.Background(), f.server.store,
+				f.task.TaskID, "boom", failNow); err != nil {
+				t.Fatalf("FailTask: %v", err)
+			}
+		}},
+		{enum.Cancelled, func(t *testing.T, f *patchFixture) {
+			if err := f.server.tasks.Cancel(context.Background(), f.task.TaskID, "zhang"); err != nil {
+				t.Fatalf("Cancel: %v", err)
+			}
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.status.String(), func(t *testing.T) {
+			f := newPatchFixture(t)
+			tc.drive(t, f)
+
+			resp, payload := f.patchTask(t, map[string]any{"title": "改过的标题"})
+			if resp.StatusCode != http.StatusConflict {
+				t.Fatalf("patch %s task = %d (%s), want 409", tc.status, resp.StatusCode, payload)
+			}
+			body := decodeBody[ErrorBody](t, payload)
+			if body.Code != "conflict" {
+				t.Fatalf("code = %q, want conflict", body.Code)
+			}
+			if !strings.Contains(body.Message, "in_review") {
+				t.Errorf("message = %q, want it to name the widened status set (in_review)", body.Message)
+			}
+			if stored := f.getTask(t); stored.Title != fixtureTitle || stored.Status != tc.status {
+				t.Fatalf("rejected patch wrote: title=%q status=%s, want %q / %s",
+					stored.Title, stored.Status, fixtureTitle, tc.status)
+			}
+		})
 	}
 }
