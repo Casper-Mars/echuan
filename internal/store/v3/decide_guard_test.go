@@ -55,6 +55,28 @@ func guardAttachOutput(t *testing.T, st *storedb.Store, taskID, materialID strin
 	return pk
 }
 
+// guardAttachInput stores one report material and attaches it to the task as an
+// input: an attachment row newer than the artifact, of a reviewed kind, which
+// only the role=output filter keeps out of the current output.
+func guardAttachInput(t *testing.T, st *storedb.Store, taskID, materialID string) int64 {
+	t.Helper()
+	ctx := context.Background()
+	pk, err := CreateMaterialRecord(ctx, st, CreateMaterialInput{
+		MaterialID: materialID, Kind: enum.MaterialReport, Version: 1, Title: materialID,
+		Sha256: "sha-" + materialID, Size: 1, Path: "/tmp/" + materialID,
+		UploadedBy: "w_" + taskID, Now: testNow,
+	})
+	if err != nil {
+		t.Fatalf("CreateMaterialRecord %s: %v", materialID, err)
+	}
+	if _, err := Attach(ctx, st, AttachInput{
+		TaskID: taskID, MaterialID: pk, Role: enum.Input, Now: testNow,
+	}); err != nil {
+		t.Fatalf("Attach %s as input: %v", materialID, err)
+	}
+	return pk
+}
+
 // guardStatus reads the card's status through the public read.
 func guardStatus(t *testing.T, st *storedb.Store, taskID string) enum.TaskStatus {
 	t.Helper()
@@ -228,6 +250,54 @@ func TestApproveGuardFollowsLatestOutput(t *testing.T) {
 		TaskID: "t_a", Decision: enum.Approve, MaterialID: &brief, DecidedBy: "cto", Now: testNow,
 	}); !errors.Is(err, ErrReviewMaterialStale) {
 		t.Fatalf("approve naming the context brief = %v, want ErrReviewMaterialStale", err)
+	}
+
+	// (a) The role filter: a newer attachment of role=input never becomes the
+	// current output, whatever its material kind. Naming it is refused like any
+	// other non-current material, and the real artifact is still the one to name.
+	input := guardAttachInput(t, st, "t_a", "m_input")
+	latest, err = LatestOutput(ctx, st.Read(), "t_a")
+	if err != nil {
+		t.Fatalf("LatestOutput after the input: %v", err)
+	}
+	if latest.MaterialID != artifact {
+		t.Fatalf("LatestOutput after a newer role=input row = %d, want the report %d",
+			latest.MaterialID, artifact)
+	}
+	if _, err := DecideTask(ctx, st, DecideInput{
+		TaskID: "t_a", Decision: enum.Approve, MaterialID: &input, DecidedBy: "cto", Now: testNow,
+	}); !errors.Is(err, ErrReviewMaterialStale) {
+		t.Fatalf("approve naming the newer role=input material = %v, want ErrReviewMaterialStale", err)
+	}
+
+	// (b) The task scope: "current output" belongs to this card. Another card's
+	// newer output must neither become t_a's current output nor shift its guard.
+	otherProject, err := CreateProject(ctx, st, CreateProjectInput{
+		ProductID: "APP", Name: "守卫-别的卡", Now: testNow,
+	})
+	if err != nil {
+		t.Fatalf("CreateProject for the other card: %v", err)
+	}
+	if _, err := CreateTask(ctx, st, CreateTaskInput{
+		ProjectID: otherProject.ProjectID, TaskID: "t_b", Kind: enum.Requirement, Title: "t_b", Now: testNow,
+	}); err != nil {
+		t.Fatalf("CreateTask t_b: %v", err)
+	}
+	claimAndReport(t, st, "t_b", enum.Requirement)
+	otherOutput := guardAttachOutput(t, st, "t_b", "m_other", enum.MaterialReport)
+
+	latest, err = LatestOutput(ctx, st.Read(), "t_a")
+	if err != nil {
+		t.Fatalf("LatestOutput after the other card's output: %v", err)
+	}
+	if latest.MaterialID != artifact {
+		t.Fatalf("LatestOutput after another card's newer output = %d, want the report %d",
+			latest.MaterialID, artifact)
+	}
+	if _, err := DecideTask(ctx, st, DecideInput{
+		TaskID: "t_a", Decision: enum.Approve, MaterialID: &otherOutput, DecidedBy: "cto", Now: testNow,
+	}); !errors.Is(err, ErrReviewMaterialStale) {
+		t.Fatalf("approve naming another card's output = %v, want ErrReviewMaterialStale", err)
 	}
 
 	// Naming the report still works: the guard and LatestOutput agree.
