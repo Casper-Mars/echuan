@@ -1,5 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { READ_TOOL_NAMES, createAllEchuanTools } from '../src/tools/index.js'
+import { createClient } from '../src/client.js'
+import { resolveConfig } from '../src/config.js'
 import { EchuanApiError, EchuanClientError, EchuanNetworkError } from '../src/errors.js'
 import type { EchuanToolOptions, WorkerIdentity } from '../src/tools/write.js'
 import { renderTextValue } from '../src/tools/render.js'
@@ -94,6 +96,138 @@ describe('V3 写工具', () => {
     expect(createV3Material).not.toHaveBeenCalled()
     expect(reportV3Task).toHaveBeenCalledWith({ task_id: 't_1', lease_id: 'l_1', material_id: 'm_1' })
     expect(result).toMatchObject({ kind: 'reported' })
+  })
+
+  it('task_report 不带 lease_id 且任务 in_review：按重交发出，且不带 lease_id 键', async () => {
+    const getV3Task = vi.fn().mockResolvedValue(ok({ ...task, status: 'in_review' }))
+    const reportV3Task = vi.fn().mockResolvedValue(ok({ ...task, status: 'in_review' }))
+    const createV3Material = vi.fn()
+    const { byName } = buildOptions({ getV3Task, reportV3Task, createV3Material })
+
+    const result = await byName.get('echuan_task_report')!.execute(
+      { task_id: 't_1', material_id: 'm_1' } as any,
+      {} as any,
+    )
+
+    expect(getV3Task).toHaveBeenCalledTimes(1)
+    expect(createV3Material).not.toHaveBeenCalled()
+    expect(reportV3Task).toHaveBeenCalledTimes(1)
+    const sent = reportV3Task.mock.calls[0]![0] as Record<string, unknown>
+    expect(sent).toEqual({ task_id: 't_1', material_id: 'm_1' })
+    expect(Object.keys(sent)).not.toContain('lease_id')
+    expect(result).toMatchObject({ kind: 'reported', resubmitted: true })
+    expect(String((result as any).text)).toContain('审核中重交')
+  })
+
+  it.each(['in_progress', 'done', 'cancelled'])(
+    'task_report 不带 lease_id 且任务 %s：本地校验拒绝、零报告请求',
+    async status => {
+      const getV3Task = vi.fn().mockResolvedValue(ok({ ...task, status }))
+      const reportV3Task = vi.fn()
+      const createV3Material = vi.fn()
+      const { byName } = buildOptions({ getV3Task, reportV3Task, createV3Material })
+
+      await expect(
+        byName.get('echuan_task_report')!.execute(
+          { task_id: 't_1', material_id: 'm_1' } as any,
+          {} as any,
+        ),
+      ).rejects.toThrow(/在跑的卡必须带 lease_id 交付/)
+      expect(reportV3Task).not.toHaveBeenCalled()
+      expect(createV3Material).not.toHaveBeenCalled()
+    },
+  )
+
+  it('task_report 不带 lease_id 且任务不存在：报 not_found、零报告请求', async () => {
+    const getV3Task = vi.fn().mockResolvedValue({ kind: 'empty', status: 404, message: 'not found' })
+    const reportV3Task = vi.fn()
+    const { byName } = buildOptions({ getV3Task, reportV3Task })
+
+    await expect(
+      byName.get('echuan_task_report')!.execute(
+        { task_id: 't_1', material_id: 'm_1' } as any,
+        {} as any,
+      ),
+    ).rejects.toThrow(/任务不存在/)
+    expect(reportV3Task).not.toHaveBeenCalled()
+  })
+
+  it('task_report 带 lease_id：行为不变，不额外查状态', async () => {
+    const getV3Task = vi.fn()
+    const reportV3Task = vi.fn().mockResolvedValue(ok({ ...task, status: 'in_review' }))
+    const { byName } = buildOptions({ getV3Task, reportV3Task })
+
+    const result = await byName.get('echuan_task_report')!.execute(
+      { task_id: 't_1', lease_id: 'l_1', material_id: 'm_1' } as any,
+      {} as any,
+    )
+
+    expect(getV3Task).not.toHaveBeenCalled()
+    expect(reportV3Task).toHaveBeenCalledWith({ task_id: 't_1', lease_id: 'l_1', material_id: 'm_1' })
+    expect(result).toMatchObject({ kind: 'reported' })
+    expect(result).not.toHaveProperty('resubmitted')
+  })
+
+  it('task_report 不带 lease_id + 注入 fetch：真实请求体没有 lease_id 键，返回按重交处理', async () => {
+    const calls: Array<{ method: string; url: string; body: unknown }> = []
+    const json = (body: unknown) => new Response(JSON.stringify(body), {
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+    })
+    const fetchImpl = async (url: string, init: RequestInit = {}) => {
+      calls.push({
+        method: String(init.method ?? 'GET'),
+        url,
+        body: init.body === undefined ? undefined : JSON.parse(String(init.body)),
+      })
+      return json({ ...task, status: 'in_review' })
+    }
+    const client = createClient(
+      resolveConfig({ baseUrl: 'http://platform.test:8720', actor: 'agent:echuan:test' }),
+      { fetchImpl },
+    )
+    const { byName } = buildOptions(client as any)
+
+    const result = await byName.get('echuan_task_report')!.execute(
+      { task_id: 't_1', material_id: 'm_1' } as any,
+      {} as any,
+    )
+
+    expect(calls.map(call => call.method + ' ' + call.url.split('?')[0])).toEqual([
+      'GET http://platform.test:8720/v1/tasks',
+      'POST http://platform.test:8720/v1/tasks/report',
+    ])
+    const reportCall = calls[1]!
+    expect(reportCall.body).toEqual({ task_id: 't_1', material_id: 'm_1' })
+    expect(Object.keys(reportCall.body as Record<string, unknown>)).not.toContain('lease_id')
+    expect(result).toMatchObject({ kind: 'reported', resubmitted: true, task: { status: 'in_review' } })
+    expect(String((result as any).text)).toContain('审核中重交')
+  })
+
+  it('task_report 的 lease_id 参数改为可选，参数面一条不少', () => {
+    const { byName } = buildOptions({})
+    const tool = byName.get('echuan_task_report')!
+    const parameters = tool.parameters as {
+      properties?: Record<string, { type?: string }>
+      required?: string[]
+    }
+    expect(Object.keys(parameters.properties ?? {})).toEqual([
+      'task_id', 'lease_id', 'material_id', 'summary_md', 'material_title', 'brief_md', 'brief_title',
+    ])
+    expect(parameters.properties?.lease_id?.type).toBe('string')
+    expect(parameters.required).toEqual(['task_id'])
+  })
+
+  it('task_update 文案改为 pending / ready / in_review 可改，参数面不变', () => {
+    const { byName } = buildOptions({})
+    const tool = byName.get('echuan_task_update')!
+    expect(tool.description).toContain('pending / ready / in_review 可改')
+    expect(tool.description).toContain('in_progress 与终态')
+    expect(tool.description).not.toContain('未领取')
+    const parameters = tool.parameters as { properties?: Record<string, unknown> }
+    expect(Object.keys(parameters.properties ?? {})).toEqual(
+      ['id', 'title', 'description_md', 'context_md', 'priority'],
+    )
   })
 
   it('task_report 的返回值是无损 JSON：不含 undefined 键（dsh 会做 JSON 快照）', async () => {

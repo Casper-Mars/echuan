@@ -19,7 +19,7 @@
 | `settle` | 结算 JSON：`{"handoff_md","issues":[…]}` | 平台任务类型，见 §4 |
 
 - 阶段卡（`requirement` / `design` / `breakdown`）不产生代码交付物。
-- 一张卡对应一次交付：交付后等平台结论，不重复用旧 `lease_id` 提交。
+- 一张卡对应一次交付：交付后等平台结论；要补交产出物就在审核中不带 `lease_id` 重交（§7），不要用旧 `lease_id` 提交。
 - 能领到哪几类由 worker 心跳声明的 `kinds` 决定：没声明的类型平台答 204，不是错误。
 
 ## 2. 四级实体与两类任务类型
@@ -61,7 +61,7 @@
 3. 现有任务**不为空** → 逐条判断是否受上游变更影响：受影响就**新建**调整任务（`depends_on` 指向受影响的旧任务），不要删已完成的任务，也不要改动别人在跑的任务。
 4. 只用白名单里的业务类型；**不要建 `orchestrate` / `settle`**（平台类型，本地会拒），也不要建其它阶段的任务。
 5. 交付用 `echuan_task_report`，`summary_md` 写**说明**而不是业务交付物：建了（或调整了）哪些任务、每条为什么、还差什么、哪些判断需要人确认。
-6. 交付后任务进 `in_review`，等人 decide。被驳回时按 `reason` 只补被指出的那部分，用同一个 `lease_id` 重交。**例外**：若该类型配置 `skipReview: true`，平台收到报告后直接记 `done`（不进入 `in_review`，不需要人 decide）——以 report 回包的 `status` 为准。
+6. 交付后任务进 `in_review`，等人 decide。被驳回时任务回 `ready`、租约已释放：按 `reason` 只补被指出的那部分，重新领卡后再交付。**例外**：若该类型配置 `skipReview: true`，平台收到报告后直接记 `done`（不进入 `in_review`，不需要人 decide）——以 report 回包的 `status` 为准。
 
 ## 4. 结算任务协议（领到 `settle`）
 
@@ -89,6 +89,7 @@
 Agent 不改状态、不改优先级、不取消任务。
 
 - `status` / `attempt` / `max_attempts`：尝试次数接近上限时不要整卡重写。
+- 审核中（`in_review`）的卡可以改内容字段：`title` / `description_md` / `context_md` / `priority`（`echuan_task_update`）；`in_progress`（持卡期间）与终态（`done` / `failed` / `cancelled`）平台一律 409，别等「驳回」才改。
 - `rework=true` 或 `reason` 非空：上一版被驳回，本次只改该原因。
 - `description_md` / `context_md`：任务正文与上下文；需要项目或物料全文时用只读工具取，不靠标题猜。
 - `inputs` / `upstream`：上游产物只给 `material_id`，正文按需 `echuan_material_get`。
@@ -105,7 +106,8 @@ Agent 不改状态、不改优先级、不取消任务。
 
 任何交付都必须调 `echuan_task_report`；只在会话里说「做完了」平台看不到。
 
-- `dev` 卡：`echuan_task_report(task_id, lease_id, summary_md=...)`，平台落成 report 资料并转 `in_review`。
+- `dev` 卡：`echuan_task_report(task_id, lease_id, summary_md=...)`，平台落成 report 资料并转 `in_review`；`lease_id` 在 `in_progress` 必填，审核中重交时不带。
+- 审核中（`in_review`）可以不带 `lease_id` 重交产出物：`echuan_task_report(task_id, summary_md=...)`。任务仍是 `in_review`、追加一版输出（评审看最新那版），且**重交不消耗 `attempt`**——不用等一次评审结论再重新领卡；只有 `in_review` 发得出去，在跑的卡不带 `lease_id` 会被本地拒绝。
 - 阶段卡：同样的调用，`summary_md` 就是需求 / 方案 / 计划正文。
 - 免审类型（配置 `skipReview: true`）：平台收到报告后直接记 `done`，不进入 `in_review`、不需要人 decide；以 report 回包的 `status` 为准，工具回显里也不会让你去等验收。
 - `breakdown` 的 `summary_md` 是 JSON 文档：
@@ -121,7 +123,7 @@ Agent 不改状态、不改优先级、不取消任务。
   3. **git 交付**：分支名、commit、推送校验结果、PR 或 compare 链接。代码交付的分支与 PR 规则由领域规范定义。
   4. **遗留风险**：未覆盖边界、未验证假设；没有就写「无」。
 - 被 400 / 409 拒绝时卡仍在你手里：按 `details` 的 `field` / `reason` 修正后，用**同一个 `lease_id`** 重报，不要重新领卡。
-- 提交成功后不要用旧 `lease_id` 重复提交同一张卡。
+- 提交成功后不要用旧 `lease_id` 重复提交同一张卡；审核中要补交产出物就按 §7 不带 `lease_id` 重交。
 
 ## 8. 卡住也要报告
 
@@ -168,6 +170,7 @@ Agent 不改状态、不改优先级、不取消任务。
 | 返工卡 | 只改被指出的原因，逐条回应 |
 | 租约 | 心跳托管的卡不碰续租；手动领的卡到期前自己续 |
 | 交付 | `echuan_task_report` + 四段式；成功后不重复提交 |
+| 审核中补交 | 内容字段用 `echuan_task_update` 改；产出物不带 `lease_id` 重交（不消耗 `attempt`） |
 | 大文档 | 已完成轮次后用 `subagent_fork`；Work Order + `material_id`；子 agent 只写文件 |
 | 卡住 | 用同一工具报告卡点，不静默失败 |
 | 验收 / 状态 | 一律不碰 |

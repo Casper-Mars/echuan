@@ -797,6 +797,44 @@ describe('方法集合：恰好 22 个 V2 方法 + 23 条 operation，无审批�
   })
 })
 
+describe('V3 客户端：report 的 lease_id 按状态可选', () => {
+  const taskBody = { task_id: 't_1', status: 'in_review' }
+
+  it('不带 lease_id：请求体里没有 lease_id 键（不是空串占位）', async () => {
+    const { calls, fetchImpl } = createFetch(() => jsonResponse(taskBody))
+    const client = createClient(config, { fetchImpl })
+
+    const result = await client.reportV3Task({ task_id: 't_1', material_id: 'm_1' })
+
+    expect(result.kind).toBe('ok')
+    expect(calls).toHaveLength(1)
+    const body = bodyOf(calls[0]!.init) as Record<string, unknown>
+    expect(body).toEqual({ task_id: 't_1', material_id: 'm_1' })
+    expect(Object.keys(body)).not.toContain('lease_id')
+  })
+
+  it('空串 / 纯空白 lease_id 等同没带，照样不发该键', async () => {
+    for (const blank of ['', '   ']) {
+      const { calls, fetchImpl } = createFetch(() => jsonResponse(taskBody))
+      const client = createClient(config, { fetchImpl })
+
+      await client.reportV3Task({ task_id: 't_1', lease_id: blank, material_id: 'm_1' })
+
+      const body = bodyOf(calls[0]!.init) as Record<string, unknown>
+      expect(Object.keys(body)).not.toContain('lease_id')
+    }
+  })
+
+  it('带 lease_id：请求体照旧含 lease_id（老调用向后兼容）', async () => {
+    const { calls, fetchImpl } = createFetch(() => jsonResponse(taskBody))
+    const client = createClient(config, { fetchImpl })
+
+    await client.reportV3Task({ task_id: 't_1', lease_id: 'l_1', material_id: 'm_1' })
+
+    expect(bodyOf(calls[0]!.init)).toEqual({ task_id: 't_1', lease_id: 'l_1', material_id: 'm_1' })
+  })
+})
+
 describe('与 openapi.yaml 一一对应', () => {
   interface YamlOperation {
     method: string

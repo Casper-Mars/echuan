@@ -1432,15 +1432,16 @@ export function createClient(
     },
 
     async reportV3Task(input) {
-      return requestJson<V3Task>(ctx, {
-        method: 'POST',
-        path: '/v1/tasks/report',
-        body: {
-          task_id: requireNonEmpty(input?.task_id, 'task_id'),
-          lease_id: requireNonEmpty(input?.lease_id, 'lease_id'),
-          material_id: requireNonEmpty(input?.material_id, 'material_id'),
-        },
-      })
+      const body: Record<string, unknown> = {
+        task_id: requireNonEmpty(input?.task_id, 'task_id'),
+        material_id: requireNonEmpty(input?.material_id, 'material_id'),
+      }
+      // `lease_id` 按状态可选：在跑（in_progress）的卡必须带；审核中（in_review）重交不能带
+      // （平台把「in_review 却带了 lease_id」判 409 lease_lost）。空串 / 空白等同没带——
+      // 绝不发空串占位，请求体里连 `lease_id` 键都不出现。
+      const leaseID = typeof input?.lease_id === 'string' ? input.lease_id.trim() : ''
+      if (leaseID !== '') body.lease_id = leaseID
+      return requestJson<V3Task>(ctx, { method: 'POST', path: '/v1/tasks/report', body })
     },
 
     async createV3Material(input) {
