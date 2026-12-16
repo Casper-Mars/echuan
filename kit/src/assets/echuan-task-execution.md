@@ -86,7 +86,7 @@
 ## 5. 字段与状态
 
 状态只由平台产生：`pending` → `in_progress` → `in_review` → `done` / `cancelled`。
-Agent 不改状态、不改优先级、不取消任务。
+Agent 不改状态、不取消任务，也不得**自行**调整优先级（不拿 `priority` 插队、不改排序口径）；按评审人 / 用户的明确要求改内容字段时是唯一的例外：`priority` 与 `title` / `description_md` / `context_md` 同门禁（`pending` / `ready` / `in_review` 可改，`in_progress` 与终态 409，见下条）。
 
 - `status` / `attempt` / `max_attempts`：尝试次数接近上限时不要整卡重写。
 - 审核中（`in_review`）的卡可以改内容字段：`title` / `description_md` / `context_md` / `priority`（`echuan_task_update`）；`in_progress`（持卡期间）与终态（`done` / `failed` / `cancelled`）平台一律 409，别等「驳回」才改。
@@ -139,7 +139,7 @@ Agent 不改状态、不改优先级、不取消任务。
 ## 9. 门禁红线
 
 - 不验收：验收结论由平台侧人工给出；agent 只陈述事实，不写「已通过验收」。
-- 不返工判定、不取消任务、不改任务状态与优先级、不自造状态流转。
+- 不返工判定、不取消任务、不改任务状态、不自造状态流转；也不得**自行**调整优先级（不拿 `priority` 插队、不改排序口径）——按评审人 / 用户的明确要求改内容字段时，`priority` 与 `title` / `description_md` / `context_md` 同门禁（`pending` / `ready` / `in_review` 可改，`in_progress` 与终态 409）。
 - 不调用任何门禁类接口。
 
 ## 10. 空结果与错误

@@ -686,10 +686,14 @@ export function formatV3Task(task: V3Task): string {
   const context = asString(task.context_md)?.trim() ?? ''
   if (context !== '') lines.push('', '上下文：', truncateText(context, WORK_ITEM_BODY_MAX_CHARS))
 
-  lines.push(
-    '下一步：交付用 `echuan_task_report`（需要 task_id + lease_id）；'
-      + '同项目其它卡用 `echuan_task_list` 看。',
-  )
+  // 「先查状态再决定怎么交」的入口：审核中的卡早已无租约（见 README 排障表），
+  // 这一步必须指向不带 lease_id 的重交，否则会照着 has 租约的口径吃 409 lease_lost。
+  const status = asString(task.status)
+  const reportHint = status === 'in_review'
+    ? '这张卡在审核中（已无租约），要补交就重交——`echuan_task_report` **不带** `lease_id`'
+      + '（追加一版产出物，状态仍 in_review、不消耗 attempt）'
+    : '交付用 `echuan_task_report`（需要 task_id + lease_id）'
+  lines.push('下一步：' + reportHint + '；同项目其它卡用 `echuan_task_list` 看。')
   return lines.join('\n')
 }
 
@@ -1037,11 +1041,17 @@ export function formatV3Renewed(
   ].join('\n')
 }
 
-/** 交报告成功：回显 task_id / material_id 与平台状态（待验收，或免审类型直接 done）。 */
+/**
+ * 交报告成功：回显 task_id / material_id 与平台状态（待验收，或免审类型直接 done）。
+ *
+ * `resubmitted`：这次是审核中「不带 `lease_id` 的重交」而不是首次交付——下一步要跟着换口径，
+ * 否则会和同一条回显里的「审核中重交」补充行互为反义（重交后照样可以再补交，不用等结论）。
+ */
 export function formatV3Reported(input: {
   task_id: string
   material_id: string
   status: string | undefined
+  resubmitted?: boolean
 }): string {
   // 免审类型（`flow.kinds[].skipReview: true`）交付时平台直接记 done、不建评审：
   // 标题与下一步都得跟着回包状态走，否则「已归档」的任务还会被提示去等验收。
@@ -1055,7 +1065,9 @@ export function formatV3Reported(input: {
     `- 平台状态：${v3TaskStatusLabel(input.status)}`,
     done
       ? '下一步：无需等待验收；若该类型需要人工验收，请在 flow.kinds 里把 skipReview 改为 false 后重启平台。'
-      : '下一步：等待平台验收结论；不要再用旧 lease_id 重复提交同一张卡的结果。',
+      : input.resubmitted === true
+        ? '下一步：状态仍是待验收（in_review）；要再补交继续不带 `lease_id` 重交即可，不必等评审结论（重交不消耗 attempt）。'
+        : '下一步：等待平台验收结论；不要再用旧 lease_id 重复提交同一张卡的结果。',
   ].join('\n')
 }
 

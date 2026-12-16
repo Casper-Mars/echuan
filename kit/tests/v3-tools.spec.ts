@@ -116,7 +116,12 @@ describe('V3 写工具', () => {
     expect(sent).toEqual({ task_id: 't_1', material_id: 'm_1' })
     expect(Object.keys(sent)).not.toContain('lease_id')
     expect(result).toMatchObject({ kind: 'reported', resubmitted: true })
-    expect(String((result as any).text)).toContain('审核中重交')
+    const text = String((result as any).text)
+    expect(text).toContain('审核中重交')
+    // 重交回显的「下一步」必须与上面那行补充说明同口径（再补交继续不带 lease_id），
+    // 不能再写「等待平台验收结论 / 不要再用旧 lease_id 重复提交」——那两句对重交是反义。
+    expect(text).toContain('要再补交继续不带 `lease_id` 重交即可')
+    expect(text).not.toContain('等待平台验收结论')
   })
 
   it.each(['in_progress', 'done', 'cancelled'])(
@@ -705,6 +710,34 @@ describe('V3 读工具：成功即非空中文文本', () => {
     expect(text).toContain('任务正文')
     expect(text).toContain('描述')
     expect(text).toContain('lease_id=l_1')
+  })
+
+  // 「先查状态再决定怎么交」的入口：审核中的卡已无租约，下一步必须指向不带 lease_id 的重交，
+  // 否则 agent 会照着「需要 task_id + lease_id」去吃 409 lease_lost。
+  it('task_get 的下一步按状态分流：in_review 指向无租约重交，in_progress 仍要 lease_id', async () => {
+    const getV3Task = vi.fn().mockResolvedValue(ok({ ...task, status: 'in_review', lease_id: null, lease_until: null }))
+    const { byName } = buildOptions({ getV3Task })
+
+    const { text } = await runAndRender(byName, 'echuan_task_get', { id: 't_1' })
+    expect(text).toContain('待验收（in_review）')
+    expect(text).toContain('这张卡在审核中（已无租约），要补交就重交')
+    expect(text).toContain('`echuan_task_report` **不带** `lease_id`')
+    expect(text).toContain('不消耗 attempt')
+    expect(text).not.toContain('需要 task_id + lease_id')
+
+    const getV3TaskInProgress = vi.fn().mockResolvedValue(ok({ ...task, status: 'in_progress', lease_id: 'l_1' }))
+    const { byName: byName2 } = buildOptions({ getV3Task: getV3TaskInProgress })
+    const { text: text2 } = await runAndRender(byName2, 'echuan_task_get', { id: 't_1' })
+    expect(text2).toContain('进行中（in_progress）')
+    expect(text2).toContain('下一步：交付用 `echuan_task_report`（需要 task_id + lease_id）')
+    expect(text2).not.toContain('要补交就重交')
+
+    // 其它状态按今天口径（不编造「无租约重交」的入口）。
+    const getV3TaskReady = vi.fn().mockResolvedValue(ok({ ...task, status: 'ready' }))
+    const { byName: byName3 } = buildOptions({ getV3Task: getV3TaskReady })
+    const { text: text3 } = await runAndRender(byName3, 'echuan_task_get', { id: 't_1' })
+    expect(text3).toContain('下一步：交付用 `echuan_task_report`（需要 task_id + lease_id）')
+    expect(text3).toContain('同项目其它卡用 `echuan_task_list` 看。')
   })
 
   it('project_get 渲染项目上下文', async () => {

@@ -168,6 +168,21 @@ describe('正文协议事实可检索', () => {
     expect(content).toContain('审核中的卡误带旧 `lease_id` 吃 409 `lease_lost`')
     expect(content).toContain('按 §7 不带 `lease_id` 重交即可')
   })
+
+  it('优先级红线与可改字段同口径（方案 §2 的 priority 在可改字段里）', () => {
+    // 服务端已放行 priority，红线就不能写成「不改优先级」：改成「不得自行调整」，
+    // 并补上「按评审人 / 用户的明确要求改内容字段时同门禁」。§5 与 §9 两处都要改。
+    const hits = content.split('也不得**自行**调整优先级').length - 1
+    expect(hits).toBe(2)
+    expect(content).toContain(
+      '审核中（`in_review`）的卡可以改内容字段：`title` / `description_md` / `context_md` / `priority`',
+    )
+    expect(content).toContain('按评审人 / 用户的明确要求改内容字段')
+    expect(content).not.toContain('Agent 不改状态、不改优先级、不取消任务')
+    expect(content).not.toContain('不改任务状态与优先级')
+    // 红线本身还得在（不取消 / 不改任务状态）。
+    expect(content).toContain('不取消任务、不改任务状态')
+  })
 })
 
 describe('编排 / 结算两段协议（0.9.0，方案 §7.3 / §7.4）', () => {

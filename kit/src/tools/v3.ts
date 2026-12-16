@@ -370,8 +370,16 @@ export function createV3WriteTools(options: EchuanToolOptions): ToolDefinition[]
           }
         }
 
-        const lines = [formatV3Reported({ task_id: taskID, material_id: materialID, status: result.data.status })]
-        if (leaseID === '') {
+        // 不带 lease_id = 审核中的重交（不是首次交付）：下一步文案由 formatV3Reported 按这个标志换口径，
+        // 不能与下面这行补充说明互相打架。
+        const resubmitted = leaseID === ''
+        const lines = [formatV3Reported({
+          task_id: taskID,
+          material_id: materialID,
+          status: result.data.status,
+          resubmitted,
+        })]
+        if (resubmitted) {
           lines.push('- 审核中重交：追加一版产出物，任务仍是 in_review、不消耗 attempt（评审看最新那版）')
         }
         if (briefMaterialID !== undefined) {
@@ -381,7 +389,7 @@ export function createV3WriteTools(options: EchuanToolOptions): ToolDefinition[]
         }
         return {
           kind: 'reported',
-          ...(leaseID === '' ? { resubmitted: true } : {}),
+          ...(resubmitted ? { resubmitted: true } : {}),
           task: result.data,
           brief_material_id: briefMaterialID,
           brief_error: briefError,
