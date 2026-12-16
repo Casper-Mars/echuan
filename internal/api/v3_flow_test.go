@@ -362,6 +362,17 @@ func TestUnknownKindRendersAsNumber(t *testing.T) {
 
 // ── issue #297 全链路：审核中改字段 + 重交 + 通过按所带版本记账 ──────────────
 
+// countDecisionsForVersion counts the gate decision rows of one task that record
+// the given material version — the direct read of gate_decisions.material_id that
+// both the #297 full chain here and the decide guard matrix in
+// v3_error_matrix_api_test.go assert on, so the join text exists once.
+func countDecisionsForVersion(t *testing.T, a *apiServer, taskID, materialID string) int {
+	t.Helper()
+	return countRows(t, a, `
+		SELECT COUNT(*) FROM gate_decisions gd JOIN materials m ON m.id = gd.material_id
+		 WHERE gd.task_id = ? AND m.material_id = ?`, taskID, materialID)
+}
+
 // TestReviewInProgressFullChain is the one end-to-end chain of the in_review
 // contract (design v1.1 §11.1: internal/api / v3_flow_test.go, §8.1): claim →
 // report → in_review → PATCH → resubmit without a lease → decide with the old
@@ -517,24 +528,22 @@ func TestReviewInProgressFullChain(t *testing.T) {
 	if n := countRows(t, a, "SELECT COUNT(*) FROM gate_decisions WHERE task_id = ?", taskID); n != 1 {
 		t.Errorf("gate_decisions after the approval = %d, want 1", n)
 	}
-	if n := countRows(t, a, `
-		SELECT COUNT(*) FROM gate_decisions gd JOIN materials m ON m.id = gd.material_id
-		 WHERE gd.task_id = ? AND m.material_id = ?`, taskID, v2); n != 1 {
+	if n := countDecisionsForVersion(t, a, taskID, v2); n != 1 {
 		t.Errorf("decisions recording %s = %d, want 1 (the version carried at approval)", v2, n)
 	}
-	if n := countRows(t, a, `
-		SELECT COUNT(*) FROM gate_decisions gd JOIN materials m ON m.id = gd.material_id
-		 WHERE gd.task_id = ? AND m.material_id = ?`, taskID, v1); n != 0 {
+	if n := countDecisionsForVersion(t, a, taskID, v1); n != 0 {
 		t.Errorf("decisions recording the superseded %s = %d, want 0", v1, n)
 	}
 
 	// 7. §8.2 row "approve first": the card is done now, so a resubmission that
 	//    arrives afterwards reads a status that is not in_review, answers 409
 	//    lease_lost and leaves no attachment behind.
-	outputCounts := `
+	// outputCountQuery is the query text, not a count; the count is read through
+	// countRows below, before and after the refused late resubmission.
+	outputCountQuery := `
 		SELECT COUNT(*) FROM attachments a JOIN tasks t ON t.id = a.task_id
 		 WHERE t.task_id = ? AND a.role = ?`
-	outputsBefore := countRows(t, a, outputCounts, taskID, enum.Output)
+	outputsBefore := countRows(t, a, outputCountQuery, taskID, enum.Output)
 	late := deliverMaterial(t, a, "# 迟到的交付")
 	resp, payload = a.do(t, http.MethodPost, "/v1/tasks/report", map[string]any{
 		"task_id": taskID, "material_id": late,
@@ -545,7 +554,7 @@ func TestReviewInProgressFullChain(t *testing.T) {
 	if body := decodeBody[ErrorBody](t, payload); body.Code != "lease_lost" {
 		t.Errorf("resubmit after the approval: code = %q, want lease_lost", body.Code)
 	}
-	if n := countRows(t, a, outputCounts, taskID, enum.Output); n != outputsBefore {
+	if n := countRows(t, a, outputCountQuery, taskID, enum.Output); n != outputsBefore {
 		t.Errorf("output attachments after the late resubmission = %d, want the untouched %d", n, outputsBefore)
 	}
 	if got := cardOf(t, a, taskID).Status; got != enum.Done {

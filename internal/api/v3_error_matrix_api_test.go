@@ -622,7 +622,7 @@ func TestDecideApproveVersionGuardMatrix(t *testing.T) {
 	if got := decodeBody[v3TaskResponse](t, payload).Status; got != enum.Done {
 		t.Errorf("status after the approval = %s, want done", got)
 	}
-	if n := countRows(t, a, "SELECT COUNT(*) FROM gate_decisions gd JOIN materials m ON m.id = gd.material_id WHERE gd.task_id = ? AND m.material_id = ?", card.TaskID, v2); n != 1 {
+	if n := countDecisionsForVersion(t, a, card.TaskID, v2); n != 1 {
 		t.Errorf("decisions recording %s = %d, want 1", v2, n)
 	}
 }
