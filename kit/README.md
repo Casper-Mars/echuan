@@ -215,7 +215,9 @@ dsh plugin --profile <name> add ./dsh-echuan-0.9.0.tgz
 | `@casper-mars/dsh-echuan/tools/requester` | 17 个（10 读 + 7 写） | 不含 claim / renew / product_create / product_update |
 | `@casper-mars/dsh-echuan/tools/readonly` | 10 个只读 | `READ_TOOL_NAMES` |
 
-档位在 preset 作用域内的做法是：注册本档名单（同名以档位为准）**并**调一次 `ctx.tools.restrict({ allow })`，把宿主注册的其余工具在这个 preset 隐藏（两者同一个 effect，卸载时一并注销）。只靠同名遮蔽不够——不同名的全局工具会被继承，挂 `tools/readonly` 的 preset 会看到 10 + 11 = 21 个。`allow` 由「档位名单 ∩ 未排除的名字」现算，所以被 `exclude` 裁掉的工具不会让 `restrict` 判 unknown。
+档位在 preset 作用域内的做法是：注册本档名单（同名以档位为准）**并**调一次 `ctx.tools.restrict({ deny })`，**只隐藏不在本档的 echuan 工具**（`deny` = 全量 21 个 − `exclude` − 本档名单；被 `exclude` 裁掉的不写进去，否则 restrict 判 unknown）。两者同一个 effect，卸载时一并注销。只靠同名遮蔽不够——不同名的全局 echuan 工具会被继承，挂 `tools/readonly` 的 preset 会看到 10 + 11 = 21 个。
+
+**preset 自己挂的非 echuan 工具（bash / fs / jobs / skill / todo / subagent…）不受收窄影响**——它们既不在 `deny` 里，也不依赖同名遮蔽；`tools/readonly` 的 preset 里模型照样看得到并调用这些工具。这里**不能用 `allow`**：`restrict()` 的作用范围是 viewing scope 继承到的全部工具（全局层 + 整条祖先 scope 层），而 preset 自己的插件就注册在 preset 层、agent 的父 scope 正是 preset 层，`allow` 会把它们一起掩掉。restrict 的这条语义与推导线在 `kit/src/tools/profile.ts` 的注释里（唯一正文）。
 
 ```yaml
 # 在 preset 的 plugins 里挂档位（不是 profile 顶层）
@@ -228,7 +230,7 @@ dsh plugin --profile <name> add ./dsh-echuan-0.9.0.tgz
         name: '@casper-mars/dsh-echuan/tools/readonly'
 ```
 
-⚠️ **顶层挂载从「可用」变成「启动报错」（0.14.0 的行为变更）**：宿主已占住全局层这 21 个名字，把 `tools/leader` / `tools/requester` / `tools/readonly` 挂在 **profile 顶层**（不在 preset 的 `plugins` 里）会启动失败，报错文案指向「把 `tools/*` 挂进 preset」，**不会**静默退化成 21 个工具。迁移：把这一行从 profile 顶层移到目标 preset 的 `plugins` 下；不再需要收窄的 preset 直接删掉这行（宿主已全局注册）；已挂在 preset 里的三档不用改。
+⚠️ **顶层挂载从「可用」变成「启动报错」（0.14.0 的行为变更）**：宿主已占住全局层这 21 个名字，把 `tools/leader` / `tools/requester` / `tools/readonly` 挂在 **profile 顶层**（不在 preset 的 `plugins` 里）会启动报错，报错文案指向「把 `tools/*` 挂进 preset」（例：`dsh-echuan 的档位子路径 tools/readonly 只能挂在 preset 的 plugins 里，不能挂在 profile 顶层…请把 tools/readonly 挂进 preset——把这一行从 profile 顶层移到目标 preset 的 plugins 下`），**不会**静默退化成 21 个工具。依据：在隔离 profile（临时 `DSH_HOME` + npm 安装的 dsh 0.3.0-rc.3，只装 kit + 顶层 `tools/readonly` 行）实测——dsh 启动诊断把该行标为未激活（`dsh: warning: 2 entries did not activate` → `echuan-tools-readonly (@casper-mars/dsh-echuan/tools/readonly): Error: …`），文案含上述报错。注意 dsh 对插件激活失败是「记录报错 + 继续启动」，不会让进程非 0 退出——这不是静默退化，而是这一行没有激活。迁移：把这一行从 profile 顶层移到目标 preset 的 `plugins` 下；不再需要收窄的 preset 直接删掉这行（宿主已全局注册）；已挂在 preset 里的三档不用改。
 
 `exclude` 是 **profile 级全局裁剪**：只裁工具、不裁技能（2 份技能始终注册），对本 profile 的所有 preset 生效。过滤只发生在**注册层**——工具定义、参数校验与平台 HTTP 契约都不变，心跳 / 派单也不受影响。
 

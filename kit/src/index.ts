@@ -7,7 +7,8 @@
  * - host **在全局层注册全量 21 个工具**（11 写 + 10 读；`exclude` 先裁掉的名字不进全局层），
  *   并在**同一个同步续体**里先注册工具、再 `provide` `echuan` 服务；preset 子路径
  *   `tools/leader`（21 个）、`tools/requester`（17 个）与 `tools/readonly`（10 个只读）
- *   只是 preset 作用域内的**可选收窄**（同名以档位为准 + `ctx.tools.restrict` 隐藏其余宿主工具）；
+ *   只是 preset 作用域内的**可选收窄**（同名以档位为准 + `ctx.tools.restrict({ deny })` 只隐藏
+ *   不在本档的 echuan 工具，preset 自己挂的 bash / fs 等不受影响；语义与理由见 tools/profile.ts）；
  *   工具只调平台契约、不提供审批/驳回/取消动作；
  * - 静态并列注册 2 个技能——`echuan-task-execution`（派单开工 / 读上下文 / 汇报 / 续租 /
  *   门禁禁区）与 `echuan-project-setup`（项目立项判断：要不要上平台 / 建在哪儿 / 建哪几张卡 /
@@ -191,7 +192,8 @@ export function apply(ctx: Context, config?: ConfigInput): void {
   // host 注册全量工具并 provide 共享服务。**注册顺序是硬约束**：必须在同一个同步续体里
   // 先 registerEchuanTools（全局层 21 个，exclude 已剔除的名字除外）、再 provide `echuan`；
   // 两者之间不得 await。preset 三档 inject ['tools','echuan']，只在 echuan 就绪后 apply，
-  // 那时全局名单一定已建好，`ctx.tools.restrict({ allow })` 才不会把 allow 里的名字判成 unknown。
+  // 那时全局名单一定已建好，`ctx.tools.restrict({ deny })` 才不会把 deny 里的名字判成 unknown。
+  // 三档在 preset 内怎么收窄（为什么用 deny 不用 allow）见 tools/profile.ts。
   ctx.effect(() => {
     let disposed = false
     let disposeTools: (() => void) | undefined
@@ -234,8 +236,9 @@ export function apply(ctx: Context, config?: ConfigInput): void {
       const offTools = disposeTools
       disposeService = undefined
       disposeTools = undefined
-      offService?.()
+      // 后注册的先注销：工具先于 echuan 服务撤掉（服务在时工具面已完整，反之会留半截）。
       offTools?.()
+      offService?.()
     }
   }, 'echuan.service()')
 
