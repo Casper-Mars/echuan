@@ -415,7 +415,7 @@ paths:
       tags: [tasks]
       responses:
         '200': { description: updated }
-        '400': { description: 'invalid_argument — missing `id`, a body with none of the four fields, or a blank `title`' }
+        '400': { description: 'invalid_argument — missing `id` (the task id is the `?id=` query parameter), a body with none of the four fields, or a blank `title`' }
         '404': { description: not_found }
         '409': { description: 'conflict — the task is `in_progress` or terminal (`done` / `failed` / `cancelled`); a card under review is editable, not a conflict' }
     delete:
