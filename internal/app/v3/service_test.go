@@ -172,7 +172,7 @@ func TestReportAndDecide(t *testing.T) {
 		t.Fatalf("Claim: %v", err)
 	}
 
-	reported, err := svc.Report(context.Background(), "t_a", *task.LeaseID, materialID)
+	reported, err := svc.Report(context.Background(), "t_a", *task.LeaseID, materialID, "")
 	if err != nil {
 		t.Fatalf("Report: %v", err)
 	}
@@ -192,7 +192,7 @@ func TestReportAndDecide(t *testing.T) {
 	}
 
 	// A second report on the released lease is a conflict.
-	if _, err := svc.Report(context.Background(), "t_a", *task.LeaseID, materialID); StatusOf(err) != 409 {
+	if _, err := svc.Report(context.Background(), "t_a", *task.LeaseID, materialID, ""); StatusOf(err) != 409 {
 		t.Fatalf("second report = %d (%v), want 409", StatusOf(err), err)
 	}
 
@@ -227,7 +227,7 @@ func TestDecideReject(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Claim: %v", err)
 	}
-	if _, err := svc.Report(context.Background(), "t_a", *task.LeaseID, materialID); err != nil {
+	if _, err := svc.Report(context.Background(), "t_a", *task.LeaseID, materialID, ""); err != nil {
 		t.Fatalf("Report: %v", err)
 	}
 
@@ -376,7 +376,7 @@ func TestLatestOutputSkipsContext(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Claim: %v", err)
 	}
-	if _, err := svc.Report(context.Background(), "t_ctx", *task.LeaseID, artifactID); err != nil {
+	if _, err := svc.Report(context.Background(), "t_ctx", *task.LeaseID, artifactID, ""); err != nil {
 		t.Fatalf("Report: %v", err)
 	}
 

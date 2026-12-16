@@ -48,6 +48,25 @@ var (
 	// actually available to lease: a busy worker facing an empty queue keeps the
 	// ordinary 204 "no work".
 	ErrWorkerBusy = errors.New("v3: worker already holds a task")
+	// ErrReviewMaterialMissing reports an approval of an in_review card that has
+	// a current output, while the request named no material at all: the reviewer
+	// has to say which version they are approving (in_review design §4.2). The
+	// application layer answers it as 400 invalid_argument on the material_id
+	// field.
+	//
+	// Declared by the report/resubmission task (design §5 item 3) so the whole
+	// sentinel set of the in_review change lands in one place; the decide guard
+	// that raises it belongs to the decide material_id task, and nothing raises
+	// it yet.
+	ErrReviewMaterialMissing = errors.New("v3: review material missing")
+	// ErrReviewMaterialStale reports an approval whose material_id is not the
+	// card's current output: the version the reviewer looked at has been
+	// replaced by a resubmission (§4.2). The application layer answers it as 409
+	// invalid_version and names the version that is current.
+	//
+	// Declared here with ErrReviewMaterialMissing; raised only by the decide
+	// material_id guard, never by the report path.
+	ErrReviewMaterialStale = errors.New("v3: review material stale")
 )
 
 // Project is one row of projects.
