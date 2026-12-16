@@ -34,5 +34,8 @@ claim 的 409 全是 `code=conflict`，原因只能读 message；阶段闸门的
 ## 租约与结清
 
 - 续租 `POST /v1/tasks/lease`：`lease_id` 不变，只延到期时间；`lease lost` 后旧结果不能再提交。
-- 报告 `POST /v1/tasks/report`：转 `in_review`，释放租约与 worker 指针。
+- 报告 `POST /v1/tasks/report` 的 `lease_id` **按状态**要求，不是按请求（先读任务再判，见 `internal/app/v3/service.go#Report`）：
+  - `in_progress` 交付：`lease_id` 必填且匹配 → 转 `in_review`、释放租约与 worker 指针；缺 `lease_id` 是 `400 invalid_argument`（`details.field=lease_id`），不匹配是 `409 lease_lost`。
+  - `in_review` 且**无** `lease_id` = **重交**：追加一版 `role=output` 附件，**状态不动、仍在 `in_review`、租约三列仍 NULL、不消耗 `attempt`**，写一条 `reported` 事件（`detail_json` 带 `resubmitted:true`，`actor` 取 `X-Actor`）。不必走「驳回 → 重领 → 再交」（`internal/store/v3/lifecycle.go#ReportTaskWithOutput`）。
+  - `in_review` 带 `lease_id` → 仍 `409 lease_lost`（刻意的：老客户端用旧租约重试交付不会静默变成新版本）；其余状态 `pending` / `ready` / `done` / `failed` / `cancelled` 一律 `409 lease_lost`。
 - **没有单任务取消/失败路由**：停一张在跑的卡只能 `POST /v1/projects/close?force=1`。
