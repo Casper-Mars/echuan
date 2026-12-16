@@ -316,8 +316,10 @@ func cardIn(t *testing.T, st *storedb.Store, state enum.TaskStatus) int64 {
 	case enum.Done:
 		createReady()
 		deliver()
+		// The approval names the delivered version: the decide guard (issue #297
+		// §4.2) requires material_id once the card has output.
 		if _, err := DecideTask(ctx, st, DecideInput{
-			TaskID: "t_x", Decision: enum.Approve, DecidedBy: "cto", Now: testNow,
+			TaskID: "t_x", Decision: enum.Approve, MaterialID: &delivered, DecidedBy: "cto", Now: testNow,
 		}); err != nil {
 			t.Fatalf("approve: %v", err)
 		}

@@ -184,7 +184,7 @@ func TestUpdateTaskInReviewSucceedsAndInProgressConflicts(t *testing.T) {
 			started.Title, started.Status)
 	}
 
-	reported, err := svc.Report(context.Background(), "t_a", *claimed.LeaseID, materialID)
+	reported, err := svc.Report(context.Background(), "t_a", *claimed.LeaseID, materialID, "")
 	if err != nil {
 		t.Fatalf("Report: %v", err)
 	}
