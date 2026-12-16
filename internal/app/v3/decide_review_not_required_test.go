@@ -34,7 +34,7 @@ func TestDecideOnNoReviewKindIsRefused(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Claim: %v", err)
 	}
-	reported, err := svc.Report(context.Background(), "t_dev", *task.LeaseID, materialID)
+	reported, err := svc.Report(context.Background(), "t_dev", *task.LeaseID, materialID, "")
 	if err != nil {
 		t.Fatalf("Report: %v", err)
 	}

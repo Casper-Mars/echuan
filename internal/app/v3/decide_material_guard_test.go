@@ -30,7 +30,7 @@ func decideSeedReported(t *testing.T, svc *Service, st *storedb.Store, taskID, m
 	if claimed.LeaseID == nil {
 		t.Fatalf("card %s has no lease", taskID)
 	}
-	if _, err := svc.Report(ctx, taskID, *claimed.LeaseID, materialID); err != nil {
+	if _, err := svc.Report(ctx, taskID, *claimed.LeaseID, materialID, "agent-1"); err != nil {
 		t.Fatalf("Report: %v", err)
 	}
 }

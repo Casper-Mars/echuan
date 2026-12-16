@@ -39,7 +39,7 @@ func approveCard(t *testing.T, svc *Service, st *storedb.Store, workerID, taskID
 		t.Fatalf("card %s has no lease", taskID)
 	}
 	materialID := createMaterial(t, svc, "m_"+taskID)
-	if _, err := svc.Report(ctx, taskID, *claimed.LeaseID, materialID); err != nil {
+	if _, err := svc.Report(ctx, taskID, *claimed.LeaseID, materialID, ""); err != nil {
 		t.Fatalf("report %s: %v", taskID, err)
 	}
 	_, err = svc.Decide(ctx, DecideRequest{
@@ -288,7 +288,7 @@ func TestAutoSettleRunsOnTheNoReviewDelivery(t *testing.T) {
 		t.Fatalf("claim: %v", err)
 	}
 	materialID := createMaterial(t, svc, "m_t_dev")
-	delivered, err := svc.Report(context.Background(), "t_dev", *claimed.LeaseID, materialID)
+	delivered, err := svc.Report(context.Background(), "t_dev", *claimed.LeaseID, materialID, "")
 	if err != nil {
 		t.Fatalf("report: %v", err)
 	}

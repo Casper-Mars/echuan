@@ -142,3 +142,77 @@ func TestUpdateProjectPartialKeepsUnsuppliedFields(t *testing.T) {
 		t.Fatalf("blank name = %v, want 400", err)
 	}
 }
+
+// TestUpdateTaskInReviewSucceedsAndInProgressConflicts is issue #297 §11.1 at the
+// use-case layer: the store widened its status gate for in_review, so UpdateTask
+// must carry that through (fields written, status untouched) while a card in a
+// worker's hands still answers 409 conflict and writes nothing.
+func TestUpdateTaskInReviewSucceedsAndInProgressConflicts(t *testing.T) {
+	now := testClock
+	svc, st := newTestService(t, &now)
+	projectID := seedProject(t, st, "APP")
+	if _, err := svc.CreateTask(context.Background(), CreateTaskRequest{
+		ProjectID: projectID, TaskID: "t_a", Kind: enum.Dev, Title: "原",
+		DescriptionMD: "原描述", ContextMD: "原上下文", Priority: 7,
+	}); err != nil {
+		t.Fatalf("CreateTask: %v", err)
+	}
+	seedWorker(t, st, "w1")
+	materialID := createMaterial(t, svc, "m_v1")
+	claimed, err := svc.Claim(context.Background(), "w1", enum.Dev)
+	if err != nil {
+		t.Fatalf("Claim: %v", err)
+	}
+
+	// in_progress: the content is in a worker's hands, so the patch stays a 409
+	// conflict and writes nothing.
+	_, err = svc.UpdateTask(context.Background(), UpdateTaskRequest{
+		TaskID: "t_a", Title: strPtr("worker-hands"),
+	})
+	if got := StatusOf(err); got != 409 {
+		t.Fatalf("UpdateTask in_progress = %d (%v), want 409", got, err)
+	}
+	if code := CodeOf(err); code != "conflict" {
+		t.Fatalf("in_progress code = %q, want conflict", code)
+	}
+	started, err := svc.GetTask(context.Background(), "t_a")
+	if err != nil {
+		t.Fatalf("GetTask: %v", err)
+	}
+	if started.Title != "原" || started.Status != enum.InProgress {
+		t.Fatalf("rejected patch wrote: title=%q status=%s, want 原 / in_progress",
+			started.Title, started.Status)
+	}
+
+	reported, err := svc.Report(context.Background(), "t_a", *claimed.LeaseID, materialID, "")
+	if err != nil {
+		t.Fatalf("Report: %v", err)
+	}
+	if reported.Status != enum.InReview {
+		t.Fatalf("status after report = %s, want in_review", reported.Status)
+	}
+
+	updated, err := svc.UpdateTask(context.Background(), UpdateTaskRequest{
+		TaskID: "t_a", Title: strPtr("审核中改标题"),
+	})
+	if err != nil {
+		t.Fatalf("UpdateTask in_review: %v", err)
+	}
+	if updated.Title != "审核中改标题" || updated.Status != enum.InReview {
+		t.Fatalf("task = %+v, want title 审核中改标题 and status in_review", updated)
+	}
+	if updated.DescriptionMD != "原描述" || updated.ContextMD != "原上下文" || updated.Priority != 7 {
+		t.Fatalf("description_md=%q context_md=%q priority=%d, want the stored values",
+			updated.DescriptionMD, updated.ContextMD, updated.Priority)
+	}
+
+	cleared, err := svc.UpdateTask(context.Background(), UpdateTaskRequest{
+		TaskID: "t_a", Priority: intPtr(0),
+	})
+	if err != nil {
+		t.Fatalf("UpdateTask in_review priority 0: %v", err)
+	}
+	if cleared.Priority != 0 || cleared.Title != "审核中改标题" || cleared.Status != enum.InReview {
+		t.Fatalf("task = %+v, want priority cleared, title kept and status in_review", cleared)
+	}
+}

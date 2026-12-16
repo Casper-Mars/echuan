@@ -53,11 +53,19 @@ var (
 	// which version they read. The application layer answers 400 invalid_argument
 	// with details.field=material_id. Reject never raises it.
 	ErrReviewMaterialRequired = errors.New("v3: approve requires material_id")
+	// ErrReviewMaterialMissing was declared by the report/resubmission card for
+	// the same refusal (in_review design §5 item 3). The decide material_id guard
+	// raises ErrReviewMaterialRequired, so nothing raises this name yet; it is kept
+	// so neither card's sentinel set is dropped in the merge, and the two names
+	// still need reconciling.
+	ErrReviewMaterialMissing = errors.New("v3: review material missing")
 	// ErrReviewMaterialStale reports an approve whose material_id is not the
-	// card's current artifact output (issue #297 §4.2): the artifact was replaced
-	// after the reviewer read it. The message carries the current material_id so
-	// the reviewer can refresh and approve that version; the application layer
-	// answers 409 invalid_version.
+	// card's current artifact output (issue #297 §4.2): the version the reviewer
+	// read has been replaced by a resubmission. The message carries the current
+	// material_id so the reviewer can refresh and approve that version; the
+	// application layer answers 409 invalid_version. Both cards declared this one
+	// sentinel; it is raised only by the decide material_id guard, never by the
+	// report path.
 	ErrReviewMaterialStale = errors.New("v3: approve material is not the current output")
 )
 
