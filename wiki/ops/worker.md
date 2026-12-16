@@ -38,4 +38,6 @@ claim 的 409 全是 `code=conflict`，原因只能读 message；阶段闸门的
   - `in_progress` 交付：`lease_id` 必填且匹配 → 转 `in_review`、释放租约与 worker 指针；缺 `lease_id` 是 `400 invalid_argument`（`details.field=lease_id`），不匹配是 `409 lease_lost`。
   - `in_review` 且**无** `lease_id` = **重交**：追加一版 `role=output` 附件，**状态不动、仍在 `in_review`、租约三列仍 NULL、不消耗 `attempt`**，写一条 `reported` 事件（`detail_json` 带 `resubmitted:true`，`actor` 取 `X-Actor`）。不必走「驳回 → 重领 → 再交」（`internal/store/v3/lifecycle.go#ReportTaskWithOutput`）。
   - `in_review` 带 `lease_id` → 仍 `409 lease_lost`（刻意的：老客户端用旧租约重试交付不会静默变成新版本）；其余状态 `pending` / `ready` / `done` / `failed` / `cancelled` 一律 `409 lease_lost`。
+  - **结算卡除外**：`task.Kind` 是结算的类型在两道状态判之后**先**进 settlement 分支，所以它的**租约不匹配**、以及其余状态的租约拒绝都是 `409 conflict`（不是 `lease_lost`）；只有「`in_progress` 缺 `lease_id` 仍 `400`」「`in_review` 带租约仍 `409 lease_lost`」这两个在 kind 之前判的分支保住共享码——结算卡交付即 `done`、永远不进 `in_review`，后一格不可达（`internal/app/v3/gate.go#reportSettle`）。
+  - 重交为什么不消耗 `attempt`、为什么状态留在 `in_review`、以及 `X-Actor` 只留痕不鉴权，正文在 [in-review](../concepts/in-review.md)——本页只留运维操作口径，不写第二份不变量正文。
 - **没有单任务取消/失败路由**：停一张在跑的卡只能 `POST /v1/projects/close?force=1`。

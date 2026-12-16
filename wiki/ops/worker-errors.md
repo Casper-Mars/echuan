@@ -12,8 +12,8 @@
 |---|---|---|---|
 | 400 | `invalid_argument` | 字段缺失/类型错/未知字段、枚举非法、驳回不带 `reason`、心跳缺 `worker_id`、`approve` 缺 `material_id`（`details.field=material_id`）、`in_progress` 的报告缺 `lease_id`（`details.field=lease_id`） | 改请求，别重试原 body |
 | 400 | `platform_kind` | 手建 `orchestrate`/`settle` | 平台类型只由平台在阶段转移时建 |
-| 409 | `conflict` | 租约丢失（**续租** `POST /v1/tasks/lease` 走这条）、非法任务迁移、未结清关闭、claim 时未注册或已持卡 | **原因只能读 message**，再决定重新领卡还是先心跳 |
-| 409 | `lease_lost` | `report` 的全部租约拒绝：`in_progress` 租约不匹配、`in_review` 带 `lease_id` 重交、`pending` / `ready` / `done` / `failed` / `cancelled` 上报 | 别原样重试；审核中重交要把 `lease_id` 去掉，凭 code 区分就够，不用读 message |
+| 409 | `conflict` | 租约丢失（**续租** `POST /v1/tasks/lease` 走这条）、**结算卡的 `report` 租约拒绝**（settlement 分支答这条，已知差异）、非法任务迁移、未结清关闭、claim 时未注册或已持卡 | **原因只能读 message**，再决定重新领卡还是先心跳 |
+| 409 | `lease_lost` | `report` 的租约拒绝（**结算卡除外**：结算卡走 settlement 分支，答 `conflict`）：`in_progress` 租约不匹配、`in_review` 带 `lease_id` 重交、`pending` / `ready` / `done` / `failed` / `cancelled` 上报，另有免审类型的同类拒绝 | 别原样重试；审核中重交要把 `lease_id` 去掉，凭 code 区分就够，不用读 message |
 | 409 | `invalid_version` | `approve` 带的 `material_id` 不是该卡的当前正文输出（评审期间被重交过） | 刷新任务重读最新输出，按消息里给的那版 `material_id` 重新通过；`reject` 不受此限 |
 | 409 | `settle_invalid` | 结算正文非法/缺 `handoff_md`/阶段解析不到 | 用**同一个 `lease_id`** 重交，不要重新领 |
 | 409 | `settle_required` / `settle_no_review` | 推进前没结算 / 对结算任务调 decide | 先派结算；结算不走评审 |
@@ -24,6 +24,8 @@
 | 204 | — | claim 无卡、心跳/关闭/重开/删除成功 | 都不是错误 |
 
 心跳只回 204 或 400，**永远不返回 409**。
+
+表里 `lease_lost` / `invalid_version` / `approve` 缺 `material_id` 这几行的口径与「为什么」（重交为什么走 report、为什么不消耗 `attempt`、为什么按 `material_id` 绑定被评审版本而不是 `If-Match`）正文在 [in-review](../concepts/in-review.md)，本页只留处置列，不写第二份不变量正文。
 
 ## 「看板有卡，claim 却 204」
 

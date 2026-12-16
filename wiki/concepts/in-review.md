@@ -21,12 +21,14 @@
 | `in_review` | 非空 | `409 lease_lost`（刻意的：老客户端拿旧租约重试交付，不许静默变成新版本） |
 | `pending` / `ready` / `done` / `failed` / `cancelled` | 任意 | `409 lease_lost` |
 
-重交那一支（`internal/store/v3/lifecycle.go#ReportTaskWithOutput`）只做四件事：追加一行 `role=output` 附件、`update_time` 前移、写一条 `reported` 事件（`detail_json` 带 `resubmitted:true` 与新 `material_id`，`actor` 取 `X-Actor`）、返回任务对象。**状态留在 `in_review`、租约三列仍 NULL、`attempt` 不变。**
+**结算卡这一支的码不一样（已知差异）**：状态判完之后、按 `task.Kind` **先**进 settlement 分支（`internal/app/v3/gate.go#reportSettle`），那里的租约拒绝是 `ErrLeaseLost` 经 `internal/app/v3/errors.go#Translate` 变成 `conflict()`，也就是 **`409 conflict` 而不是 `lease_lost`**——所以表里「不匹配」与「其余状态」两行对结算卡给出的是 `conflict`。只有两道状态判（在 kind 之前）的两个格子保住共享码：结算卡 `in_progress` 缺 `lease_id` 仍是 `400 invalid_argument`；结算卡 `in_review` 带租约仍是 `409 lease_lost`（但结算卡交付即 `done`、永远不进 `in_review`，这一格现实不可达）。
+
+重交那一支（`internal/store/v3/lifecycle.go#ReportTaskWithOutput`）只做四件事：追加一行 `role=output` 附件、`update_time` 前移、写一条 `reported` 事件（`detail_json` 带 `resubmitted:true` 与新 `material_id`，`actor` 取 `X-Actor`）。这个函数只返回 `error`，任务对象是 `Service.Report` 末尾再读一次给的。**状态留在 `in_review`、租约三列仍 NULL、`attempt` 不变。**
 
 ### 为什么走 report 而不新开端点
 
 - 触发条件是「请求 + 状态」一起定的（该不该带 `lease_id` 取决于这张卡的状态），不是新字段；report 本来就带 `material_id`，语义就是「再交一版输出」。
-- 新端点要落四处接线（`internal/api/router_v3.go#routeSpecs`、`api/openapi.yaml`、handler、`cmd/echuan/main.go` 的 `api.NewRouterV3` 调用点）+ 契约测试 + kit 新工具，超本单量级。`POST /v1/tasks/attach` 无状态门、零改动能改掉最新输出，但没有交付语义（不写事件、不校验），只能当兜底不能当结论。
+- 新端点要落四处接线（`internal/api/router_v3.go#routeSpecsV3`、`api/openapi.yaml`、handler、`cmd/echuan/main.go` 的 `api.NewRouterV3` 调用点）+ 契约测试 + kit 新工具，超本单量级。`POST /v1/tasks/attach` 零改动能改掉最新输出，但它**没有状态门、没有交付语义**（不写 `reported` 事件、不判这张卡该不该收这一版；它照样校验 owner 二选一、`material_id` 存在、`role` 合法），所以只能当兜底，不能当结论。
 - 代价：重交**不幂等**，每次调用追加一版，网络重试会多一版（与交付一致）。
 
 ### 为什么重交不消耗 `attempt`
@@ -60,5 +62,5 @@
 
 - 不加状态、不加事件类型：`task_events.event` 有 `CHECK (event BETWEEN 1 AND 11)`（`migrations/0001_init.sql` 建表处），加值等于一次迁移；重交复用 `reported` + `detail_json.resubmitted`。
 - 不给重交加鉴权：`in_review` 没有持卡人，能留痕的只有 `X-Actor`——它是声明，不是凭证，平台没有认证。
-- 免审类型永远不进 `in_review`：结算卡交付即 `done`、结果写在阶段行，`skipReview: true` 的类型（出厂配置里的 orchestrate）交付即完。真有卡停在那里，无租约的 report 不会加一版而是被拒（结算卡落 settlement 分支答 `409 conflict`，免审类型走 `internal/store/v3/lifecycle.go#ReportTaskWithoutReview` 答 `409 lease_lost`）。
+- 免审类型永远不进 `in_review`：结算卡交付即 `done`、结果写在阶段行，`skipReview: true` 的类型（出厂配置里的 orchestrate）交付即完，所以「`in_review` 重交」对它们不可达。**真实可达的是它们 `in_progress` 那一次交付**：租约不对时结算卡落 settlement 分支答 `409 conflict`（见上面那行注脚），免审类型走 `internal/store/v3/lifecycle.go#ReportTaskWithoutReview` 的租约守卫答 `409 lease_lost`。
 - 改 `LatestOutput` 的口径，就必须同步改 `checkApprovedMaterial`：它故意不调 `LatestOutput`——守卫要把「没有输出」当「不守卫」，且 409 要给出业务编号。

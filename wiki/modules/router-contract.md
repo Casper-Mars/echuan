@@ -4,7 +4,7 @@
 
 | 改哪儿 | 缺了会怎样 | 谁抓得到 |
 |---|---|---|
-| ① `internal/api/router_v3.go#routeSpecs` ／ ② `api/openapi.yaml` | `make contract` 变红 | 契约测试 |
+| ① `internal/api/router_v3.go#routeSpecsV3` ／ ② `api/openapi.yaml` | `make contract` 变红 | 契约测试 |
 | ③ handler + 在 `NewRouter` 里挂进 `handlers[...]` | 启动 panic `route ... has no handler` | 起不来 |
 | ④ 传给 `cmd/echuan/main.go#api.NewRouter` 的调用点 | 被 `enabled[service]` 静默跳过，运行时 404 | **没人**（contract 不读 main.go） |
 
