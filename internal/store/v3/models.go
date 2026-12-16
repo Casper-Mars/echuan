@@ -53,12 +53,13 @@ var (
 	// which version they read. The application layer answers 400 invalid_argument
 	// with details.field=material_id. Reject never raises it.
 	ErrReviewMaterialRequired = errors.New("v3: approve requires material_id")
-	// ErrReviewMaterialMissing was declared by the report/resubmission card for
-	// the same refusal (in_review design §5 item 3). The decide material_id guard
-	// raises ErrReviewMaterialRequired, so nothing raises this name yet; it is kept
-	// so neither card's sentinel set is dropped in the merge, and the two names
-	// still need reconciling.
-	ErrReviewMaterialMissing = errors.New("v3: review material missing")
+	// ErrReviewMaterialMissing is the name the report/resubmission card (in_review
+	// design §5 item 3) declared for this same refusal. It is deliberately bound to
+	// the very same value as ErrReviewMaterialRequired rather than dropped: either
+	// name then matches errors.Is against the other, and both reach the one 400
+	// invalid_argument mapping in the application layer instead of falling through
+	// to a bare 500. TestReviewMaterialMissingAliasIsTheRequiredSentinel pins it.
+	ErrReviewMaterialMissing = ErrReviewMaterialRequired
 	// ErrReviewMaterialStale reports an approve whose material_id is not the
 	// card's current artifact output (issue #297 §4.2): the version the reviewer
 	// read has been replaced by a resubmission. The message carries the current

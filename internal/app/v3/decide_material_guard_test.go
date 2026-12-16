@@ -2,11 +2,13 @@ package v3
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 
 	"github.com/Casper-Mars/echuan/internal/domain/enum"
 	storedb "github.com/Casper-Mars/echuan/internal/store"
+	storev3 "github.com/Casper-Mars/echuan/internal/store/v3"
 )
 
 // The approve version guard at the use-case layer (issue #297 §4.2 / §7.3): the
@@ -98,5 +100,29 @@ func TestDecideApproveMissingMaterialIDIsAFieldError(t *testing.T) {
 	}
 	if decisions, derr := svc.ListDecisions(ctx, "t_a", 10); derr != nil || len(decisions) != 0 {
 		t.Errorf("decisions after the refusal = %d (err %v), want 0", len(decisions), derr)
+	}
+}
+
+// TestReviewMaterialMissingAliasIsTheRequiredSentinel pins the sentinel merge:
+// the report/resubmission card declared ErrReviewMaterialMissing for the same
+// refusal the decide guard raises as ErrReviewMaterialRequired. Binding the two
+// names to one value is what lets either spelling land on the 400
+// invalid_argument mapping (details.field=material_id) instead of falling
+// through Translate to a bare 500.
+func TestReviewMaterialMissingAliasIsTheRequiredSentinel(t *testing.T) {
+	if storev3.ErrReviewMaterialMissing != storev3.ErrReviewMaterialRequired {
+		t.Fatal("ErrReviewMaterialMissing and ErrReviewMaterialRequired must be the same sentinel value")
+	}
+
+	err := Translate(fmt.Errorf("%w: task t_a has output m_v1, approve must name material_id",
+		storev3.ErrReviewMaterialMissing))
+	if StatusOf(err) != 400 {
+		t.Fatalf("Translate(ErrReviewMaterialMissing) = %d (%v), want 400", StatusOf(err), err)
+	}
+	if code := CodeOf(err); code != "invalid_argument" {
+		t.Errorf("code = %q, want invalid_argument", code)
+	}
+	if field := FieldOf(err); field != "material_id" {
+		t.Errorf("field = %q, want material_id", field)
 	}
 }
