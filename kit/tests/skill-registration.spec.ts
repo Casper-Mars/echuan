@@ -212,6 +212,12 @@ function createPluginContext(failOn?: number): {
     provide(name: string, value: unknown) {
       services.set(name, value)
     },
+    tools: {
+      // host 在全局层注册 21 个工具（本文件只关心技能 effect，工具注册用最小假实现）
+      register(_tool: { name: string }) {
+        return () => {}
+      },
+    },
     skills: {
       register(skill: { name: string }) {
         skillCalls += 1

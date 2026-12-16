@@ -4,9 +4,10 @@
  * 职责边界（技术方案 v0.6 §1）：
  * - 声明插件标识 `name` 与依赖服务 `inject`；
  * - 在 `apply(ctx, config)` 里解析配置（baseUrl / actor / 超时 / exclude / worker）、落加载日志；
- * - host **不注册工具**，只提供 `echuan` 服务；工具由 preset 子路径
- *   `tools/leader`（21 个：11 写 + 10 读）、`tools/requester`（17 个）与
- *   `tools/readonly`（10 个只读）按名单注册，`exclude` 仍可裁剪；
+ * - host **在全局层注册全量 21 个工具**（11 写 + 10 读；`exclude` 先裁掉的名字不进全局层），
+ *   并在**同一个同步续体**里先注册工具、再 `provide` `echuan` 服务；preset 子路径
+ *   `tools/leader`（21 个）、`tools/requester`（17 个）与 `tools/readonly`（10 个只读）
+ *   只是 preset 作用域内的**可选收窄**（同名以档位为准 + `ctx.tools.restrict` 隐藏其余宿主工具）；
  *   工具只调平台契约、不提供审批/驳回/取消动作；
  * - 静态并列注册 2 个技能——`echuan-task-execution`（派单开工 / 读上下文 / 汇报 / 续租 /
  *   门禁禁区）与 `echuan-project-setup`（项目立项判断：要不要上平台 / 建在哪儿 / 建哪几张卡 /
@@ -42,7 +43,7 @@ import {
 } from './config.js'
 import type { PullWorkerLoop } from './pull-worker.js'
 import type { Logger } from './runtime.js'
-import { validateExclude } from './tool-names.js'
+import { TOOL_NAMES, validateExclude } from './tool-names.js'
 import { ECHUAN_SERVICE, type EchuanService } from './service.js'
 import { ECHUAN_SKILL_NAMES, registerEchuanSkills } from './skill.js'
 import type { WorkerInfoDeps } from './tools/worker-info.js'
@@ -85,15 +86,16 @@ export const name = 'echuan'
 /**
  * 依赖服务。
  *
- * - `tools` / `skills`：后续阶段注册工具与技能指南；
+ * - `tools`：宿主层注册全量 21 个 echuan 工具（preset 三档也在它上面收窄）；
+ * - `skills`：技能注册表，注册 2 份技能指南；
  * - `agents`：本进程的 agent 注册表。派单按 `project_id` ensureSession 后投给
  *   该会话的 agent；会话 id 为 `<project>--<preset>`（分隔符是
  *   `session.ts` 的 `SESSION_ID_SEPARATOR`——宿主 per-record 存储要求键无 `:`），
  *   cwd 取会话数最多的 workspace。
  *
- * 两者由 `@deepseek-ai/dsh-base` 提供；缺任一则本插件保持未激活，而不是抛错。
+ * 三者由 `@deepseek-ai/dsh-base` 提供；缺任一则本插件保持未激活，而不是抛错。
  */
-export const inject: string[] = ['skills', 'agents']
+export const inject: string[] = ['skills', 'agents', 'tools']
 
 /** 加载日志前缀，验收要求。 */
 const TAG = '[dsh-echuan]'
@@ -186,40 +188,54 @@ export function apply(ctx: Context, config?: ConfigInput): void {
     },
   }
 
-  // host 只提供共享服务；工具由 preset 子路径（tools/leader|requester|readonly）注册。
+  // host 注册全量工具并 provide 共享服务。**注册顺序是硬约束**：必须在同一个同步续体里
+  // 先 registerEchuanTools（全局层 21 个，exclude 已剔除的名字除外）、再 provide `echuan`；
+  // 两者之间不得 await。preset 三档 inject ['tools','echuan']，只在 echuan 就绪后 apply，
+  // 那时全局名单一定已建好，`ctx.tools.restrict({ allow })` 才不会把 allow 里的名字判成 unknown。
   ctx.effect(() => {
     let disposed = false
+    let disposeTools: (() => void) | undefined
     let disposeService: (() => void) | undefined
-    void import('./client.js').then(clientModule => {
-      if (disposed) return
-      const client = clientModule.createClient(resolved)
-      const service: EchuanService = {
-        options: {
-          client,
-          identity: {
-            pollEnabled: resolved.worker.poll.enable,
-            get workerId() {
-              return loop?.workerId
+    void Promise.all([import('./client.js'), import('./tools/index.js')])
+      .then(([clientModule, toolsModule]) => {
+        if (disposed) return
+        const client = clientModule.createClient(resolved)
+        const service: EchuanService = {
+          options: {
+            client,
+            identity: {
+              pollEnabled: resolved.worker.poll.enable,
+              get workerId() {
+                return loop?.workerId
+              },
+              notifyReported(workId: string) {
+                loop?.notifyReported(workId)
+              },
             },
-            notifyReported(workId: string) {
-              loop?.notifyReported(workId)
-            },
+            workerInfo,
+            exclude,
           },
-          workerInfo,
-          exclude,
-        },
-        log,
-        warn,
-      }
-      disposeService = (ctx as unknown as { provide: (name: string, value: unknown) => () => void })
-        .provide(ECHUAN_SERVICE, service)
-      log(`${TAG} host 服务就绪；工具由 preset 子路径注册`)
-    }).catch((err: unknown) => warn(`${TAG} host 服务启动失败：${messageOf(err)}`))
+          log,
+          warn,
+        }
+        // 同一同步续体：先注册 21 个工具（exclude 已在 options 里生效），再 provide echuan 服务。
+        disposeTools = toolsModule.registerEchuanTools(ctx, service.options)
+        disposeService = (ctx as unknown as { provide: (name: string, value: unknown) => () => void })
+          .provide(ECHUAN_SERVICE, service)
+        log(
+          `${TAG} host 服务就绪；已注册 ${TOOL_NAMES.length - exclude.length} 个工具`
+            + '（preset 三档为可选收窄）',
+        )
+      })
+      .catch((err: unknown) => warn(`${TAG} host 服务启动失败：${messageOf(err)}`))
     return () => {
       disposed = true
-      const off = disposeService
+      const offService = disposeService
+      const offTools = disposeTools
       disposeService = undefined
-      off?.()
+      disposeTools = undefined
+      offService?.()
+      offTools?.()
     }
   }, 'echuan.service()')
 

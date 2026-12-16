@@ -14,8 +14,10 @@
 #      不满足会直接拒绝安装并打印 requirements（这是 manifest 层）；
 #   2. patch 组合：`dsh --profile <p> --dump-config` 能把 echuan 插件组进配置树
 #      （这是装配层，schema 变更会在这里炸）；
-#   3. 运行时装配：冷启动 profile，断言工具清单（21 个）与 2 个技能真的注册成功
-#      （这是运行层，服务契约变更 / 惰性 import 失败会在这里暴露）。
+#   3. 运行时装配：冷启动 profile（只装 kit、不挂任何 tools/* 子路径），断言**宿主层**
+#      注册的 21 个工具与 2 个技能（这是运行层，服务契约变更 / 惰性 import 失败会在这里暴露）。
+#      探针取的是 global 视图；preset 作用域内的三档收窄（restrict）只能在真机 preset 上验，
+#      那部分不在本脚本范围内（见 README「按 agent 裁剪工具（exclude）」）。
 #
 # 退出码：全部目标通过为 0，任一目标失败为 1，用法错误为 2。
 set -uo pipefail
@@ -98,20 +100,15 @@ check_one() {
     fi
     echo "[dsh-compat] PASS 插件安装准入（manifest 兼容）"
 
-    cat > "$work/subpath.patch.yml" <<'YAML'
-- insert:
-    - id: echuan-tools-leader
-      name: '@casper-mars/dsh-echuan/tools/leader'
-YAML
-
-    if ! "$dsh" --profile "$PROFILE" --patch "$work/subpath.patch.yml" --dump-config > "$work/dump.yml" 2> "$work/dump.err"; then
+    # 用例口径：只装 kit、不挂 tools/* 子路径——宿主自己注册全量 21 个工具。
+    if ! "$dsh" --profile "$PROFILE" --dump-config > "$work/dump.yml" 2> "$work/dump.err"; then
       err "profile 组合失败（dsh $resolved）"
       sed 's/^/    /' "$work/dump.err" >&2
       exit 1
     fi
 
     local missing=0
-    for needle in "id: echuan" "name: '@casper-mars/dsh-echuan'" "id: echuan-tools-leader" "name: '@casper-mars/dsh-echuan/tools/leader'"; do
+    for needle in "id: echuan" "name: '@casper-mars/dsh-echuan'"; do
       if ! grep -qF "$needle" "$work/dump.yml"; then
         err "组合结果缺少「$needle」"
         missing=1
@@ -122,7 +119,7 @@ YAML
 
     # 3) 运行时：探针必须从 dsh 安装目录运行，裸导入 @deepseek-ai/dsh 才能解析
     cp "$ROOT/scripts/compat-probe.mjs" "$work/probe.mjs"
-    if ! PROBE_PROFILE="$PROFILE" PROBE_PATCH="$work/subpath.patch.yml" PROBE_TIMEOUT_MS=90000 node "$work/probe.mjs" 2>&1 | sed 's/^/    /' | tee "$work/probe.log"; then
+    if ! PROBE_PROFILE="$PROFILE" PROBE_TIMEOUT_MS=90000 node "$work/probe.mjs" 2>&1 | sed 's/^/    /' | tee "$work/probe.log"; then
       err "运行时探针失败（dsh $resolved）"
       exit 1
     fi
@@ -130,7 +127,7 @@ YAML
       err "运行时探针未通过（dsh $resolved）"
       exit 1
     fi
-    echo "[dsh-compat] PASS 运行时装配（leader 21 工具 + 2 技能）"
+    echo "[dsh-compat] PASS 运行时装配（宿主 21 工具 + 2 技能）"
   )
 
   local status=$?
