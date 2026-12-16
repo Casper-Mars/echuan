@@ -1,8 +1,13 @@
 package api
 
 import (
+	"context"
 	"net/http"
+	"strings"
 	"testing"
+
+	"github.com/Casper-Mars/echuan/internal/domain/enum"
+	storev3 "github.com/Casper-Mars/echuan/internal/store/v3"
 )
 
 // This file is the B4 regression suite: PATCH /v1/tasks and PATCH /v1/projects
@@ -12,6 +17,10 @@ import (
 // priority to 0. TestPatchExplicitClearStillWorks is the other half of the
 // contract — an explicit ""/0 must still clear a field, otherwise the fix just
 // trades one defect for another.
+//
+// Since issue #297 the file also carries the PATCH status gate: in_review is
+// editable (200, fields written, status untouched) while in_progress and the
+// terminal statuses stay 409 conflict.
 
 // patchFixture is one product + one project + one dev card whose four mutable
 // fields all carry non-zero values, so a partial PATCH has something to lose.
@@ -294,5 +303,119 @@ func TestPatchStartedTaskStillConflicts(t *testing.T) {
 	}
 	if stored := f.getTask(t); stored.Title != fixtureTitle {
 		t.Fatalf("409 patch wrote title = %q, want %q", stored.Title, fixtureTitle)
+	}
+}
+
+// TestPatchInReviewTaskSucceeds is issue #297 at the HTTP boundary: a card in
+// review answers 200 and the two halves of the B4 contract still hold on that
+// status — an unsupplied field keeps its stored value, a supplied ""/0 clears
+// its column — and the status itself stays in_review. The card is driven into
+// review through the suite's shared gate helpers (claimCard / reportCard).
+func TestPatchInReviewTaskSucceeds(t *testing.T) {
+	f := newPatchFixture(t)
+	f.server.registerWorker(t, "w_patch")
+	claimed := claimCard(t, f.server, "w_patch", "dev")
+	if claimed.TaskID != f.task.TaskID {
+		t.Fatalf("claimed %s, want the fixture card %s", claimed.TaskID, f.task.TaskID)
+	}
+	materialID := deliverMaterial(t, f.server, "# 交付\n\n正文")
+	resp, payload := reportCard(t, f.server, claimed.TaskID, claimed.LeaseID, materialID)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("report = %d (%s)", resp.StatusCode, payload)
+	}
+	if got := decodeBody[v3TaskResponse](t, payload).Status; got != enum.InReview {
+		t.Fatalf("status after report = %s, want in_review", got)
+	}
+
+	resp, payload = f.patchTask(t, map[string]any{"title": "评审中改标题"})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("patch in_review title only = %d (%s), want 200", resp.StatusCode, payload)
+	}
+	updated := decodeBody[v3TaskResponse](t, payload)
+	if updated.Title != "评审中改标题" {
+		t.Fatalf("title = %q, want 评审中改标题", updated.Title)
+	}
+	assertTaskFieldsUntouched(t, updated)
+	if updated.Status != enum.InReview {
+		t.Fatalf("status = %s, want in_review (a patch is not a transition)", updated.Status)
+	}
+	assertTaskFieldsUntouched(t, f.getTask(t))
+
+	// Explicit clear on the same status: "" and 0 are values, and the title
+	// written by the previous request survives.
+	resp, payload = f.patchTask(t, map[string]any{"description_md": "", "context_md": "", "priority": 0})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("patch in_review clear = %d (%s), want 200", resp.StatusCode, payload)
+	}
+	cleared := decodeBody[v3TaskResponse](t, payload)
+	if cleared.DescriptionMD != "" || cleared.ContextMD != "" || cleared.Priority != 0 {
+		t.Fatalf("explicit clear did not take: description_md=%q context_md=%q priority=%d",
+			cleared.DescriptionMD, cleared.ContextMD, cleared.Priority)
+	}
+	if cleared.Title != "评审中改标题" || cleared.Status != enum.InReview {
+		t.Fatalf("task = %+v, want title 评审中改标题 kept and status in_review", cleared)
+	}
+	stored := f.getTask(t)
+	if stored.Title != "评审中改标题" || stored.DescriptionMD != "" || stored.ContextMD != "" ||
+		stored.Priority != 0 || stored.Status != enum.InReview {
+		t.Fatalf("stored task = %+v, want the cleared row under review", stored)
+	}
+}
+
+// TestPatchRefusesStartedAndTerminalCards keeps the rest of the status gate at
+// 409 conflict, one case per status (issue #297 §7.1): widening the gate for
+// in_review must not open in_progress, done, failed or cancelled.
+func TestPatchRefusesStartedAndTerminalCards(t *testing.T) {
+	const failNow = "2026-11-18T00:01:00.000Z"
+	cases := []struct {
+		status enum.TaskStatus
+		drive  func(t *testing.T, f *patchFixture)
+	}{
+		{enum.InProgress, func(t *testing.T, f *patchFixture) {
+			f.server.registerWorker(t, "w_patch")
+			claimCard(t, f.server, "w_patch", "dev")
+		}},
+		{enum.Done, func(t *testing.T, f *patchFixture) {
+			// finishBusinessCard drives claim → report → approve for the one dev
+			// card the fixture created and returns it done; the worker still has
+			// to enter the registry before it can claim.
+			f.server.registerWorker(t, "w_patch")
+			if got := finishBusinessCard(t, f.server, "w_patch", "dev"); got.Status != enum.Done {
+				t.Fatalf("status = %s, want done", got.Status)
+			}
+		}},
+		{enum.Failed, func(t *testing.T, f *patchFixture) {
+			if err := storev3.FailTask(context.Background(), f.server.store,
+				f.task.TaskID, "boom", failNow); err != nil {
+				t.Fatalf("FailTask: %v", err)
+			}
+		}},
+		{enum.Cancelled, func(t *testing.T, f *patchFixture) {
+			if err := f.server.tasks.Cancel(context.Background(), f.task.TaskID, "zhang"); err != nil {
+				t.Fatalf("Cancel: %v", err)
+			}
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.status.String(), func(t *testing.T) {
+			f := newPatchFixture(t)
+			tc.drive(t, f)
+
+			resp, payload := f.patchTask(t, map[string]any{"title": "改过的标题"})
+			if resp.StatusCode != http.StatusConflict {
+				t.Fatalf("patch %s task = %d (%s), want 409", tc.status, resp.StatusCode, payload)
+			}
+			body := decodeBody[ErrorBody](t, payload)
+			if body.Code != "conflict" {
+				t.Fatalf("code = %q, want conflict", body.Code)
+			}
+			if !strings.Contains(body.Message, "in_review") {
+				t.Errorf("message = %q, want it to name the widened status set (in_review)", body.Message)
+			}
+			if stored := f.getTask(t); stored.Title != fixtureTitle || stored.Status != tc.status {
+				t.Fatalf("rejected patch wrote: title=%q status=%s, want %q / %s",
+					stored.Title, stored.Status, fixtureTitle, tc.status)
+			}
+		})
 	}
 }

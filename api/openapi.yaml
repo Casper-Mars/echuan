@@ -396,21 +396,28 @@ paths:
         '404': { description: not found }
     patch:
       operationId: updateTask
-      summary: Edit an unclaimed task
+      summary: Edit a pending, ready or in-review task
       description: |
         PATCH semantics (B4): only the fields you send are written back; an
         omitted field keeps its stored value; an empty string (and `0` for
         `priority`) clears it; `title` is required when it is supplied — a
         blank title is a 400, since a card without a title cannot be reviewed
         or found in a board column. Fields: `title`, `description_md`,
-        `context_md`, `priority`. A body that sends none of them is a 400; a
-        task that has already started is a 409.
+        `context_md`, `priority`. A body that sends none of them is a 400.
+        Every successful edit moves `update_time`.
+
+        The status gate is `pending` / `ready` / `in_review`: a card under
+        review is editable (the reviewer may ask for a wording fix before
+        deciding). Editing is not a transition — the status, the lease-less row
+        and the outputs stay exactly as they are. `in_progress` and the
+        terminal statuses (`done` / `failed` / `cancelled`) answer 409
+        `conflict`.
       tags: [tasks]
       responses:
         '200': { description: updated }
-        '400': { description: invalid argument }
-        '404': { description: not found }
-        '409': { description: task already started }
+        '400': { description: 'invalid_argument — missing `id` (the task id is the `?id=` query parameter), a body with none of the four fields, or a blank `title`' }
+        '404': { description: not_found }
+        '409': { description: 'conflict — the task is `in_progress` or terminal (`done` / `failed` / `cancelled`); a card under review is editable, not a conflict' }
     delete:
       operationId: deleteTask
       summary: Delete an unclaimed task
@@ -464,12 +471,56 @@ paths:
   /v1/tasks/report:
     post:
       operationId: reportTask
-      summary: Write the output and move the task to in_review
+      summary: Hand over an output version — deliver an in-progress task, resubmit an in-review one
+      description: |
+        Body `{task_id, material_id, lease_id?}`. `lease_id` is required **by
+        status**, not by the request: whether a lease belongs here is a property
+        of the row the card holds (in_review design §4.1 / §7.2).
+
+        - `in_progress`: `lease_id` is required and must match the current
+          lease. Missing it is a 400 `invalid_argument` (`details.field =
+          lease_id`), mismatching it is a 409 `lease_lost`. A successful
+          delivery attaches the output, moves the task to `in_review` and
+          clears the lease columns (`lease_id` / `lease_until` / `worker_id`).
+        - `in_review`: `lease_id` **must be omitted** (or empty). That is a
+          resubmission — the card carries no lease, so no re-claim is needed and
+          `attempt` is not consumed. One more `role=output` attachment is
+          appended, the status stays `in_review`, the lease columns stay NULL,
+          `update_time` moves, and a `reported` event is written whose
+          `detail_json` carries `resubmitted: true` and the new `material_id`
+          and whose `actor` is the declared `X-Actor`. A `lease_id` on an
+          `in_review` card is refused with 409 `lease_lost`, deliberately: an
+          old client retrying a delivery with the lease it used to hold must not
+          silently become a new version of the output.
+        - `pending` / `ready` / `done` / `failed` / `cancelled`: 409
+          `lease_lost`.
+
+        A resubmission is not idempotent: each call appends a version, so a
+        network retry leaves a duplicate one (same as a delivery). `X-Actor`
+        is a declaration, not a credential — this endpoint has no authentication,
+        and the resubmission is attributed to whoever declared it, with no
+        authorisation check.
+
+        Two kinds skip the review and never enter `in_review`: a settlement card
+        is parsed into its stage row and closes as `done`, and a kind the
+        running flow configures with `skipReview: true` (orchestrate in the
+        shipped configuration) closes as `done` with the output attached. The
+        resubmission branch is therefore about reviewed kinds: such a card never
+        sits in `in_review`, so a lease-less report on it is refused rather
+        than treated as a new version.
+
+        Known divergence (inherited, not introduced here): the lease refusals of
+        a **settlement** card are answered by the settlement branch and come
+        back as 409 `conflict`, not `lease_lost` — the two status checks above
+        run before the kind is looked at, so only a settle card in
+        `in_progress` without `lease_id` (400) and a settle card in
+        `in_review` carrying a lease (409 `lease_lost`) keep the shared codes.
       tags: [tasks]
       responses:
-        '200': { description: reported }
+        '200': { description: 'reported — the task object; a delivery lands in in_review (done for a no-review kind), a resubmission stays in in_review' }
+        '400': { description: 'invalid_argument — missing `task_id` or `material_id`, or an `in_progress` report without `lease_id` (`details.field = lease_id`)' }
         '404': { description: task or material not found }
-        '409': { description: lease lost }
+        '409': { description: '`lease_lost` (an `in_progress` lease that does not match, an `in_review` report carrying a `lease_id`, or a card in `pending` / `ready` / `done` / `failed` / `cancelled`); `settle_invalid` (a settlement card whose settlement body is invalid); `conflict` (the lease refusal of a settlement card — known divergence)' }
   /v1/tasks/decide:
     post:
       operationId: decideTask
@@ -477,6 +528,21 @@ paths:
       description: |
         Body `{task_id, decision, decided_by, reason?, material_id?}`; `decision`
         is `approve` or `reject`, and a reject without `reason` is a 400.
+
+        `material_id` names the version the reviewer read, and the approval is
+        recorded against it. It is **required on approve when the card has an
+        artifact output**: missing it is a 400 `invalid_argument`
+        (`details.field = material_id`), and a value that is not the card's
+        current output is a 409 `invalid_version` whose message names the
+        current version's `material_id`, so the reviewer can refresh and
+        approve that one. The comparison sits inside the decide transaction and
+        uses the same criterion as the gate's latest-output lookup
+        (`role=output`, material kind requirement / design / plan / report,
+        newest attachment row), so a resubmission that commits first turns the
+        approval into `invalid_version` instead of silently approving a version
+        nobody read. `reject` is not guarded, and a historical `in_review` card
+        with no output keeps the old behaviour: no `material_id` required, none
+        compared.
 
         The task **type is judged before the status** (tech design
         flow-stage-refactor-195 §5.4), because a card of a no-review type never
@@ -498,9 +564,9 @@ paths:
       tags: [tasks]
       responses:
         '200': { description: decided }
-        '400': { description: invalid decision or missing reason }
+        '400': { description: 'invalid_argument — invalid `decision`, missing `decided_by`, a reject without `reason`, or an approve without `material_id` on a card that has an output (`details.field = material_id`)' }
         '404': { description: task or material not found }
-        '409': { description: 'review_not_required / settle_no_review / conflict (not in review)' }
+        '409': { description: '`review_not_required` / `settle_no_review` / `conflict` (not in review) / `invalid_version` (an approve whose `material_id` is not the current output — the message names the current one)' }
   /v1/tasks/reset:
     post:
       operationId: resetTask

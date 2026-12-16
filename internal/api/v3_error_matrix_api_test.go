@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Casper-Mars/echuan/internal/domain/enum"
 	"github.com/Casper-Mars/echuan/internal/platform"
 )
 
@@ -542,5 +543,86 @@ func TestSingleCreateRegressionPlatformKind(t *testing.T) {
 				t.Errorf("code = %q, want platform_kind", body.Code)
 			}
 		})
+	}
+}
+
+// TestDecideApproveVersionGuardMatrix pins the two rows the issue #297 §7.3
+// decide matrix adds, on the wire: approving a card that has output without
+// material_id is a 400 invalid_argument carrying details.field=material_id, and
+// approving a version that is no longer the current output is a 409
+// invalid_version naming the current one. Both refusals leave the card in review
+// and write no decision row; refreshing to the current version then approves and
+// records exactly that version.
+func TestDecideApproveVersionGuardMatrix(t *testing.T) {
+	cfg := platform.DefaultConfig()
+	// The switch is off so the approve below is only about the version guard; an
+	// automatic settlement dispatch would add rows this matrix row does not ask
+	// about.
+	cfg.StageAutoSettle = false
+	a := newAPIServerWithConfig(t, cfg)
+	a.seedProduct(t, "APP")
+	resp, payload := a.do(t, http.MethodPost, "/v1/projects", map[string]any{"product_id": "APP", "name": "评审版本守卫"})
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("seed project = %d (%s)", resp.StatusCode, payload)
+	}
+	projectID := decodeBody[v3ProjectResponse](t, payload).ProjectID
+
+	addBusinessCard(t, a, projectID, "requirement", "评审版本守卫")
+	heartbeat(t, a, "w_biz", "requirement")
+	card := claimCard(t, a, "w_biz", "requirement")
+	v1 := deliverMaterial(t, a, "# 交付 v1")
+	if r, p := reportCard(t, a, card.TaskID, card.LeaseID, v1); r.StatusCode != http.StatusOK {
+		t.Fatalf("report = %d (%s)", r.StatusCode, p)
+	}
+
+	// Row 1: the card has output and the approval names no version.
+	resp, payload = a.do(t, http.MethodPost, "/v1/tasks/decide", map[string]any{
+		"task_id": card.TaskID, "decision": "approve", "decided_by": "zhang",
+	})
+	assertMatrixRefusal(t, resp, payload, matrixWant{
+		label: "approve missing material_id", status: http.StatusBadRequest,
+		code: "invalid_argument", field: "material_id", reason: []string{v1},
+	})
+	if got := cardOf(t, a, card.TaskID).Status; got != enum.InReview {
+		t.Errorf("status after the missing-field refusal = %s, want in_review", got)
+	}
+
+	// A newer output replaces the one the reviewer read.
+	v2 := deliverMaterial(t, a, "# 交付 v2")
+	resp, payload = a.do(t, http.MethodPost, "/v1/tasks/attach", map[string]any{
+		"task_id": card.TaskID, "material_id": v2, "role": "output",
+	})
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("attach v2 as output = %d (%s)", resp.StatusCode, payload)
+	}
+
+	// Row 2: the approval names the version that is no longer current.
+	resp, payload = a.do(t, http.MethodPost, "/v1/tasks/decide", map[string]any{
+		"task_id": card.TaskID, "decision": "approve", "material_id": v1, "decided_by": "zhang",
+	})
+	assertMatrixRefusal(t, resp, payload, matrixWant{
+		label: "approve stale material_id", status: http.StatusConflict,
+		code: "invalid_version", reason: []string{v2},
+	})
+	if got := cardOf(t, a, card.TaskID).Status; got != enum.InReview {
+		t.Errorf("status after the stale refusal = %s, want in_review", got)
+	}
+	if n := countRows(t, a, "SELECT COUNT(*) FROM gate_decisions WHERE task_id = ?", card.TaskID); n != 0 {
+		t.Errorf("gate_decisions after the two refusals = %d, want 0", n)
+	}
+
+	// Refreshed to the current version the very same approval goes through, and
+	// the recorded material is that version.
+	resp, payload = a.do(t, http.MethodPost, "/v1/tasks/decide", map[string]any{
+		"task_id": card.TaskID, "decision": "approve", "material_id": v2, "decided_by": "zhang",
+	})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("approve the current version = %d (%s), want 200", resp.StatusCode, payload)
+	}
+	if got := decodeBody[v3TaskResponse](t, payload).Status; got != enum.Done {
+		t.Errorf("status after the approval = %s, want done", got)
+	}
+	if n := countDecisionsForVersion(t, a, card.TaskID, v2); n != 1 {
+		t.Errorf("decisions recording %s = %d, want 1", v2, n)
 	}
 }

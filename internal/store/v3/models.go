@@ -48,6 +48,26 @@ var (
 	// actually available to lease: a busy worker facing an empty queue keeps the
 	// ordinary 204 "no work".
 	ErrWorkerBusy = errors.New("v3: worker already holds a task")
+	// ErrReviewMaterialRequired reports an approve on a card that has an output
+	// artifact but names no material_id (issue #297 §4.2): the reviewer has to say
+	// which version they read. The application layer answers 400 invalid_argument
+	// with details.field=material_id. Reject never raises it.
+	ErrReviewMaterialRequired = errors.New("v3: approve requires material_id")
+	// ErrReviewMaterialMissing is the name the report/resubmission card (in_review
+	// design §5 item 3) declared for this same refusal. It is deliberately bound to
+	// the very same value as ErrReviewMaterialRequired rather than dropped: either
+	// name then matches errors.Is against the other, and both reach the one 400
+	// invalid_argument mapping in the application layer instead of falling through
+	// to a bare 500. TestReviewMaterialMissingAliasIsTheRequiredSentinel pins it.
+	ErrReviewMaterialMissing = ErrReviewMaterialRequired
+	// ErrReviewMaterialStale reports an approve whose material_id is not the
+	// card's current artifact output (issue #297 §4.2): the version the reviewer
+	// read has been replaced by a resubmission. The message carries the current
+	// material_id so the reviewer can refresh and approve that version; the
+	// application layer answers 409 invalid_version. Both cards declared this one
+	// sentinel; it is raised only by the decide material_id guard, never by the
+	// report path.
+	ErrReviewMaterialStale = errors.New("v3: approve material is not the current output")
 )
 
 // Project is one row of projects.

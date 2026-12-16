@@ -1,5 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { READ_TOOL_NAMES, createAllEchuanTools } from '../src/tools/index.js'
+import { createClient } from '../src/client.js'
+import { resolveConfig } from '../src/config.js'
 import { EchuanApiError, EchuanClientError, EchuanNetworkError } from '../src/errors.js'
 import type { EchuanToolOptions, WorkerIdentity } from '../src/tools/write.js'
 import { renderTextValue } from '../src/tools/render.js'
@@ -94,6 +96,177 @@ describe('V3 写工具', () => {
     expect(createV3Material).not.toHaveBeenCalled()
     expect(reportV3Task).toHaveBeenCalledWith({ task_id: 't_1', lease_id: 'l_1', material_id: 'm_1' })
     expect(result).toMatchObject({ kind: 'reported' })
+  })
+
+  it('task_report 不带 lease_id 且任务 in_review：按重交发出，且不带 lease_id 键', async () => {
+    const getV3Task = vi.fn().mockResolvedValue(ok({ ...task, status: 'in_review' }))
+    const reportV3Task = vi.fn().mockResolvedValue(ok({ ...task, status: 'in_review' }))
+    const createV3Material = vi.fn()
+    const { byName } = buildOptions({ getV3Task, reportV3Task, createV3Material })
+
+    const result = await byName.get('echuan_task_report')!.execute(
+      { task_id: 't_1', material_id: 'm_1' } as any,
+      {} as any,
+    )
+
+    expect(getV3Task).toHaveBeenCalledTimes(1)
+    expect(createV3Material).not.toHaveBeenCalled()
+    expect(reportV3Task).toHaveBeenCalledTimes(1)
+    const sent = reportV3Task.mock.calls[0]![0] as Record<string, unknown>
+    expect(sent).toEqual({ task_id: 't_1', material_id: 'm_1' })
+    expect(Object.keys(sent)).not.toContain('lease_id')
+    expect(result).toMatchObject({ kind: 'reported', resubmitted: true })
+    const text = String((result as any).text)
+    expect(text).toContain('审核中重交')
+    // 重交回显的「下一步」必须与上面那行补充说明同口径（再补交继续不带 lease_id），
+    // 不能再写「等待平台验收结论 / 不要再用旧 lease_id 重复提交」——那两句对重交是反义。
+    expect(text).toContain('要再补交继续不带 `lease_id` 重交即可')
+    expect(text).not.toContain('等待平台验收结论')
+  })
+
+  it.each(['in_progress', 'done', 'cancelled'])(
+    'task_report 不带 lease_id 且任务 %s：本地校验拒绝、零报告请求',
+    async status => {
+      const getV3Task = vi.fn().mockResolvedValue(ok({ ...task, status }))
+      const reportV3Task = vi.fn()
+      const createV3Material = vi.fn()
+      const { byName } = buildOptions({ getV3Task, reportV3Task, createV3Material })
+
+      await expect(
+        byName.get('echuan_task_report')!.execute(
+          { task_id: 't_1', material_id: 'm_1' } as any,
+          {} as any,
+        ),
+      ).rejects.toThrow(/在跑的卡必须带 lease_id 交付/)
+      expect(reportV3Task).not.toHaveBeenCalled()
+      expect(createV3Material).not.toHaveBeenCalled()
+    },
+  )
+
+  it('task_report 不带 lease_id 且任务不存在：报 not_found、零报告请求', async () => {
+    const getV3Task = vi.fn().mockResolvedValue({ kind: 'empty', status: 404, message: 'not found' })
+    const reportV3Task = vi.fn()
+    const { byName } = buildOptions({ getV3Task, reportV3Task })
+
+    await expect(
+      byName.get('echuan_task_report')!.execute(
+        { task_id: 't_1', material_id: 'm_1' } as any,
+        {} as any,
+      ),
+    ).rejects.toThrow(/任务不存在/)
+    expect(reportV3Task).not.toHaveBeenCalled()
+  })
+
+  it('task_report 带 lease_id：行为不变，不额外查状态', async () => {
+    const getV3Task = vi.fn()
+    const reportV3Task = vi.fn().mockResolvedValue(ok({ ...task, status: 'in_review' }))
+    const { byName } = buildOptions({ getV3Task, reportV3Task })
+
+    const result = await byName.get('echuan_task_report')!.execute(
+      { task_id: 't_1', lease_id: 'l_1', material_id: 'm_1' } as any,
+      {} as any,
+    )
+
+    expect(getV3Task).not.toHaveBeenCalled()
+    expect(reportV3Task).toHaveBeenCalledWith({ task_id: 't_1', lease_id: 'l_1', material_id: 'm_1' })
+    expect(result).toMatchObject({ kind: 'reported' })
+    expect(result).not.toHaveProperty('resubmitted')
+  })
+
+  it('task_report 不带 lease_id + 注入 fetch：真实请求体没有 lease_id 键，返回按重交处理', async () => {
+    const calls: Array<{ method: string; url: string; body: unknown }> = []
+    const json = (body: unknown) => new Response(JSON.stringify(body), {
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+    })
+    const fetchImpl = async (url: string, init: RequestInit = {}) => {
+      calls.push({
+        method: String(init.method ?? 'GET'),
+        url,
+        body: init.body === undefined ? undefined : JSON.parse(String(init.body)),
+      })
+      return json({ ...task, status: 'in_review' })
+    }
+    const client = createClient(
+      resolveConfig({ baseUrl: 'http://platform.test:8720', actor: 'agent:echuan:test' }),
+      { fetchImpl },
+    )
+    const { byName } = buildOptions(client as any)
+
+    const result = await byName.get('echuan_task_report')!.execute(
+      { task_id: 't_1', material_id: 'm_1' } as any,
+      {} as any,
+    )
+
+    expect(calls.map(call => call.method + ' ' + call.url.split('?')[0])).toEqual([
+      'GET http://platform.test:8720/v1/tasks',
+      'POST http://platform.test:8720/v1/tasks/report',
+    ])
+    const reportCall = calls[1]!
+    expect(reportCall.body).toEqual({ task_id: 't_1', material_id: 'm_1' })
+    expect(Object.keys(reportCall.body as Record<string, unknown>)).not.toContain('lease_id')
+    expect(result).toMatchObject({ kind: 'reported', resubmitted: true, task: { status: 'in_review' } })
+    expect(String((result as any).text)).toContain('审核中重交')
+  })
+
+  it('task_report 的 lease_id 参数改为可选，参数面一条不少', () => {
+    const { byName } = buildOptions({})
+    const tool = byName.get('echuan_task_report')!
+    const parameters = tool.parameters as {
+      properties?: Record<string, { type?: string }>
+      required?: string[]
+    }
+    expect(Object.keys(parameters.properties ?? {})).toEqual([
+      'task_id', 'lease_id', 'material_id', 'summary_md', 'material_title', 'brief_md', 'brief_title',
+    ])
+    expect(parameters.properties?.lease_id?.type).toBe('string')
+    expect(parameters.required).toEqual(['task_id'])
+  })
+
+  it('report 本地拒只写「未发报告请求」：状态查询那一次 GET 确实发过', async () => {
+    const { byName } = buildOptions({})
+    const description = byName.get('echuan_task_report')!.description
+    expect(description).toContain('不再发报告请求')
+    expect(description).not.toContain('不发任何请求')
+    expect(description).not.toContain('零请求')
+
+    const getV3Task = vi.fn().mockResolvedValue(ok({ ...task, status: 'in_progress' }))
+    const reportV3Task = vi.fn()
+    const flagged = buildOptions({ getV3Task, reportV3Task })
+
+    await expect(
+      flagged.byName.get('echuan_task_report')!.execute(
+        { task_id: 't_1', material_id: 'm_1' } as any,
+        {} as any,
+      ),
+    ).rejects.toThrow(/未发报告请求/)
+    expect(getV3Task).toHaveBeenCalledTimes(1)
+    expect(reportV3Task).not.toHaveBeenCalled()
+  })
+
+  it('task_update 回显的下一步写清新口径：审核中可改，in_progress 与终态 409', async () => {
+    const updateV3Task = vi.fn().mockResolvedValue(ok({ ...task, status: 'in_review' }))
+    const { byName } = buildOptions({ updateV3Task })
+
+    const { text } = await runAndRender(byName, 'echuan_task_update', { id: 't_1', title: '改后的标题' })
+
+    expect(text).toContain('`pending` / `ready` / `in_review` 可改')
+    expect(text).toContain('`in_progress` 与终态')
+    expect(text).toContain('409')
+    expect(text).not.toContain('已领取的任务平台不允许改')
+    expect(text).not.toContain('需走返工')
+  })
+
+  it('task_update 文案改为 pending / ready / in_review 可改，参数面不变', () => {
+    const { byName } = buildOptions({})
+    const tool = byName.get('echuan_task_update')!
+    expect(tool.description).toContain('pending / ready / in_review 可改')
+    expect(tool.description).toContain('in_progress 与终态')
+    expect(tool.description).not.toContain('未领取')
+    const parameters = tool.parameters as { properties?: Record<string, unknown> }
+    expect(Object.keys(parameters.properties ?? {})).toEqual(
+      ['id', 'title', 'description_md', 'context_md', 'priority'],
+    )
   })
 
   it('task_report 的返回值是无损 JSON：不含 undefined 键（dsh 会做 JSON 快照）', async () => {
@@ -537,6 +710,34 @@ describe('V3 读工具：成功即非空中文文本', () => {
     expect(text).toContain('任务正文')
     expect(text).toContain('描述')
     expect(text).toContain('lease_id=l_1')
+  })
+
+  // 「先查状态再决定怎么交」的入口：审核中的卡已无租约，下一步必须指向不带 lease_id 的重交，
+  // 否则 agent 会照着「需要 task_id + lease_id」去吃 409 lease_lost。
+  it('task_get 的下一步按状态分流：in_review 指向无租约重交，in_progress 仍要 lease_id', async () => {
+    const getV3Task = vi.fn().mockResolvedValue(ok({ ...task, status: 'in_review', lease_id: null, lease_until: null }))
+    const { byName } = buildOptions({ getV3Task })
+
+    const { text } = await runAndRender(byName, 'echuan_task_get', { id: 't_1' })
+    expect(text).toContain('待验收（in_review）')
+    expect(text).toContain('这张卡在审核中（已无租约），要补交就重交')
+    expect(text).toContain('`echuan_task_report` **不带** `lease_id`')
+    expect(text).toContain('不消耗 attempt')
+    expect(text).not.toContain('需要 task_id + lease_id')
+
+    const getV3TaskInProgress = vi.fn().mockResolvedValue(ok({ ...task, status: 'in_progress', lease_id: 'l_1' }))
+    const { byName: byName2 } = buildOptions({ getV3Task: getV3TaskInProgress })
+    const { text: text2 } = await runAndRender(byName2, 'echuan_task_get', { id: 't_1' })
+    expect(text2).toContain('进行中（in_progress）')
+    expect(text2).toContain('下一步：交付用 `echuan_task_report`（需要 task_id + lease_id）')
+    expect(text2).not.toContain('要补交就重交')
+
+    // 其它状态按今天口径（不编造「无租约重交」的入口）。
+    const getV3TaskReady = vi.fn().mockResolvedValue(ok({ ...task, status: 'ready' }))
+    const { byName: byName3 } = buildOptions({ getV3Task: getV3TaskReady })
+    const { text: text3 } = await runAndRender(byName3, 'echuan_task_get', { id: 't_1' })
+    expect(text3).toContain('下一步：交付用 `echuan_task_report`（需要 task_id + lease_id）')
+    expect(text3).toContain('同项目其它卡用 `echuan_task_list` 看。')
   })
 
   it('project_get 渲染项目上下文', async () => {

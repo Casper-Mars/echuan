@@ -264,10 +264,16 @@ export function createV3WriteTools(options: EchuanToolOptions): ToolDefinition[]
     writeTool(
       'echuan_task_report',
       '交付任务（POST /v1/tasks/report）：写 output 附件并把任务转为 in_review。'
+        + '在跑的卡（in_progress）必须带 lease_id 交付；不带 lease_id 时先查任务状态，'
+        + '只有任务在 in_review 才按「审核中重交」发出（追加一版输出，状态仍是 in_review、不消耗 attempt），'
+        + '其它状态本地拒绝（判状态那一次 GET 之后不再发报告请求）。'
         + 'brief_md 可选：一页决策简报，作为任务的第二个产物（kind=context）随交付一起提交。',
       {
         task_id: { type: 'string', required: true },
-        lease_id: { type: 'string', required: true },
+        lease_id: {
+          type: 'string',
+          description: '当前租约；在跑的卡必填。不带时只有任务 in_review 才按重交发出',
+        },
         material_id: { type: 'string', description: '已上传的交付物编号；与 summary_md 二选一' },
         summary_md: { type: 'string', description: '交付正文；缺 material_id 时由工具创建 material' },
         material_title: { type: 'string' },
@@ -279,17 +285,36 @@ export function createV3WriteTools(options: EchuanToolOptions): ToolDefinition[]
       },
       async args => {
         const taskID = requireText(args.task_id, 'task_id')
-        const leaseID = requireText(args.lease_id, 'lease_id')
+        // 租约是「在跑」的凭据：任务报告后平台会清掉租约三列，所以审核中重交只能不带 lease_id。
+        // 空串 / 空白按「没带」处理——绝不发空串占位（平台把「in_review 却带了 lease_id」判 409 lease_lost）。
+        const leaseID = typeof args.lease_id === 'string' ? args.lease_id.trim() : ''
         const briefMD = typeof args.brief_md === 'string' ? args.brief_md.trim() : ''
         let task: V3Task | undefined
-        let taskResult: Awaited<ReturnType<typeof client.getV3Task>> | undefined
-        // 只在需要推断资料类型或需要 project_id（提交简报）时才查任务。
-        if ((typeof args.material_id !== 'string' || args.material_id.trim() === '') || briefMD !== '') {
-          taskResult = await client.getV3Task({ id: taskID })
-          if (taskResult.kind === 'empty') {
+        // 不带租约就是重交通道：先查状态，只有 in_review 才发；其它状态本地拒、不再发报告请求。
+        if (leaseID === '') {
+          const lookup = await client.getV3Task({ id: taskID })
+          if (lookup.kind === 'empty') {
+            throw new EchuanValidationError('任务不存在，无法判断能否重交', 'not_found', 'task_id')
+          }
+          task = lookup.data
+          if (task.status !== 'in_review') {
+            throw new EchuanValidationError(
+              `任务 ${taskID} 当前状态是 ${String(task.status ?? '（缺失）')}，不是 in_review：`
+                + '在跑的卡必须带 lease_id 交付，只有审核中（in_review）的卡才能不带 lease_id 重交'
+                + '（本地校验拒绝，未发报告请求）。',
+              'invalid_argument',
+              'lease_id',
+            )
+          }
+        }
+        // 只在需要推断资料类型或需要 project_id（提交简报）时才查任务（重交通道已经查过）。
+        const needsTask = (typeof args.material_id !== 'string' || args.material_id.trim() === '') || briefMD !== ''
+        if (needsTask && task === undefined) {
+          const lookup = await client.getV3Task({ id: taskID })
+          if (lookup.kind === 'empty') {
             throw new EchuanValidationError('任务不存在，无法推断资料类型', 'not_found', 'task_id')
           }
-          task = taskResult.data
+          task = lookup.data
         }
         let materialID = typeof args.material_id === 'string' && args.material_id.trim() !== '' ? args.material_id.trim() : ''
         if (materialID === '') {
@@ -306,7 +331,12 @@ export function createV3WriteTools(options: EchuanToolOptions): ToolDefinition[]
           }
           materialID = created.data.material_id
         }
-        const result = await client.reportV3Task({ task_id: taskID, lease_id: leaseID, material_id: materialID })
+        // 不带 lease_id 时请求体里连这个键都没有（不是空串占位）：服务端据此走重交分支。
+        const result = await client.reportV3Task(
+          leaseID === ''
+            ? { task_id: taskID, material_id: materialID }
+            : { task_id: taskID, lease_id: leaseID, material_id: materialID },
+        )
         if (result.kind === 'empty') {
           throw new EchuanValidationError('平台对交报告返回 204，没有回包可核对', 'unexpected_empty', 'material_id')
         }
@@ -340,7 +370,18 @@ export function createV3WriteTools(options: EchuanToolOptions): ToolDefinition[]
           }
         }
 
-        const lines = [formatV3Reported({ task_id: taskID, material_id: materialID, status: result.data.status })]
+        // 不带 lease_id = 审核中的重交（不是首次交付）：下一步文案由 formatV3Reported 按这个标志换口径，
+        // 不能与下面这行补充说明互相打架。
+        const resubmitted = leaseID === ''
+        const lines = [formatV3Reported({
+          task_id: taskID,
+          material_id: materialID,
+          status: result.data.status,
+          resubmitted,
+        })]
+        if (resubmitted) {
+          lines.push('- 审核中重交：追加一版产出物，任务仍是 in_review、不消耗 attempt（评审看最新那版）')
+        }
         if (briefMaterialID !== undefined) {
           lines.push(`- 决策简报：${briefMaterialID}（项目输入附件，kind=context）`)
         } else if (briefError !== undefined) {
@@ -348,6 +389,7 @@ export function createV3WriteTools(options: EchuanToolOptions): ToolDefinition[]
         }
         return {
           kind: 'reported',
+          ...(resubmitted ? { resubmitted: true } : {}),
           task: result.data,
           brief_material_id: briefMaterialID,
           brief_error: briefError,
@@ -409,7 +451,9 @@ export function createV3WriteTools(options: EchuanToolOptions): ToolDefinition[]
     ),
     writeTool(
       'echuan_task_update',
-      '修改未领取任务（PATCH /v1/tasks?id=）：title / description_md / context_md / priority。只更新传入字段，未传保持原值，空串 / 0 表示清空。',
+      '修改任务（PATCH /v1/tasks?id=）：title / description_md / context_md / priority。'
+        + 'pending / ready / in_review 可改；in_progress 与终态（done / failed / cancelled）409。'
+        + '只更新传入字段，未传保持原值，空串 / 0 表示清空。',
       {
         id: { type: 'string', required: true },
         title: { type: 'string', required: true },

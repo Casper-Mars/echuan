@@ -247,7 +247,8 @@ type UpdateTaskRequest struct {
 	Priority      *int
 }
 
-// UpdateTask edits only the supplied fields of a pending or ready task.
+// UpdateTask edits only the supplied fields of a pending, ready or in-review
+// task (the store owns the status gate: in_progress and terminal cards are 409).
 func (s *Service) UpdateTask(ctx context.Context, req UpdateTaskRequest) (storev3.Task, error) {
 	if strings.TrimSpace(req.TaskID) == "" {
 		return storev3.Task{}, invalid("task_id is required")
@@ -344,6 +345,27 @@ func (s *Service) Renew(ctx context.Context, taskID, leaseID string) (string, er
 
 // Report writes the output attachment and moves the task to in_review.
 //
+// A card that is already in_review takes a **resubmission** instead of a delivery
+// (in_review design §4.1): it holds no lease, so a report carrying none appends
+// one more output version and leaves the card in in_review — no re-claim, no
+// attempt spent. Which question the lease answers therefore depends on the
+// status, which is why the task is read before the lease is judged:
+//
+//   - in_review and no lease_id → resubmission (ReportTaskWithOutput appends the
+//     version, keeps the status, records the actor on the reported event);
+//   - in_review with a lease_id → 409 lease_lost, deliberately: an old client
+//     retrying a delivery with the lease it used to hold must not silently turn
+//     into a new version of the output;
+//   - in_progress with no lease_id → 400 invalid_argument: the request is
+//     malformed, it is not a lease conflict, so it must not read as one;
+//   - in_progress with another lease, and every other status (pending / ready /
+//     done / failed / cancelled) → 409 lease_lost, from the store's own guard.
+//
+// actor is the identity the caller declared (X-Actor). The resubmission records
+// it in task_events.actor: a card waiting for review has no holder left, so the
+// declaration is the only trace of who handed over the new version. It is a
+// declaration and not an authorisation — this endpoint has no authentication.
+//
 // Two kinds skip the review, and they are deliberately different things:
 //
 //   - a settlement card (§7.4 / §7.7): its delivery is parsed and written into the
@@ -356,16 +378,35 @@ func (s *Service) Renew(ctx context.Context, taskID, leaseID string) (string, er
 //
 // The switch is read from the flow snapshot, never from the task kind, so flipping
 // it is a configuration change: flow.kinds[].skipReview (absent = reviewed).
-func (s *Service) Report(ctx context.Context, taskID, leaseID, materialID string) (storev3.Task, error) {
-	if strings.TrimSpace(taskID) == "" || strings.TrimSpace(leaseID) == "" || strings.TrimSpace(materialID) == "" {
-		return storev3.Task{}, invalid("task_id, lease_id and material_id are required")
+func (s *Service) Report(ctx context.Context, taskID, leaseID, materialID, actor string) (storev3.Task, error) {
+	if strings.TrimSpace(taskID) == "" || strings.TrimSpace(materialID) == "" {
+		return storev3.Task{}, invalid("task_id and material_id are required")
 	}
+	leaseID = strings.TrimSpace(leaseID)
+	materialID = strings.TrimSpace(materialID)
+
+	// The task is read first: whether a lease belongs in this request is a
+	// property of the status the row holds, not of the request alone (§4.1).
 	task, err := storev3.GetTask(ctx, s.st.Read(), taskID)
 	if err != nil {
 		return storev3.Task{}, Translate(err)
 	}
+	switch {
+	case task.Status == enum.InReview:
+		if leaseID != "" {
+			return storev3.Task{}, leaseLost(
+				"task %s 处于 in_review 且已无租约：审核中的重交不能带 lease_id（in_review 不接受租约，带租约一律 409 lease_lost）",
+				taskID)
+		}
+	case task.Status == enum.InProgress && leaseID == "":
+		// Only the review stage can be reported without a lease. An in_progress
+		// card is held by a worker, so a report with no lease_id is a malformed
+		// request: 400, not the 409 lease_lost the store would answer with.
+		return storev3.Task{}, invalidField("lease_id",
+			"lease_id is required: 只有 in_review 的重交可以不带租约，in_progress 交付必须带 lease_id")
+	}
 	if task.Kind == enum.Settle {
-		return s.reportSettle(ctx, task, strings.TrimSpace(leaseID), strings.TrimSpace(materialID))
+		return s.reportSettle(ctx, task, leaseID, materialID)
 	}
 	material, err := storev3.GetMaterial(ctx, s.st.Read(), materialID)
 	if err != nil {
@@ -376,6 +417,7 @@ func (s *Service) Report(ctx context.Context, taskID, leaseID, materialID string
 		LeaseID:    leaseID,
 		MaterialID: material.ID,
 		Now:        s.nowString(),
+		Actor:      actor,
 	}
 	// The review switch decides which write model runs; both write the same output
 	// attachment, they differ only in where the card lands.
@@ -394,10 +436,23 @@ func (s *Service) Report(ctx context.Context, taskID, leaseID, materialID string
 	}
 	if err := report(ctx, s.st, in); err != nil {
 		s.logAutoSettleFailure(taskID, err)
+		// Every lease refusal of this endpoint answers 409 lease_lost (§7.2), not
+		// the generic conflict the store sentinel translates to by default: a
+		// worker branches on the code to stop working on the card.
+		if errors.Is(err, storev3.ErrLeaseLost) {
+			return storev3.Task{}, leaseLost("%s", err.Error())
+		}
 		return storev3.Task{}, Translate(err)
 	}
 	s.logAutoSettle(settle)
 	return s.GetTask(ctx, taskID)
+}
+
+// leaseLost is the 409 lease_lost of POST /v1/tasks/report (§7.2). The code is
+// part of the contract: a client tells "this lease is gone" from any other
+// conflict by the code alone, without parsing the message.
+func leaseLost(format string, args ...any) *Error {
+	return conflictCode("lease_lost", format, args...)
 }
 
 // DecideRequest is one gate verdict.

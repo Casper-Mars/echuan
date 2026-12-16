@@ -39,7 +39,7 @@ func approveCard(t *testing.T, svc *Service, st *storedb.Store, workerID, taskID
 		t.Fatalf("card %s has no lease", taskID)
 	}
 	materialID := createMaterial(t, svc, "m_"+taskID)
-	if _, err := svc.Report(ctx, taskID, *claimed.LeaseID, materialID); err != nil {
+	if _, err := svc.Report(ctx, taskID, *claimed.LeaseID, materialID, ""); err != nil {
 		t.Fatalf("report %s: %v", taskID, err)
 	}
 	_, err = svc.Decide(ctx, DecideRequest{
@@ -247,10 +247,15 @@ func TestAutoSettleFailureIsIdentifiable(t *testing.T) {
 	}
 
 	// The circuit breaker (§3.1 requirement 2): the same request succeeds with the
-	// switch off, and nothing is dispatched.
+	// switch off, and nothing is dispatched. The approval still names the reviewed
+	// version, which is the card's current output (issue #297 §4.2).
+	reviewed, err := svc.LatestOutputMaterialID(context.Background(), "t_req")
+	if err != nil {
+		t.Fatalf("latest output of t_req: %v", err)
+	}
 	off := svc.WithStageAutoSettle(false)
 	if _, err := off.Decide(context.Background(), DecideRequest{
-		TaskID: "t_req", Decision: enum.Approve, DecidedBy: "zhang",
+		TaskID: "t_req", Decision: enum.Approve, MaterialID: reviewed, DecidedBy: "zhang",
 	}); err != nil {
 		t.Fatalf("approve with the switch off = %v, want success", err)
 	}
@@ -283,7 +288,7 @@ func TestAutoSettleRunsOnTheNoReviewDelivery(t *testing.T) {
 		t.Fatalf("claim: %v", err)
 	}
 	materialID := createMaterial(t, svc, "m_t_dev")
-	delivered, err := svc.Report(context.Background(), "t_dev", *claimed.LeaseID, materialID)
+	delivered, err := svc.Report(context.Background(), "t_dev", *claimed.LeaseID, materialID, "")
 	if err != nil {
 		t.Fatalf("report: %v", err)
 	}

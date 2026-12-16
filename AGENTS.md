@@ -1,6 +1,6 @@
 # AGENTS.md
 
-> 本文档最近一次与代码核对：2026-12-11 @ `557b114`（核过：目录结构、配置校验编号（R1–R18，依据 `internal/platform/flow_yaml.go` 的 R18）、§3 常用命令与 Makefile 目标、§9 测试地图与 CI 门禁；死代码与静态检查的实测条数写在 `wiki/pitfalls/v2-dead-code.md`）
+> 本文档最近一次与代码核对：2026-12-16 @ `dfbc8c7`（核过：目录结构、配置校验编号（R1–R18，依据 `internal/platform/flow_yaml.go` 的 R18）、§3 常用命令与 Makefile 目标、§5 不变式 7（改内容与重交不是状态迁移）、§7 的 decide 版本守卫口径、§9 测试地图（含 in_review 相关改动与 decide 版本守卫用例）与 CI 门禁、`api/openapi.yaml` 的 PATCH / report / decide 三段；死代码与静态检查的实测条数写在 `wiki/pitfalls/v2-dead-code.md`）
 
 面向在本仓库工作的 AI 编码代理与开发者。**先读这一份**，再去翻设计文档。
 
@@ -124,7 +124,7 @@ curl -s 127.0.0.1:18720/readyz    # 库可写 + 迁移版本匹配
 4. **枚举落库一律存整数。** 名字只是代码别名（`taskStatusNames`），**永不持久化**。
 5. **SQLite 单写者。** 写池固定 1 连接，`BEGIN IMMEDIATE`；读池 `query_only=1`，只读。不要新开写连接，不要在事务外写库。
 6. **时间一律存文本；列集合按表型分三档。** 实体表（`products`/`projects`/`project_stages`/`tasks`/`materials`/`workers`）有 `id`+`create_time`+`update_time`；只追加的事件/日志表（`task_events`/`gate_decisions`/`im_action_log`/`attachments`）**没有** `update_time`；投影表用业务主键（`im_doc` 用 `material_id`，`im_action_log` 用 `idem_key`，`worker_kinds` 用复合主键）。新表按所属档位对齐，别硬套三件套。
-7. **状态迁移只有白名单。** 任务状态迁移的执行点在 `internal/store/v3`，都是按当前 status 判定：条件更新写成 `WHERE id = ? AND status = ?`（`ClaimTask`、`promoteDependents`）或 `status IN (…)`（`FailTask`、`CancelTask`），先读后判的是 `DecideTask`、`ResetTask`。表外组合一律 `409`，但 JSON 的 `code` 依错误类型而定：任务链路的非法迁移走 `storev3.ErrInvalidTransition` → `internal/app/v3/errors.go` 的 `conflict()`，`code` 是 `conflict`；`invalid_state` 只由 `domain.InvalidStateError` 产生（`internal/api/errors.go` 里单列的分支，当前生产者是 IM 卡片动作 `internal/im/actions.go`），两者状态码同为 409、`code` 不同。`internal/domain/taskstate` 是规则副本、**当前没有调用点**（缺口记录见 issue #278），且与执行点不完全一致：`in_review → failed` 只在副本里成立（`FailTask` 的守卫只接受 pending/ready/in_progress）；`in_progress → done`（免评审交付、结算任务转 done）与 `in_progress → ready`（租约过期回收）只在 store/v3 里成立。项目只有 `open`/`closed` 两态，阶段三态由部分唯一索引与 app 层约束。
+7. **状态迁移只有白名单。** 任务状态迁移的执行点在 `internal/store/v3`，都是按当前 status 判定：条件更新写成 `WHERE id = ? AND status = ?`（`ClaimTask`、`promoteDependents`）或 `status IN (…)`（`FailTask`、`CancelTask`），先读后判的是 `DecideTask`、`ResetTask`。表外组合一律 `409`，但 JSON 的 `code` 依错误类型而定：任务链路的非法迁移走 `storev3.ErrInvalidTransition` → `internal/app/v3/errors.go` 的 `conflict()`，`code` 是 `conflict`；`invalid_state` 只由 `domain.InvalidStateError` 产生（`internal/api/errors.go` 里单列的分支，当前生产者是 IM 卡片动作 `internal/im/actions.go`），两者状态码同为 409、`code` 不同。`internal/domain/taskstate` 是规则副本、**当前没有调用点**（缺口记录见 issue #278），且与执行点不完全一致：`in_review → failed` 只在副本里成立（`FailTask` 的守卫只接受 pending/ready/in_progress）；`in_progress → done`（免评审交付、结算任务转 done）与 `in_progress → ready`（租约过期回收）只在 store/v3 里成立。项目只有 `open`/`closed` 两态，阶段三态由部分唯一索引与 app 层约束。**改内容与重交不是状态迁移**：`PATCH /v1/tasks` 只写传入的内容列、状态不动（`pending` / `ready` / `in_review` 可改，`in_progress` 与终态仍 `409 conflict`）；`POST /v1/tasks/report` 在 `in_review` 且不带 `lease_id` 时是**重交**（只对走评审的业务卡成立——结算卡与 `skipReview:true` 的类型交付即 `done`，永远不进 `in_review`；真有卡停在那里，结算卡落到 settlement 分支答 409 `conflict`，免审类型走 `ReportTaskWithoutReview` 答 409 `lease_lost`）——追加一版 `role=output` 附件、状态留在 `in_review`、租约三列仍 NULL、`attempt` 不变，写一条 `reported` 事件（`detail_json` 带 `resubmitted:true`，`actor` 取 `X-Actor`）。一张 `in_review` 卡的「当前正文输出」就是它的评审对象，`approve` 只能落在这版上（守卫见 §7）。
 8. **一个项目至多一个 open 阶段。** 由部分唯一索引 `ux_project_stages_open`（`WHERE status = 2`）保证；「当前阶段」一律查 `status = open` 那一条，**不存在**「当前阶段」字段或指针（两个真相必然打架）。
 9. **只派当前阶段的任务。** `POST /v1/tasks/claim` 的选卡 SQL 必须 join 阶段并要求 `project_stages.status = 2`（`internal/store/v3/task.go`）；阶段还是 `pending`（回退让其让位）或已 `done` 的任务不可领。
 10. **平台类型不可手建。** `orchestrate`（id 5）/ `settle`（id 6）只由平台在阶段转移时创建：`POST /v1/tasks` 必须答 `400 platform_kind`，它们不进任何阶段白名单，也不参与「阶段还有未完成业务任务」的判定；worker 只领自己心跳声明过的 kind（未声明 = `204`）。
@@ -150,7 +150,7 @@ curl -s 127.0.0.1:18720/readyz    # 库可写 + 迁移版本匹配
 - 路径只写资源名（`/v1/tasks/attach`），语义参数走 JSON body，标识走 query。
 - `X-Actor` 是**身份声明，不是认证**——没有鉴权，别把它当安全边界。
 - 响应带 `X-Request-Id`；错误体是四字段 `{code, message, details[], request_id}`。`details` **永远是数组**（无明细为 `[]`），元素形如 `{field?, reason?}`（两个字段都 omitempty）；响应体里的 `request_id` 与 `X-Request-Id` 响应头**是同一个值**，排障和前端错误提示都依赖它。
-- 评审类接口（`/decide`）用 `If-Match` 做乐观并发：缺失或格式错 → `400 invalid_argument`，版本已过期 → `409 invalid_version`。
+- 评审类接口（`/decide`）的版本守卫走**请求体的 `material_id`**（不做 HTTP 条件写，服务端不读版本请求头）：`approve` 且任务有正文输出时 `material_id` 必填，缺 → `400 invalid_argument`（`details.field=material_id`）；带的不是当前正文输出（`role=output`、`material.kind` 1–4、`attachments.id` 最大）→ `409 invalid_version`，消息里给出当前那版 `material_id`。比对与落库在同一笔事务里。`reject` 不加守卫；无正文输出的历史 `in_review` 卡也不守卫。
 - 中间件顺序固定（外→内）：`Recover → RequestID → UnifiedErrors → AccessLog → Timeout(30s)`。
 - **新增端点必须同时改四处**：① `internal/api/router_v3.go` 的 `routeSpecsV3`；② `api/openapi.yaml`；③ 对应 handler（并在 `NewRouter` 里挂到 `handlers[...]`）；④ 把依赖/handler 传给 `cmd/echuan/main.go` 的 `api.NewRouter(...)`。漏 ①↔② 任一侧 → `make contract` 变红；漏 ③（`routeSpecs` 有、`handlers` 无）→ 启动即 panic `api: route ... has no handler`，`make contract` 同样红；漏 ④ → **不 panic**，该路由被 `enabled[service]` 静默跳过、运行时 404，`make contract` 抓不到（它只比对 `routeSpecs` ↔ `openapi.yaml`，不读 `main.go`）。
 
@@ -171,6 +171,9 @@ curl -s 127.0.0.1:18720/readyz    # 库可写 + 迁移版本匹配
 | `internal/store` | SQL、迁移与 readyz、**并发抢同一张卡**、阶段闸门派卡、租约回收与丢失、编号并发 |
 | `internal/app` | 用例编排与事务边界：claim 信封、decide（含免审类型）、阶段推进/回退/结算、项目任务图、附件、material |
 | `internal/api` | handler、中间件、错误契约；`flow_test.go` 用 httptest 跑全链路 |
+| `internal/store/v3`（in_review 相关） | `patch_test.go`：`TestUpdateTaskContentInReviewIsEditable`、`TestUpdateTaskContentRefusesStartedAndTerminal`；`report_resubmit_test.go`：`TestReportResubmitKeepsInReview`（状态仍 `in_review`、`attempt` 不变、`resubmitted:true` 与 `actor` 落库）、`TestReportLeaseRefusals`（`in_review` 带租约、`in_progress` 缺/错租约，以及 `pending` / `ready` / `done` / `failed` / `cancelled` 五种状态逐条）；`decide_guard_test.go`：`TestApproveRecordsTheReviewedVersion`、`TestApproveWithStaleOutputIsRejected`、`TestApproveWithoutMaterialIDWithOutputIsRequired`、`TestRejectIsNotGuarded`、`TestApproveWithoutOutputKeepsOldBehaviour`、`TestApproveGuardFollowsLatestOutput` |
+| `internal/app/v3`（in_review 相关） | `patch_update_test.go`：`TestUpdateTaskInReviewSucceedsAndInProgressConflicts`；`report_resubmit_test.go`：`TestReportResubmitInReview`、`TestReportLeaseOrder`（先读任务、再按状态判 `lease_id`）；`decide_material_guard_test.go`：`TestDecideApproveStaleVersionIsInvalidVersion`、`TestDecideApproveMissingMaterialIDIsAFieldError`、`TestReviewMaterialMissingAliasIsTheRequiredSentinel` |
+| `internal/api`（in_review 相关） | `v3_patch_api_test.go`：`TestPatchInReviewTaskSucceeds`、`TestPatchRefusesStartedAndTerminalCards`；`v3_report_resubmit_api_test.go`：`TestReportResubmitOnInReview`（无租约 200 / `in_review` 带租约 409 `lease_lost` / `in_progress` 缺租约 400）；`v3_error_matrix_api_test.go`：`TestDecideApproveVersionGuardMatrix`（缺 `material_id` 400 与过期版本 409 `invalid_version` 两行） |
 | `internal/contract` | `routeSpecsV3` 与 `api/openapi.yaml` 的 37 个 operation 双向一致 |
 | `internal/inbox` / `internal/material` / `internal/web` | 待办推导 / 内容寻址写入 / SPA fallback 与缺失静态 404 |
 | `migrations` | 嵌入、排序、非法文件名/重复版本拒绝 |

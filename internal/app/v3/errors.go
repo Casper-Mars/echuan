@@ -213,6 +213,13 @@ func Translate(err error) error {
 		return conflictCode("kind_not_in_stage", "%s", err.Error())
 	case errors.Is(err, storev3.ErrPlatformKind):
 		return invalidCode("platform_kind", "%s", err.Error())
+	// The approve version guard (§4.2 / §7.3 of issue #297): a missing field is
+	// the client's to fix; a stale version means refresh and approve the current
+	// one, so the message names it.
+	case errors.Is(err, storev3.ErrReviewMaterialRequired):
+		return invalidField("material_id", "%s", err.Error())
+	case errors.Is(err, storev3.ErrReviewMaterialStale):
+		return conflictCode("invalid_version", "%s", err.Error())
 	case errors.Is(err, storev3.ErrProjectClosed),
 		errors.Is(err, storev3.ErrProjectNotEmpty),
 		errors.Is(err, storev3.ErrInvalidTransition),

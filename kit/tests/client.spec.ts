@@ -271,6 +271,24 @@ describe('错误映射：每种错误都给出可读中文与下一步，并保�
     })
   }
 
+  it('lease_lost 的下一步按卡在谁手里分两支，不再写 V2 工具名', async () => {
+    const { fetchImpl } = createFetch(() =>
+      errorResponse(409, 'lease_lost', 'lease expired', { requestId: 'req-ll' }),
+    )
+    const client = createClient(config, { fetchImpl })
+
+    const err = await catchApiError(client.getInbox())
+
+    expect(err.code).toBe('lease_lost')
+    // 卡还在手里（in_progress）：重新领卡，工具名是现在的 echuan_task_claim。
+    expect(err.message).toContain('重新 `echuan_task_claim` 领卡')
+    // 卡已不在手里、状态 in_review：不带 lease_id 重交，不是重领卡（README 排障表同口径）。
+    expect(err.message).toContain('按技能正文 §7 用 `echuan_task_report` **不带** `lease_id` 重交')
+    expect(err.message).toContain('不消耗 attempt')
+    expect(err.message).not.toContain('echuan_work_claim')
+    expect(err.message).not.toContain('重新调用')
+  })
+
   it('错误体缺失 code 时按状态兜底，不丢为 undefined', async () => {
     const { fetchImpl } = createFetch(() =>
       new Response('oops', { status: 500, headers: { 'content-type': 'text/plain' } }),
@@ -794,6 +812,44 @@ describe('方法集合：恰好 22 个 V2 方法 + 23 条 operation，无审批�
     for (const forbidden of ['accept', 'decide', 'cancel', 'rework', 'approve', 'reject']) {
       expect(names.some(name => name.includes(forbidden))).toBe(false)
     }
+  })
+})
+
+describe('V3 客户端：report 的 lease_id 按状态可选', () => {
+  const taskBody = { task_id: 't_1', status: 'in_review' }
+
+  it('不带 lease_id：请求体里没有 lease_id 键（不是空串占位）', async () => {
+    const { calls, fetchImpl } = createFetch(() => jsonResponse(taskBody))
+    const client = createClient(config, { fetchImpl })
+
+    const result = await client.reportV3Task({ task_id: 't_1', material_id: 'm_1' })
+
+    expect(result.kind).toBe('ok')
+    expect(calls).toHaveLength(1)
+    const body = bodyOf(calls[0]!.init) as Record<string, unknown>
+    expect(body).toEqual({ task_id: 't_1', material_id: 'm_1' })
+    expect(Object.keys(body)).not.toContain('lease_id')
+  })
+
+  it('空串 / 纯空白 lease_id 等同没带，照样不发该键', async () => {
+    for (const blank of ['', '   ']) {
+      const { calls, fetchImpl } = createFetch(() => jsonResponse(taskBody))
+      const client = createClient(config, { fetchImpl })
+
+      await client.reportV3Task({ task_id: 't_1', lease_id: blank, material_id: 'm_1' })
+
+      const body = bodyOf(calls[0]!.init) as Record<string, unknown>
+      expect(Object.keys(body)).not.toContain('lease_id')
+    }
+  })
+
+  it('带 lease_id：请求体照旧含 lease_id（老调用向后兼容）', async () => {
+    const { calls, fetchImpl } = createFetch(() => jsonResponse(taskBody))
+    const client = createClient(config, { fetchImpl })
+
+    await client.reportV3Task({ task_id: 't_1', lease_id: 'l_1', material_id: 'm_1' })
+
+    expect(bodyOf(calls[0]!.init)).toEqual({ task_id: 't_1', lease_id: 'l_1', material_id: 'm_1' })
   })
 })
 

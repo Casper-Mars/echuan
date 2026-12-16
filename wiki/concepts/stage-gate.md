@@ -20,3 +20,11 @@
 
 - `decide` 是任务唯一决策入口；`approve` 不派生下游任务。
 - 结算任务不走评审：交付即 `done`，调 `decide` 是 `409 settle_no_review`。
+
+## 在审卡：改内容与重交都不是状态迁移
+
+`in_review` 上开的两扇小门都**不动状态**，所以上面的迁移白名单不变：`PATCH /v1/tasks` 只写内容列（状态门含 `in_review`，`in_progress` 与终态仍 `409 conflict`）；`POST /v1/tasks/report` 在 `in_review` 且不带 `lease_id` 时是**重交**——追加一版输出、状态留在 `in_review`、不消耗 `attempt`（`internal/store/v3/lifecycle.go#ReportTaskWithOutput`）。别为「审核中改字 / 换一版」去加状态或加一次迁移。
+
+## approve 的版本绑定
+
+`approve` 记的是评审人读的那一版，守卫走**请求体的 `material_id`**（服务端不读版本请求头，本单**不实现 `If-Match`**）：`material_id` 必须是该卡当前正文输出，缺 → `400 invalid_argument`，不是当前版 → `409 invalid_version`（消息里给出当前那版），比对在 decide 同一笔事务内（`internal/store/v3/task.go#checkApprovedMaterial`）。`reject` 不守卫，没有正文输出的历史卡也不守卫。细节与「为什么」见 [in-review](in-review.md)。

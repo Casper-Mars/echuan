@@ -137,8 +137,11 @@ const CODE_HINTS: Record<string, string> = {
     + '先发一次心跳（POST /v1/workers/heartbeat）再领卡；含「已持卡」= 还持着一张 in_progress 的卡，'
     + '先用 `echuan_task_report` 交掉或等租约过期。',
   lease_lost:
-    '下一步：租约已失效（过期 / 被回收 / lease_id 不匹配），立即停止执行这张卡，旧结果不可再提交；'
-    + '重新调用 `echuan_work_claim` 领卡后再继续。',
+    '下一步：租约已失效（过期 / 被回收 / lease_id 不匹配），立即停止执行这张卡，旧结果不可再提交。'
+    + '按卡在谁手里分两种：卡在你手里（任务还是 in_progress），重新 `echuan_task_claim` 领卡后再继续；'
+    + '卡已不在你手里、状态是 in_review（审核中的卡早已无租约，误带旧 lease_id 重报就会吃这个码），'
+    + '别再带租约重报，按技能正文 §7 用 `echuan_task_report` **不带** `lease_id` 重交'
+    + '（状态仍是 in_review、不消耗 attempt）；终态与 pending / ready 没有可重交的，先 `echuan_task_get` 看状态。',
   material_required:
     '下一步：用 `echuan_work_report` 的 `summary_md` 直接提交报告正文（平台会落成物料），'
     + '或传入已有物料的 `material_id`；不要原样重试。',
