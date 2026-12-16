@@ -393,7 +393,8 @@ export interface V3Client {
   renewV3Task(input: { task_id: string; lease_id: string }): Promise<ApiResult<{ task_id: string; lease_id: string; lease_until: string }>>
   /**
    * 交付任务（`POST /v1/tasks/report`）。`lease_id` 按状态可选：`in_progress` 必须带且匹配当前租约；
-   * `in_review` 重交必须为空（省略）——带空串与带旧租约都会被平台判 409 `lease_lost`。
+   * `in_review` 重交必须**省略** `lease_id`——带旧租约（非空）一律 409 `lease_lost`。
+   * 服务端先 `TrimSpace` 再判空，所以空串 / 空白等同没带：客户端本来就不发该键（见 `client.ts` 的 `reportV3Task`）。
    */
   reportV3Task(input: { task_id: string; lease_id?: string; material_id: string }): Promise<ApiResult<V3Task>>
   createV3Material(input: { kind: string; title: string; body_md: string; source_material_id?: string }): Promise<ApiResult<V3Material>>

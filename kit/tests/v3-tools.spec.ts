@@ -218,6 +218,27 @@ describe('V3 写工具', () => {
     expect(parameters.required).toEqual(['task_id'])
   })
 
+  it('report 本地拒只写「未发报告请求」：状态查询那一次 GET 确实发过', async () => {
+    const { byName } = buildOptions({})
+    const description = byName.get('echuan_task_report')!.description
+    expect(description).toContain('不再发报告请求')
+    expect(description).not.toContain('不发任何请求')
+    expect(description).not.toContain('零请求')
+
+    const getV3Task = vi.fn().mockResolvedValue(ok({ ...task, status: 'in_progress' }))
+    const reportV3Task = vi.fn()
+    const flagged = buildOptions({ getV3Task, reportV3Task })
+
+    await expect(
+      flagged.byName.get('echuan_task_report')!.execute(
+        { task_id: 't_1', material_id: 'm_1' } as any,
+        {} as any,
+      ),
+    ).rejects.toThrow(/未发报告请求/)
+    expect(getV3Task).toHaveBeenCalledTimes(1)
+    expect(reportV3Task).not.toHaveBeenCalled()
+  })
+
   it('task_update 回显的下一步写清新口径：审核中可改，in_progress 与终态 409', async () => {
     const updateV3Task = vi.fn().mockResolvedValue(ok({ ...task, status: 'in_review' }))
     const { byName } = buildOptions({ updateV3Task })

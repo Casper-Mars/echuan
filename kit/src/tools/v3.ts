@@ -266,7 +266,7 @@ export function createV3WriteTools(options: EchuanToolOptions): ToolDefinition[]
       '交付任务（POST /v1/tasks/report）：写 output 附件并把任务转为 in_review。'
         + '在跑的卡（in_progress）必须带 lease_id 交付；不带 lease_id 时先查任务状态，'
         + '只有任务在 in_review 才按「审核中重交」发出（追加一版输出，状态仍是 in_review、不消耗 attempt），'
-        + '其它状态本地拒绝（不发任何请求）。'
+        + '其它状态本地拒绝（判状态那一次 GET 之后不再发报告请求）。'
         + 'brief_md 可选：一页决策简报，作为任务的第二个产物（kind=context）随交付一起提交。',
       {
         task_id: { type: 'string', required: true },
@@ -290,7 +290,7 @@ export function createV3WriteTools(options: EchuanToolOptions): ToolDefinition[]
         const leaseID = typeof args.lease_id === 'string' ? args.lease_id.trim() : ''
         const briefMD = typeof args.brief_md === 'string' ? args.brief_md.trim() : ''
         let task: V3Task | undefined
-        // 不带租约就是重交通道：先查状态，只有 in_review 才发；其它状态本地拒、零请求。
+        // 不带租约就是重交通道：先查状态，只有 in_review 才发；其它状态本地拒、不再发报告请求。
         if (leaseID === '') {
           const lookup = await client.getV3Task({ id: taskID })
           if (lookup.kind === 'empty') {
@@ -301,7 +301,7 @@ export function createV3WriteTools(options: EchuanToolOptions): ToolDefinition[]
             throw new EchuanValidationError(
               `任务 ${taskID} 当前状态是 ${String(task.status ?? '（缺失）')}，不是 in_review：`
                 + '在跑的卡必须带 lease_id 交付，只有审核中（in_review）的卡才能不带 lease_id 重交'
-                + '（本地校验拒绝，未发任何请求）。',
+                + '（本地校验拒绝，未发报告请求）。',
               'invalid_argument',
               'lease_id',
             )
