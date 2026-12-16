@@ -247,10 +247,15 @@ func TestAutoSettleFailureIsIdentifiable(t *testing.T) {
 	}
 
 	// The circuit breaker (§3.1 requirement 2): the same request succeeds with the
-	// switch off, and nothing is dispatched.
+	// switch off, and nothing is dispatched. The approval still names the reviewed
+	// version, which is the card's current output (issue #297 §4.2).
+	reviewed, err := svc.LatestOutputMaterialID(context.Background(), "t_req")
+	if err != nil {
+		t.Fatalf("latest output of t_req: %v", err)
+	}
 	off := svc.WithStageAutoSettle(false)
 	if _, err := off.Decide(context.Background(), DecideRequest{
-		TaskID: "t_req", Decision: enum.Approve, DecidedBy: "zhang",
+		TaskID: "t_req", Decision: enum.Approve, MaterialID: reviewed, DecidedBy: "zhang",
 	}); err != nil {
 		t.Fatalf("approve with the switch off = %v, want success", err)
 	}
