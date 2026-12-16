@@ -247,7 +247,8 @@ type UpdateTaskRequest struct {
 	Priority      *int
 }
 
-// UpdateTask edits only the supplied fields of a pending or ready task.
+// UpdateTask edits only the supplied fields of a pending, ready or in-review
+// task (the store owns the status gate: in_progress and terminal cards are 409).
 func (s *Service) UpdateTask(ctx context.Context, req UpdateTaskRequest) (storev3.Task, error) {
 	if strings.TrimSpace(req.TaskID) == "" {
 		return storev3.Task{}, invalid("task_id is required")

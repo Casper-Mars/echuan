@@ -14,7 +14,9 @@ import (
 // ErrTaskHasDependents blocks deleting a task another task still depends on.
 var ErrTaskHasDependents = errors.New("v3: task has dependents")
 
-// UpdateTaskContentInput is the write model for editing an unclaimed task.
+// UpdateTaskContentInput is the write model for editing a task that has not been
+// started: pending, ready or in review (a card under review carries no lease
+// either).
 // Every mutable field is a pointer: nil means "the caller did not send it" and
 // the stored column is left alone, so a one-field patch cannot blank the other
 // three (B4). A supplied zero value ("", 0) is a real value and does clear the
@@ -28,10 +30,15 @@ type UpdateTaskContentInput struct {
 	Now           string
 }
 
-// UpdateTaskContent edits title/description/context/priority of a pending or
-// ready task, touching only the supplied fields. update_time always moves: the
-// row was written. Started tasks are immutable: their context is already in a
-// worker's hands.
+// UpdateTaskContent edits title/description/context/priority of a task that is
+// pending, ready or in review, touching only the supplied fields. update_time
+// always moves: the row was written.
+//
+// A card under review is editable on purpose (issue #297): the reviewer may ask
+// for a wording fix before deciding, and the fix is not a new delivery — the
+// status, the lease-less row and the outputs stay as they are. Started tasks
+// (in_progress) and finished ones are immutable: the content of the former is
+// already in a worker's hands, the latter are history.
 func UpdateTaskContent(ctx context.Context, s *storedb.Store, in UpdateTaskContentInput) (Task, error) {
 	var out Task
 	err := s.Tx(ctx, func(tx *sql.Tx) error {
@@ -59,9 +66,9 @@ func UpdateTaskContent(ctx context.Context, s *storedb.Store, in UpdateTaskConte
 			sets = append(sets, "priority = ?")
 			args = append(args, *in.Priority)
 		}
-		args = append(args, pk, enum.Pending, enum.Ready)
+		args = append(args, pk, enum.Pending, enum.Ready, enum.InReview)
 		res, err := tx.ExecContext(ctx,
-			"UPDATE tasks SET "+strings.Join(sets, ", ")+" WHERE id = ? AND status IN (?, ?)",
+			"UPDATE tasks SET "+strings.Join(sets, ", ")+" WHERE id = ? AND status IN (?, ?, ?)",
 			args...)
 		if err != nil {
 			return fmt.Errorf("v3: update task %s: %w", in.TaskID, err)
@@ -71,7 +78,7 @@ func UpdateTaskContent(ctx context.Context, s *storedb.Store, in UpdateTaskConte
 			return fmt.Errorf("v3: update task rows: %w", err)
 		}
 		if n == 0 {
-			return fmt.Errorf("%w: task %s is not pending or ready", ErrInvalidTransition, in.TaskID)
+			return fmt.Errorf("%w: task %s is not pending, ready or in_review", ErrInvalidTransition, in.TaskID)
 		}
 		out, err = loadTaskTx(ctx, tx, pk)
 		return err
