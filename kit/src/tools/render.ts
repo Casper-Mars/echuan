@@ -1079,7 +1079,7 @@ export function formatV3TaskUpdated(task: V3Task): string {
     `- task_id：${asString(task.task_id) ?? '（编号缺失）'}`,
     `- 标题：${orNone(asString(task.title))}`,
     `- 状态：${v3TaskStatusLabel(asString(task.status))}`,
-    '下一步：用 `echuan_task_get` 复核正文；已领取的任务平台不允许改，需走返工。',
+    '下一步：用 `echuan_task_get` 复核正文；`pending` / `ready` / `in_review` 可改，`in_progress` 与终态（`done` / `failed` / `cancelled`）平台答 409。',
   ].join('\n')
 }
 

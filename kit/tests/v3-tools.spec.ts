@@ -218,6 +218,19 @@ describe('V3 写工具', () => {
     expect(parameters.required).toEqual(['task_id'])
   })
 
+  it('task_update 回显的下一步写清新口径：审核中可改，in_progress 与终态 409', async () => {
+    const updateV3Task = vi.fn().mockResolvedValue(ok({ ...task, status: 'in_review' }))
+    const { byName } = buildOptions({ updateV3Task })
+
+    const { text } = await runAndRender(byName, 'echuan_task_update', { id: 't_1', title: '改后的标题' })
+
+    expect(text).toContain('`pending` / `ready` / `in_review` 可改')
+    expect(text).toContain('`in_progress` 与终态')
+    expect(text).toContain('409')
+    expect(text).not.toContain('已领取的任务平台不允许改')
+    expect(text).not.toContain('需走返工')
+  })
+
   it('task_update 文案改为 pending / ready / in_review 可改，参数面不变', () => {
     const { byName } = buildOptions({})
     const tool = byName.get('echuan_task_update')!
