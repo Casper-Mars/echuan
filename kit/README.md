@@ -290,8 +290,8 @@ curl -fsS --get --data-urlencode 'id=<worker_id>' http://127.0.0.1:8720/v1/worke
 | 派单来了但没人干（日志 `没有可用 agent`） | 本进程还没有 root agent | 确认插件加载在有 agent 的 profile 里；下一轮心跳会自动重试投递 |
 | `echuan_task_claim` 本地拒绝 `worker_id 尚未就绪` | 心跳没开 / 尚未注册成功 | 打开 `worker.poll.enable` 并配好 `presetByKind`，等首轮心跳成功后再领 |
 | `echuan_task_claim` 报 `409 conflict`，message 含「已持卡」 | 该 worker 已持有卡（一个 worker 同时只持一张） | 先 `echuan_task_report` 交掉当前卡，不要并发抢卡 |
-| 续租/报告报 `409 lease_lost`（卡仍在 `in_progress`） | 租约过期或被回收 | 立即停止该卡，旧结果不可再提交，重新 `echuan_task_claim` |
-| 报告报 `409 lease_lost`（卡在 `in_review`） | 审核中的卡早已没有租约（交付那一笔事务清掉了租约），却带了 `lease_id`——平台把「`in_review` 且 `lease_id` 非空」判 409 | 别再带租约重报（卡不在你手里、也领不回来）；按技能正文 §7 不带 `lease_id` 重交，状态仍是 `in_review`、不消耗 `attempt` |
+| 续租报 `409 conflict`（业务码是 `conflict`，不是 `lease_lost`） | 续租只对持卡的 `in_progress` 生效：租约已过期 / 被回收、`lease_id` 与当前租约不匹配，或任务已不在 `in_progress`（`in_review` / 终态 / `pending` / `ready`），`task_id` 不存在也同答这个码 | 卡还在你手里（`in_progress`）：立即停止该卡，旧结果不可再提交，重新 `echuan_task_claim`；卡在 `in_review`：别再续租，按技能正文 §7 不带 `lease_id` 重交；已终态：没有可重交的 |
+| 报告报 `409 lease_lost` | `in_review` 的卡却带了 `lease_id`（审核中的卡早已无租约）；`in_progress` 的 `lease_id` 与当前租约不匹配；或任务根本不在 `in_progress` / `in_review`（`pending` / `ready` / 终态 `done` / `failed` / `cancelled`）。（`in_progress` 却不带 `lease_id` 是 400 `invalid_argument`，不是 409） | 卡还在你手里（`in_progress`）：立即停止该卡，旧结果不可再提交，重新 `echuan_task_claim`；卡已不在你手里：`in_review` 的别再带租约重报（卡不在你手里、也领不回来），按技能正文 §7 不带 `lease_id` 重交，状态仍是 `in_review`、不消耗 `attempt`；终态与 `pending` / `ready` 没有可重交的，先 `echuan_task_get` 看状态 |
 | `/v1/workers` 显示 `presence=offline` | 插件停了 / 心跳关了 / 超过 45s 没心跳 | 确认 `worker.poll.enable=true`、`presetByKind` 非空、进程在跑、网络通 |
 | `echuan_stage_list` 报 `incompatible_platform` | 平台 `/v1/flow` 是 scheme 2 及更早（只有一段 `stages[]`），或缺 `kinds[]` / `stages[]` 段 | 按错误里的下一步：升级平台到 `scheme ≥ 3` 的两段回包，不要在旧回包上建任务；`scheme 4` 与 `3` 形状一致，不必为它报错 |
 | `echuan_task_create` 报 `platform_kind` | 传了 `orchestrate` / `settle`（或 `编排` / `结算` / `"5"` / `"6"`） | 平台类型只由平台在阶段转移时创建；改填本阶段白名单里的业务类型（`echuan_stage_list` 里 `platform: false` 的 name） |
