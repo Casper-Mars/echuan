@@ -8,7 +8,7 @@
 
 1. **定时心跳**：上报 `state`（`busy` = 手里有未交付的 work item，`idle` = 没有）、`kinds`（本 worker 能做的任务类型 name，含两个平台类型）与 metadata，并带上平台下发的 `worker_id`（仅存内存）。
 2. **投递派单**：心跳只做注册；任务用 `POST /v1/tasks/claim` 拉取。领到后按 `project_id` + `presetByKind` 找/建会话（sessionId = `<project>--<preset>`，分隔符见 `session.ts` 的 `SESSION_ID_SEPARATOR`——宿主 per-record 存储要求键无 `:`；cwd 取会话数最多的 workspace），再投给该会话的 agent。不做 kind → agent 的分流；需要角色 / 模型隔离就拆 worker。
-3. **提供 21 个工具**（11 写 + 10 读；由 preset 子路径注册，可用 `exclude` 按 agent 裁剪，见「配置」）：
+3. **提供 21 个工具**（11 写 + 10 读；0.14.0 起由宿主在全局层注册全量，任一 preset 的会话都能用；三档子路径 `tools/leader|requester|readonly` 是 preset 内的可选收窄，`exclude` 做全局裁剪，见「按 agent 裁剪工具（exclude）」）：
    - 任务写：`echuan_task_claim`（领卡）、`echuan_task_renew`（续租）、`echuan_task_report`（交交付物，转 `in_review`；审核中可不带租约重交）、`echuan_task_create`（建卡）、`echuan_task_update`（改卡：`pending` / `ready` / `in_review`）、`echuan_task_attach`（挂附件）
    - 项目与产品写：`echuan_project_create`（建项目容器，不建卡）、`echuan_project_close`（关项目）、`echuan_project_reopen`（重开项目）、`echuan_product_create`（建产品）、`echuan_product_update`（改产品）
    - 读：`echuan_inbox`（待办）、`echuan_product_list`（产品列表 / 详情）、`echuan_project_list`（项目列表）、`echuan_project_get`（项目详情）、`echuan_stage_list`（配置两段：任务类型目录 + 阶段序列与白名单）、`echuan_project_stage_list`（阶段行：交接事项与问题清单在阶段上）、`echuan_task_list`（任务列表）、`echuan_task_get`（任务详情）、`echuan_material_get`（资料正文）、`echuan_worker_info`（worker 诊断，零 HTTP）
@@ -70,7 +70,7 @@
 
 写工具在本地先校验：必填字段为空或全空白、`echuan_task_attach` 的 `role` 不是 `input` / `output`、类型 name 超过 32 字符，都直接报 `invalid_argument`、**不发请求**；`echuan_task_report` 不带 `lease_id` 时先查任务状态，目标不是 `in_review` 也在本地拒（message 写明「在跑的卡必须带 `lease_id` 交付」）、不交报告；`echuan_task_create` 传平台类型报 `platform_kind`（同样零请求）；平台错误（400 / 404 / 409 / 413）原样透出 code 与 message，`details` 的 `field` / `reason` 会附加到错误文本（如 `（title: is required）`），不自动重试。
 
-`exclude` 只影响**本进程注册哪些工具**：不改工具定义、参数或平台 HTTP 契约，也不影响心跳与派单；不写 `exclude` 时按子路径名单全量注册（`tools/leader` 21 个、`tools/requester` 17 个、`tools/readonly` 10 个只读）。
+`exclude` 只影响**本进程注册哪些工具**：不改工具定义、参数或平台 HTTP 契约，不影响心跳与派单，也**不裁技能**；不写 `exclude` 时宿主在全局层注册全量 21 个（任一 preset 都看得到）；挂了三档子路径的 preset 只在**自己的作用域**里收窄到该档名单（`tools/leader` 21 个、`tools/requester` 17 个、`tools/readonly` 10 个只读）。
 
 **不提供**：验收、返工、取消、改状态——所有审批类动作一律没有。**不代交报告**：交付必须由 agent 自己调 `echuan_task_report`。**不缓存、不落盘**：`worker_id` 只在内存，进程重启后重新注册（会拿到新的 `w_` id）；工具本身不写本地磁盘（物料与简报都只落在平台侧）。
 
@@ -193,7 +193,7 @@ dsh plugin --profile <name> add ./dsh-echuan-0.9.0.tgz
 - `worker.name` 是**节点名称**（可选，默认空串 = 未命名），与 `worker.metadata` 平级：心跳体的 `worker_name` **恒带该键**，未配置时发空串。启动时先把首尾空白去掉，再按**码点**计数，上限 **32**（32 个 emoji 也是 32；不是 UTF-16 长度）：**超限直接启动失败**（`TypeError`，报错点明 32 上限、只回显前 32 个码点以免刷屏），客户端**不截断、不改写**你的名字；纯空白等同空串（未命名）。名称为空时不会从 `metadata` 回落。
 - 客户端发版要**晚于**平台心跳入参（`worker_name`）上线：旧平台遇未知字段严格解码会 400，节点会直接掉心跳。
 - `metadata` 序列化后超过 8KiB 时插件**不启动心跳循环**并 warn 一条（不是截断），避免每轮都被平台拒。
-- `exclude` 默认 `[]`（不排除，全量 21 个）；工具名写错或含空白项时**插件激活直接失败**（`TypeError`，错误里列出未知项与合法名单），不会静默少注册。
+- `exclude` 默认 `[]`（不排除，宿主全局注册全量 21 个）；工具名写错或含空白项时**插件激活直接失败**（`TypeError`，错误里列出未知项与合法名单），不会静默少注册。
 - **一个 worker 一个身份，一个项目按角色拆会话**：派单先按 `kind` 查本机
   `worker.presetByKind` 得到 preset，再按 `project_id` + preset ensureSession，
   会话键 = `项目号--preset`（分隔符见 `session.ts` 的 `SESSION_ID_SEPARATOR`，宿主
@@ -203,11 +203,38 @@ dsh plugin --profile <name> add ./dsh-echuan-0.9.0.tgz
 - **agentOptions 与 create/resume 同源**：provider/model 取 `agentDefaultModel`，否则恢复出的会话没有模型，首轮 turn 会在 `{{model}}` 插值处失败。
 - 真实例子：本机起好平台后，把 `enable` 改成 `true` 并配好 `presetByKind`，`baseUrl` 保持 `http://127.0.0.1:8720`，重启 dsh 即可。
 
-### 按 agent 裁剪工具（exclude）
+### 按 agent 裁剪工具（exclude）与三档收窄
 
-同一份 kit 可以装进多个 profile：工具由 preset 子路径注册——`@casper-mars/dsh-echuan/tools/leader` 21 个（11 写 + 10 读）、`@casper-mars/dsh-echuan/tools/requester` 17 个（10 读 + 7 写）、`@casper-mars/dsh-echuan/tools/readonly` 10 个只读；再用 `exclude` 在这份名单上继续裁剪。过滤只发生在**注册层**——工具定义、参数校验与平台 HTTP 契约都不变，心跳 / 派单也不受影响。
+**0.14.0 起，工具由宿主在全局层注册全量 21 个**（11 写 + 10 读；`exclude` 先裁掉的名字不进全局层）：装好 kit 后，**任一 preset 的新会话**都能看到并使用这 21 个 `echuan_*` 工具，preset 不用再挂任何 echuan 子路径。
 
-插件日志只报 `[dsh-echuan] host 服务就绪；工具由 preset 子路径注册`，不再输出「已注册 N 个工具」的条数行。
+三档子路径保留为 **preset 内的可选收窄**（把子路径挂进目标 preset 的 `plugins`，行为按该档名单）：
+
+| 子路径 | 该 preset 里看到 | 名单 |
+|---|---|---|
+| `@casper-mars/dsh-echuan/tools/leader` | 21 个（11 写 + 10 读） | 全量 |
+| `@casper-mars/dsh-echuan/tools/requester` | 17 个（10 读 + 7 写） | 不含 claim / renew / product_create / product_update |
+| `@casper-mars/dsh-echuan/tools/readonly` | 10 个只读 | `READ_TOOL_NAMES` |
+
+档位在 preset 作用域内的做法是：注册本档名单（同名以档位为准）**并**调一次 `ctx.tools.restrict({ deny })`，**只隐藏不在本档的 echuan 工具**（`deny` = 全量 21 个 − `exclude` − 本档名单；被 `exclude` 裁掉的不写进去，否则 restrict 判 unknown）。两者同一个 effect，卸载时一并注销。只靠同名遮蔽不够——不同名的全局 echuan 工具会被继承，挂 `tools/readonly` 的 preset 会看到 10 + 11 = 21 个。
+
+**preset 自己挂的非 echuan 工具（bash / fs / jobs / skill / todo / subagent…）不受收窄影响**——它们既不在 `deny` 里，也不依赖同名遮蔽；`tools/readonly` 的 preset 里模型照样看得到并调用这些工具。这里**不能用 `allow`**：`restrict()` 的作用范围是 viewing scope 继承到的全部工具（全局层 + 整条祖先 scope 层），而 preset 自己的插件就注册在 preset 层、agent 的父 scope 正是 preset 层，`allow` 会把它们一起掩掉。restrict 的这条语义与推导线在 `kit/src/tools/profile.ts` 的注释里（唯一正文）。
+
+```yaml
+# 在 preset 的 plugins 里挂档位（不是 profile 顶层）
+- id: agent-preset-readonly
+  name: '@deepseek-ai/dsh-agent-preset'
+  config:
+    id: readonly-agent
+    plugins:
+      - id: echuan-tools-readonly
+        name: '@casper-mars/dsh-echuan/tools/readonly'
+```
+
+⚠️ **顶层挂载从「可用」变成「启动报错」（0.14.0 的行为变更）**：宿主已占住全局层这 21 个名字，把 `tools/leader` / `tools/requester` / `tools/readonly` 挂在 **profile 顶层**（不在 preset 的 `plugins` 里）会启动报错，报错文案指向「把 `tools/*` 挂进 preset」（例：`dsh-echuan 的档位子路径 tools/readonly 只能挂在 preset 的 plugins 里，不能挂在 profile 顶层…请把 tools/readonly 挂进 preset——把这一行从 profile 顶层移到目标 preset 的 plugins 下`），**不会**静默退化成 21 个工具。依据：在隔离 profile（临时 `DSH_HOME` + npm 安装的 dsh 0.3.0-rc.3，只装 kit + 顶层 `tools/readonly` 行）实测——dsh 启动诊断把该行标为未激活（`dsh: warning: 2 entries did not activate` → `echuan-tools-readonly (@casper-mars/dsh-echuan/tools/readonly): Error: …`），文案含上述报错。注意 dsh 对插件激活失败是「记录报错 + 继续启动」，不会让进程非 0 退出——这不是静默退化，而是这一行没有激活。迁移：把这一行从 profile 顶层移到目标 preset 的 `plugins` 下；不再需要收窄的 preset 直接删掉这行（宿主已全局注册）；已挂在 preset 里的三档不用改。
+
+`exclude` 是 **profile 级全局裁剪**：只裁工具、不裁技能（2 份技能始终注册），对本 profile 的所有 preset 生效。过滤只发生在**注册层**——工具定义、参数校验与平台 HTTP 契约都不变，心跳 / 派单也不受影响。
+
+插件日志在宿主服务就绪时输出 `[dsh-echuan] host 服务就绪；已注册 N 个工具（preset 三档为可选收窄）`（N = 21 - exclude 个数）。
 
 **builder（全量）**：不写 `exclude` 即可，也可显式写 `exclude: []`：
 
@@ -218,7 +245,7 @@ dsh plugin --profile <name> add ./dsh-echuan-0.9.0.tgz
     exclude: []
 ```
 
-**worker（只留领卡 / 续租 / 交报告 + 全部只读）**：在 leader 名单上排除其余 8 个写工具，注册 13 个（3 写 + 10 读）：
+**worker（只留领卡 / 续租 / 交报告 + 全部只读）**：在全量 21 个上排除其余 8 个写工具，注册 13 个（3 写 + 10 读）：
 
 ```yaml
 - id: echuan
@@ -243,9 +270,10 @@ dsh plugin --profile <name> add ./dsh-echuan-0.9.0.tgz
 > 上面是 **dev-only worker** 的裁剪示例。业务任务（`requirement` / `design` / `breakdown` / `dev`）都用 `echuan_task_report` 交付、`summary_md` 就是正文，不需要额外写工具；只有会话里要建任务 / 管项目时才需要上面这些写工具，或直接不传 `exclude`（全量 21 个）。**编排 agent 例外**：它必须能用 `echuan_task_create` 建业务任务，别把它裁掉。
 
 - 名称必须与上文工具表**逐字一致**；写错（拼错一个字母、或写成本进程未声明的名字）会让插件激活直接失败，日志里给出未知项与合法名单。
-- `echuan_product_update` 已是合法排除项：它在 `tools/leader` 名单里，写进 `exclude` 即可按 agent 收窄改产品权限；工具未装配时它在清单外，写进去会因「未知工具名」让插件激活直接失败，现在不会了。
+- `echuan_product_update` 已是合法排除项：它在全量 21 个名单里（`tools/leader` 档位同样包含），写进 `exclude` 即可按 agent 收窄改产品权限。
 - 条目会先 `trim` 再去重（保序）；空白项视为配置错误。
-- 全部排除也合法（注册 0 个工具），心跳与派单照常（是否需要心跳只由 `worker.poll.enable` 与 `worker.presetByKind` 是否为空决定）。
+- 全部排除也合法（宿主注册 0 个工具，挂档位的 preset 也看到 0 个），技能仍在，心跳与派单照常（是否需要心跳只由 `worker.poll.enable` 与 `worker.presetByKind` 是否为空决定）。
+- 挂档位与写 `exclude` 可以叠加：档位只看到「本档名单 ∩ 未排除」，其余 preset 看到「21 个 ∩ 未排除」。
 
 ## 确认它真的在工作
 
@@ -268,7 +296,7 @@ curl -fsS --get --data-urlencode 'id=<worker_id>' http://127.0.0.1:8720/v1/worke
 
 ```
 [dsh-echuan] 插件加载 ... poll=true kinds=[dev,orchestrate,settle] presets=[dev→dev-leader,orchestrate→dev-leader,settle→dev-leader]
-[dsh-echuan] host 服务就绪；工具由 preset 子路径注册
+[dsh-echuan] host 服务就绪；已注册 21 个工具（preset 三档为可选收窄）
 [dsh-echuan] 已注册技能 echuan-task-execution（source=runtime）
 [dsh-echuan] 已注册技能 echuan-project-setup（source=runtime）
 [dsh-echuan] worker 心跳已启动（kinds=dev,orchestrate,settle；首轮心跳将在 5000ms 后发出，兜底间隔 15000ms）

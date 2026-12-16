@@ -7,11 +7,12 @@
 #   id     ：运行时标识（fiber 名 / 卸载时的 `echuan` 前缀日志来源）
 #   name   ：解析到包名（package.json 的 `name`），不带子路径
 #   inject ：依赖服务；三者在 `@deepseek-ai/dsh-base` 中均存在
-#            - tools  ：host 不再注册工具；preset 子路径（tools/leader / requester / readonly）注册
-#            - skills ：技能注册表
+#            - skills ：技能注册表（2 份技能指南由 host 注册）
 #            - agents ：按会话 id 读取状态、投递消息，并由 ensureSession
 #                       复用 / 恢复 / 新建项目会话（项目号即会话号）
+#            - tools  ：宿主层注册全量 21 个 echuan 工具；preset 三档
+#                       （tools/leader|requester|readonly）在 preset 作用域内收窄
 - insert:
     - id: echuan
       name: '@casper-mars/dsh-echuan'
-      inject: ['skills', 'agents']
+      inject: ['skills', 'agents', 'tools']
