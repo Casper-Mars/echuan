@@ -151,6 +151,38 @@ describe('正文协议事实可检索', () => {
       expect(content).toContain(word)
     }
   })
+
+  it('审核中重交：可改内容字段、不带租约重交不消耗 attempt、409 分作用域', () => {
+    // 审核中可以改内容字段（in_progress 与终态才是 409）。
+    expect(content).toContain('审核中（`in_review`）的卡可以改内容字段')
+    expect(content).toContain('in_progress`（持卡期间）与终态（`done` / `failed` / `cancelled`）平台一律 409')
+    // 审核中可以不带租约重交，且不消耗 attempt；§3 的驳回路径已改成「重新领卡后再交付」，
+    // 被替换掉的是那一句旧句式（只钉这一句，不对全文做「重领」这类字面负向断言——
+    // 驳回后重新领卡本来就是驳回路径的正确动作）。
+    expect(content).toContain('审核中（`in_review`）可以不带 `lease_id` 重交产出物')
+    expect(content).toContain('重交不消耗 `attempt`')
+    expect(content).toContain('被驳回时任务回 `ready`、租约已释放')
+    expect(content).not.toContain('被驳回时按 `reason` 只补被指出的那部分，用同一个 `lease_id` 重交')
+    // 「用同一个 lease_id 重报」只对 in_progress 持卡期间成立；审核中误带旧租约的 409 指向 §7 重交。
+    expect(content).toContain('在跑（`in_progress`，租约在你手里）被 400 / 409 拒绝时')
+    expect(content).toContain('审核中的卡误带旧 `lease_id` 吃 409 `lease_lost`')
+    expect(content).toContain('按 §7 不带 `lease_id` 重交即可')
+  })
+
+  it('优先级红线与可改字段同口径（方案 §2 的 priority 在可改字段里）', () => {
+    // 服务端已放行 priority，红线就不能写成「不改优先级」：改成「不得自行调整」，
+    // 并补上「按评审人 / 用户的明确要求改内容字段时同门禁」。§5 与 §9 两处都要改。
+    const hits = content.split('也不得**自行**调整优先级').length - 1
+    expect(hits).toBe(2)
+    expect(content).toContain(
+      '审核中（`in_review`）的卡可以改内容字段：`title` / `description_md` / `context_md` / `priority`',
+    )
+    expect(content).toContain('按评审人 / 用户的明确要求改内容字段')
+    expect(content).not.toContain('Agent 不改状态、不改优先级、不取消任务')
+    expect(content).not.toContain('不改任务状态与优先级')
+    // 红线本身还得在（不取消 / 不改任务状态）。
+    expect(content).toContain('不取消任务、不改任务状态')
+  })
 })
 
 describe('编排 / 结算两段协议（0.9.0，方案 §7.3 / §7.4）', () => {

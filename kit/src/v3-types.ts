@@ -333,7 +333,8 @@ export interface V3TaskCreateInput {
  * `PATCH /v1/tasks?id=`（operationId `updateTask`）的请求体。
  * 只更新传入的字段：未传（`undefined`）的字段保持库里原值，空串 / `0` 表示清空。
  * `title` 传入时必填（空串是 400）——无标题的卡既没法审，也没法在看板上找到；
- * 一个字段都不传同样是 400，已开始的任务是 409。
+ * 一个字段都不传同样是 400；`in_progress` 与终态（`done` / `failed` / `cancelled`）是 409，
+ * `pending` / `ready` / `in_review` 可改。
  */
 export interface V3TaskUpdateInput {
   title: string
@@ -376,7 +377,8 @@ export interface V3Client {
   }): Promise<ApiResult<V3List<V3Project>>>
   createV3Task(input: V3TaskCreateInput): Promise<ApiResult<V3Task>>
   /**
-   * 修改未领卡（`PATCH /v1/tasks?id=`）：只更新传入字段，未传保持原值，空串 / `0` 表示清空；
+   * 修改任务（`PATCH /v1/tasks?id=`）：`pending` / `ready` / `in_review` 可改，`in_progress`
+   * 与终态（`done` / `failed` / `cancelled`）409。只更新传入字段，未传保持原值，空串 / `0` 表示清空；
    * `title` 传入时必填。见 {@link V3TaskUpdateInput}。
    */
   updateV3Task(input: { id: string; body: V3TaskUpdateInput }): Promise<ApiResult<V3Task>>
@@ -389,7 +391,12 @@ export interface V3Client {
   }): Promise<ApiResult<V3List<V3Task>>>
   claimV3Task(input: { worker_id: string; kind: V3TaskKind }): Promise<ApiResult<V3Task>>
   renewV3Task(input: { task_id: string; lease_id: string }): Promise<ApiResult<{ task_id: string; lease_id: string; lease_until: string }>>
-  reportV3Task(input: { task_id: string; lease_id: string; material_id: string }): Promise<ApiResult<V3Task>>
+  /**
+   * 交付任务（`POST /v1/tasks/report`）。`lease_id` 按状态可选：`in_progress` 必须带且匹配当前租约；
+   * `in_review` 重交必须**省略** `lease_id`——带旧租约（非空）一律 409 `lease_lost`。
+   * 服务端先 `TrimSpace` 再判空，所以空串 / 空白等同没带：客户端本来就不发该键（见 `client.ts` 的 `reportV3Task`）。
+   */
+  reportV3Task(input: { task_id: string; lease_id?: string; material_id: string }): Promise<ApiResult<V3Task>>
   createV3Material(input: { kind: string; title: string; body_md: string; source_material_id?: string }): Promise<ApiResult<V3Material>>
   attachV3(input: {
     project_id?: string

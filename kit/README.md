@@ -9,7 +9,7 @@
 1. **定时心跳**：上报 `state`（`busy` = 手里有未交付的 work item，`idle` = 没有）、`kinds`（本 worker 能做的任务类型 name，含两个平台类型）与 metadata，并带上平台下发的 `worker_id`（仅存内存）。
 2. **投递派单**：心跳只做注册；任务用 `POST /v1/tasks/claim` 拉取。领到后按 `project_id` + `presetByKind` 找/建会话（sessionId = `<project>--<preset>`，分隔符见 `session.ts` 的 `SESSION_ID_SEPARATOR`——宿主 per-record 存储要求键无 `:`；cwd 取会话数最多的 workspace），再投给该会话的 agent。不做 kind → agent 的分流；需要角色 / 模型隔离就拆 worker。
 3. **提供 21 个工具**（11 写 + 10 读；由 preset 子路径注册，可用 `exclude` 按 agent 裁剪，见「配置」）：
-   - 任务写：`echuan_task_claim`（领卡）、`echuan_task_renew`（续租）、`echuan_task_report`（交交付物，转 `in_review`）、`echuan_task_create`（建卡）、`echuan_task_update`（改未领取的卡）、`echuan_task_attach`（挂附件）
+   - 任务写：`echuan_task_claim`（领卡）、`echuan_task_renew`（续租）、`echuan_task_report`（交交付物，转 `in_review`；审核中可不带租约重交）、`echuan_task_create`（建卡）、`echuan_task_update`（改卡：`pending` / `ready` / `in_review`）、`echuan_task_attach`（挂附件）
    - 项目与产品写：`echuan_project_create`（建项目容器，不建卡）、`echuan_project_close`（关项目）、`echuan_project_reopen`（重开项目）、`echuan_product_create`（建产品）、`echuan_product_update`（改产品）
    - 读：`echuan_inbox`（待办）、`echuan_product_list`（产品列表 / 详情）、`echuan_project_list`（项目列表）、`echuan_project_get`（项目详情）、`echuan_stage_list`（配置两段：任务类型目录 + 阶段序列与白名单）、`echuan_project_stage_list`（阶段行：交接事项与问题清单在阶段上）、`echuan_task_list`（任务列表）、`echuan_task_get`（任务详情）、`echuan_material_get`（资料正文）、`echuan_worker_info`（worker 诊断，零 HTTP）
 
@@ -21,9 +21,9 @@
 |---|---|---|---|
 | `echuan_task_claim` | `POST /v1/tasks/claim` | `kind`（任务类型 name，必填；trim 后 ≤32 字符；平台类型会被平台 204 拒绝，见下） | 领到卡回 `task_id` / `lease_id` / 租约到期 / 归属项目 / 输入物料；平台 204 = 当前无活（`no_work`，不当错误重试）。`worker.poll.enable=true` 时本地拒绝（领卡由心跳负责）；worker 尚未注册时本地拒绝（`conflict`） |
 | `echuan_task_renew` | `POST /v1/tasks/lease` | `task_id`、`lease_id` | 新 `lease_id` 与 `lease_until`；之后一律用新租约交报告 |
-| `echuan_task_report` | `POST /v1/tasks/report`（缺 `material_id` 时先 `POST /v1/materials` 建物料） | `task_id`、`lease_id`，以及 `material_id` 或 `summary_md`（二选一）；可选 `material_title`、`brief_md`（≤600 字决策简报）、`brief_title` | 任务转 `in_review`；`brief_md` 落成 kind=context 物料并挂 `output`，简报失败不回滚交付、只回 `brief_error` |
+| `echuan_task_report` | `POST /v1/tasks/report`（缺 `material_id` 时先 `POST /v1/materials` 建物料） | `task_id`，`lease_id`（**可选**：在跑（`in_progress`）的卡必填；不带时先 `GET /v1/tasks` 判状态，只有任务 `in_review` 才按重交发出，其它状态本地拒、不再发报告请求），以及 `material_id` 或 `summary_md`（二选一）；可选 `material_title`、`brief_md`（≤600 字决策简报）、`brief_title` | 任务转 `in_review`；审核中不带租约重交时状态仍是 `in_review`、只追加一版输出（请求体里没有 `lease_id` 键）、不消耗 `attempt`；`brief_md` 落成 kind=context 物料并挂 `output`，简报失败不回滚交付、只回 `brief_error` |
 | `echuan_task_create` | `POST /v1/tasks` | `project_id`、`kind`（业务类型 name）、`title`（均必填），可选 `task_id`、`parent_task_id`、`description_md`、`context_md`、`priority`、`max_attempts`、`depends_on`（`task_id` 数组） | 新任务，落在项目当前 open 阶段；kind 不在该阶段白名单 → 平台 409 `kind_not_in_stage`。**`orchestrate` / `settle` 本地直接拒**（`platform_kind`，零请求）：那是平台类型，只由平台在阶段转移时创建 |
-| `echuan_task_update` | `PATCH /v1/tasks?id=` | `id`、`title`（必填），可选 `description_md`、`context_md`、`priority` | 更新后的卡；只用于未领取的卡 |
+| `echuan_task_update` | `PATCH /v1/tasks?id=` | `id`、`title`（必填），可选 `description_md`、`context_md`、`priority` | 更新后的卡；`pending` / `ready` / `in_review` 可改，`in_progress` 与终态（`done` / `failed` / `cancelled`）409 |
 | `echuan_task_attach` | `POST /v1/tasks/attach` | `material_id`、`role`（只接受 `input` / `output`），`project_id` 与 `task_id` 二选一，可选 `sort_no` | 附件记录 |
 | `echuan_project_create` | `POST /v1/projects` | `product_id`、`name`（必填），可选 `context_md` | 项目容器；**不会建任何卡** |
 | `echuan_project_close` | `POST /v1/projects/close?id=` | `id`，可选 `force`（`true` 会取消未完成任务） | 关闭确认 |
@@ -68,7 +68,7 @@
 
 21 个工具对应 24 条 HTTP operation（登记在 `src/client.ts` 的 `TOOL_OPERATIONS`，`echuan_worker_info` 零 HTTP）：项目 / 任务各由一个 `GET` 同时承担列表与按 id 取详情；阶段行也由 `GET /v1/stages` 一个端点承担「按项目列」与「按 id 取」。
 
-写工具在本地先校验：必填字段为空或全空白、`echuan_task_attach` 的 `role` 不是 `input` / `output`、类型 name 超过 32 字符，都直接报 `invalid_argument`、**不发请求**；`echuan_task_create` 传平台类型报 `platform_kind`（同样零请求）；平台错误（400 / 404 / 409 / 413）原样透出 code 与 message，`details` 的 `field` / `reason` 会附加到错误文本（如 `（title: is required）`），不自动重试。
+写工具在本地先校验：必填字段为空或全空白、`echuan_task_attach` 的 `role` 不是 `input` / `output`、类型 name 超过 32 字符，都直接报 `invalid_argument`、**不发请求**；`echuan_task_report` 不带 `lease_id` 时先查任务状态，目标不是 `in_review` 也在本地拒（message 写明「在跑的卡必须带 `lease_id` 交付」）、不交报告；`echuan_task_create` 传平台类型报 `platform_kind`（同样零请求）；平台错误（400 / 404 / 409 / 413）原样透出 code 与 message，`details` 的 `field` / `reason` 会附加到错误文本（如 `（title: is required）`），不自动重试。
 
 `exclude` 只影响**本进程注册哪些工具**：不改工具定义、参数或平台 HTTP 契约，也不影响心跳与派单；不写 `exclude` 时按子路径名单全量注册（`tools/leader` 21 个、`tools/requester` 17 个、`tools/readonly` 10 个只读）。
 
@@ -290,7 +290,8 @@ curl -fsS --get --data-urlencode 'id=<worker_id>' http://127.0.0.1:8720/v1/worke
 | 派单来了但没人干（日志 `没有可用 agent`） | 本进程还没有 root agent | 确认插件加载在有 agent 的 profile 里；下一轮心跳会自动重试投递 |
 | `echuan_task_claim` 本地拒绝 `worker_id 尚未就绪` | 心跳没开 / 尚未注册成功 | 打开 `worker.poll.enable` 并配好 `presetByKind`，等首轮心跳成功后再领 |
 | `echuan_task_claim` 报 `409 conflict`，message 含「已持卡」 | 该 worker 已持有卡（一个 worker 同时只持一张） | 先 `echuan_task_report` 交掉当前卡，不要并发抢卡 |
-| 续租/报告报 `409 lease_lost` | 租约过期或被回收 | 立即停止该卡，旧结果不可再提交，重新 `echuan_task_claim` |
+| 续租报 `409 conflict`（业务码是 `conflict`，不是 `lease_lost`） | 续租只对持卡的 `in_progress` 生效：租约已过期 / 被回收、`lease_id` 与当前租约不匹配，或任务已不在 `in_progress`（`in_review` / 终态 / `pending` / `ready`），`task_id` 不存在也同答这个码 | 卡还在你手里（`in_progress`）：立即停止该卡，旧结果不可再提交，重新 `echuan_task_claim`；卡在 `in_review`：别再续租，按技能正文 §7 不带 `lease_id` 重交；已终态：没有可重交的 |
+| 报告报 `409 lease_lost` | `in_review` 的卡却带了 `lease_id`（审核中的卡早已无租约）；`in_progress` 的 `lease_id` 与当前租约不匹配；或任务根本不在 `in_progress` / `in_review`（`pending` / `ready` / 终态 `done` / `failed` / `cancelled`）。（`in_progress` 却不带 `lease_id` 是 400 `invalid_argument`，不是 409） | 卡还在你手里（`in_progress`）：立即停止该卡，旧结果不可再提交，重新 `echuan_task_claim`；卡已不在你手里：`in_review` 的别再带租约重报（卡不在你手里、也领不回来），按技能正文 §7 不带 `lease_id` 重交，状态仍是 `in_review`、不消耗 `attempt`；终态与 `pending` / `ready` 没有可重交的，先 `echuan_task_get` 看状态 |
 | `/v1/workers` 显示 `presence=offline` | 插件停了 / 心跳关了 / 超过 45s 没心跳 | 确认 `worker.poll.enable=true`、`presetByKind` 非空、进程在跑、网络通 |
 | `echuan_stage_list` 报 `incompatible_platform` | 平台 `/v1/flow` 是 scheme 2 及更早（只有一段 `stages[]`），或缺 `kinds[]` / `stages[]` 段 | 按错误里的下一步：升级平台到 `scheme ≥ 3` 的两段回包，不要在旧回包上建任务；`scheme 4` 与 `3` 形状一致，不必为它报错 |
 | `echuan_task_create` 报 `platform_kind` | 传了 `orchestrate` / `settle`（或 `编排` / `结算` / `"5"` / `"6"`） | 平台类型只由平台在阶段转移时创建；改填本阶段白名单里的业务类型（`echuan_stage_list` 里 `platform: false` 的 name） |
